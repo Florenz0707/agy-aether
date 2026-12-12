@@ -1,0 +1,8 @@
+dist/
+pnpm-lock.yaml
+skills-lock.json
+.agents/skills/browser-testing-with-devtools/
+.agents/skills/frontend-design/
+.agents/skills/mcp-builder/
+.agents/skills/node/
+.agents/skills/typescript-advanced-types/

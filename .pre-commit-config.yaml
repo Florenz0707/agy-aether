@@ -1,0 +1,45 @@
+default_install_hook_types: [pre-commit]
+default_stages: [pre-commit]
+exclude: '^\.agents/skills/(browser-testing-with-devtools|frontend-design|mcp-builder|node|typescript-advanced-types)/'
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-json
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+      - id: detect-private-key
+      - id: check-merge-conflict
+
+  - repo: local
+    hooks:
+      - id: format
+        name: prettier format
+        entry: pnpm exec prettier --write
+        language: system
+        types_or: [javascript, jsx, ts, tsx, json, css, markdown, yaml]
+
+      - id: lint
+        name: eslint
+        entry: pnpm run lint
+        language: system
+        pass_filenames: false
+        types_or: [javascript, jsx, ts, tsx]
+
+      - id: typecheck
+        name: tsc typecheck
+        entry: pnpm run typecheck
+        language: system
+        pass_filenames: false
+        types_or: [ts, tsx]
+
+      - id: test-unit
+        name: unit tests
+        entry: pnpm test
+        language: system
+        pass_filenames: false
+        always_run: true

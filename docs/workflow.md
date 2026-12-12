@@ -1,0 +1,112 @@
+# 核心业务流程与边界处理（workflow.md）
+
+本文档描述 `agy-aether` 在运行期的关键端到端数据流、状态机流转以及异常降级策略。
+
+---
+
+## 1. Sidecar 冷启动与 CDP 注入状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> Booting: Antigravity 启动 Sidecar
+  Booting --> DiscoveringPort: 加载 config.json 与数据目录
+  DiscoveringPort --> RelaunchPromptOrExec: 超过宽限期未找到 DevToolsActivePort
+  RelaunchPromptOrExec --> DiscoveringPort: 带参重启冷却计数内触发冷重启（macOS）
+  RelaunchPromptOrExec --> DegradedWait: 禁用自动重启或已触发熔断
+  DiscoveringPort --> Attaching: 探测到可用 CDP 端口
+  Attaching --> Injecting: 过滤有效主窗口 Target 并连接 WebSocket
+  Injecting --> Active: 注入 dist/injected/bundle.js + 注册 Runtime Binding
+  Active --> Injecting: 检测到页面重载/热更新版本变化
+  Active --> DiscoveringPort: WebSocket 断开或窗口重建
+```
+
+### 关键边界处理
+
+- **冷启动重启防循环熔断**：在 `sidecar_data/agy-aether/.relaunch-state.json` 记录最近一次自动带参重启时间戳；若短时间内（如 5 分钟内）仍未成功附着端口，立即熔断并停止重启，避免死循环弹窗。
+- **插件停用即退出**：Sidecar 监听退出信号（`SIGTERM` / `SIGINT`）与配置禁用状态；当用户禁用插件或关闭总开关 `enabled: false` 时，通过 CDP 调用注入端 `window.__aether?.teardown()` 清理全部 DOM/CSS/动画后静默待机或退出。
+- **单实例锁**：Sidecar 启动时使用 PID 文件 + 进程命令行校验，避免异常重启造成双守护进程争抢 CDP 连接。
+
+---
+
+## 2. 遥测采集、配额查询与每轮底栏流程
+
+1. **数据源分工**：
+   - **5 小时 / 每周配额**：Sidecar 复用宿主环境中的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`（按需轮询，默认 60s 刷新一次，切窗/发消息后防抖刷新），查询本地 Language Server 配额接口，缓存最新快照。
+   - **上下文拆解、Token 总量、速度、每轮指标**：Sidecar 监听当前活跃会话对应的 `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` 文件变更（按 `mtime` + `size` 增量读取，不重复全量解析大文件），聚合出：
+     - 当前会话上下文占比、输入/缓存读取/输出拆解、压缩次数；
+     - 近期吞吐速度（tok/s）与首字耗时（TTFT）；
+     - 每一轮（Turn）的 Token 总量、缓存命中率、耗时及子智能体汇总消耗。
+2. **推送机制**：
+   - Sidecar 仅在遥测指纹变化时，经 CDP Binding 推送增量 JSON 快照给渲染端 `telemetry-ui`，避免高频无效重绘。
+3. **降级策略**：
+   - 若配额接口暂时不可用，胶囊保留上次成功快照并显示灰色「离线缓存」提示，不阻断上下文与单轮本地统计。
+
+---
+
+## 3. 项目分区与迁移流程
+
+1. **渲染端编排**：
+   - `partitions-ui` 读取 Sidecar 推送的 `project-partitions.json`，在侧栏项目区顶部/列表层渲染分组折叠头，并将对应项目条目按归属分组重排。
+   - 用户执行新建、重命名、折叠、右键归组或拖拽后，前端立即乐观更新 UI 并通过 Binding 调用 Sidecar 原子落盘。
+2. **从 `obsidian-prism` 一键迁移**：
+   - 设置弹窗检测 `~/.gemini/config/plugins/obsidian-prism/project-partitions.json` 是否存在；
+   - 点击「从 Obsidian Prism 导入分区」后，Sidecar 校验 JSON 结构（`partitions`、`projectToPartition`、`expandedProjects`），以安全合并模式写入 `agy-aether` 数据目录并实时刷新侧栏，**绝不修改或删除原文件**。
+
+---
+
+## 4. 分支会话与消息原位编辑流程
+
+### 4.1 分支会话（Branch Session）
+
+1. **触发入口**：
+   - **UI 入口**：点击任意历史助手回复底部注入的「分支会话」按钮（可选当前工作区或新建工作区）；
+   - **Skill 入口**：用户在聊天中调用 `branch-session` Skill，按轮次号触发相同底层服务。
+2. **执行步骤**：
+   - Sidecar 读取当前会话完整本地 Transcript，截断至目标轮次（保留完整上下文与工具调用记录）；
+   - 调用本地 Language Server 会话创建/导入接口生成新会话并记录来源元信息；
+   - 创建成功后通知渲染端跳转或展示一键打开新分支会话的 Toast 提示；失败时返回可读错误原因，严禁破坏原会话记录。
+
+### 4.2 消息原位编辑（In-place Message Edit）
+
+1. 用户点击某条已发用户消息旁的「编辑」按钮，消息气泡切换为内嵌多行编辑器（支持 `Cmd/Ctrl + Enter` 提交、`Esc` 取消）。
+2. 提交后，调用宿主原生「撤回至该轮次」交互或对应 RPC，再将编辑后的新文本填入输入框并自动发送重新生成。
+3. 若当轮存在未完成的工具执行或流式输出，禁止触发编辑并给出轻提示，避免状态竞态。
+
+---
+
+## 5. 外部子智能体与响应式唤醒流程
+
+```mermaid
+sequenceDiagram
+  participant Main as Antigravity 主对话
+  participant Hook as PreToolUse Wakeup Hook
+  participant MCP as aether MCP Server
+  participant Worker as 外部后端 (Codex / Claude / Direct-API)
+  participant Sidecar as Aether Sidecar
+
+  Main->>Hook: 触发 external worker/wait 工具前校验
+  Hook->>Sidecar: 注册当前会话上下文与唤醒通道
+  Main->>MCP: aether_worker_run(backend, prompt, cwd)
+  MCP->>Worker: 启动子进程或发起流式 API 请求
+  MCP-->>Main: 返回 workerId（异步后台执行）
+  Worker-->>MCP: 输出结构化结果与退出状态
+  MCP->>Sidecar: 写入完成事件并尝试原生响应式唤醒
+  Main->>MCP: aether_wait_workers(workerIds)
+  MCP-->>Main: 返回精炼文本报告、修改文件与耗时统计
+```
+
+### 安全与稳定性保障
+
+- **密钥隔离**：Direct-API 密钥优先通过 macOS Keychain 存储；导出配置时强制剥离全部密钥字段；子进程环境变量按白名单传递。
+- **超时与取消**：每个 Worker 绑定硬超时与孤儿进程清理（退出时清理子进程组），防止残留 CLI 进程占用 CPU。
+- **错误降级**：CLI 未安装或未登录时，返回明确的诊断信息（如缺失的二进制名与登录命令），不导致 MCP Server 崩溃。
+
+---
+
+## 6. 光影特效与像素桌宠生命周期流程
+
+1. **共享运行状态信号**：注入端统一从 DOM 活跃指示器与 Sidecar 遥测事件合成单一状态流：`idle` | `thinking` | `tool_running` | `waiting_approval` | `streaming` | `completed` | `error` | `sleeping`。
+2. **联动消费**：
+   - `working-glow`：在 `thinking` / `tool_running` / `streaming` 时点亮输入框流光与侧栏运行流光；在 `waiting_approval` 时将侧栏流光切换为琥珀色；进入 `idle` 后平滑淡出并在 600ms 后彻底停止 `rAF`。
+   - `mascot-rig`：根据状态切换精灵帧序列（螃蟹/小猫/小鲸鱼/白龙），空闲超过 45 秒进入低频打盹态；窗口失焦立即冻结动画帧。
+   - `ambient-backdrop`：主页微光与字符波纹响应指针移动与点击，无输入静置至波纹能量衰减归零后自动暂停重绘，实现静态 0 FPS 零功耗。

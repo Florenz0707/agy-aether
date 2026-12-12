@@ -1,0 +1,256 @@
+export type MascotId = 'crab' | 'cat' | 'whale' | 'dragon';
+export type MascotMode = 'off' | 'single' | 'dual';
+export type ConvRippleLevel = 'off' | 'subtle' | 'medium';
+export type ComposerGlowStyle = 'aurora' | 'cobalt' | 'emerald' | 'amber' | 'rose' | 'mono';
+export type SidebarGlowStyle = 'sweep' | 'inner-pulse' | 'outer-pulse';
+
+export interface AetherConfig {
+  configVersion: number;
+  enabled: boolean;
+  locale: 'zh-CN' | 'native';
+  customI18nHotReload: boolean;
+  compactChat: boolean;
+  customCssEnabled: boolean;
+  fonts: {
+    latin: string;
+    cjk: string;
+    code: string;
+    codeLigatures: boolean;
+  };
+  effects: {
+    homeGlow: boolean;
+    ambientIntensity: number;
+    homeRipple: boolean;
+    convRipple: ConvRippleLevel;
+    composerGlow: boolean;
+    composerGlowStyle: ComposerGlowStyle;
+    composerGlowSpeed: number;
+    sidebarGlow: boolean;
+    sidebarGlowStyle: SidebarGlowStyle;
+  };
+  mascot: {
+    mode: MascotMode;
+    primary: MascotId;
+    secondary: MascotId;
+    interactive: boolean;
+  };
+  telemetry: {
+    enabled: boolean;
+    showQuotaRing: boolean;
+    showContextRing: boolean;
+    showSpeedAndCache: boolean;
+    showTurnFooter: boolean;
+  };
+  workflow: {
+    projectPartitions: boolean;
+    branchSession: boolean;
+    messageEdit: boolean;
+  };
+  subagents: {
+    enabled: boolean;
+    enableCodexCli: boolean;
+    enableClaudeCli: boolean;
+    enableDirectApi: boolean;
+  };
+  runtime: {
+    autoRelaunchWithDebugPort: boolean;
+  };
+}
+
+export const DEFAULT_CONFIG: AetherConfig = {
+  configVersion: 1,
+  enabled: true,
+  locale: 'zh-CN',
+  customI18nHotReload: true,
+  compactChat: true,
+  customCssEnabled: false,
+  fonts: {
+    latin: '',
+    cjk: '',
+    code: '',
+    codeLigatures: true,
+  },
+  effects: {
+    homeGlow: true,
+    ambientIntensity: 70,
+    homeRipple: true,
+    convRipple: 'subtle',
+    composerGlow: true,
+    composerGlowStyle: 'aurora',
+    composerGlowSpeed: 1,
+    sidebarGlow: true,
+    sidebarGlowStyle: 'sweep',
+  },
+  mascot: {
+    mode: 'single',
+    primary: 'crab',
+    secondary: 'cat',
+    interactive: true,
+  },
+  telemetry: {
+    enabled: true,
+    showQuotaRing: true,
+    showContextRing: true,
+    showSpeedAndCache: true,
+    showTurnFooter: true,
+  },
+  workflow: {
+    projectPartitions: true,
+    branchSession: true,
+    messageEdit: true,
+  },
+  subagents: {
+    enabled: true,
+    enableCodexCli: true,
+    enableClaudeCli: true,
+    enableDirectApi: true,
+  },
+  runtime: {
+    autoRelaunchWithDebugPort: true,
+  },
+};
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function asBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function asString(value: unknown, fallback: string): string {
+  return typeof value === 'string' ? value.trim() : fallback;
+}
+
+function asEnum<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof value === 'string' && (allowed as readonly string[]).includes(value)
+    ? (value as T)
+    : fallback;
+}
+
+const MASCOT_IDS: readonly MascotId[] = ['crab', 'cat', 'whale', 'dragon'];
+const MASCOT_MODES: readonly MascotMode[] = ['off', 'single', 'dual'];
+const CONV_RIPPLE_LEVELS: readonly ConvRippleLevel[] = ['off', 'subtle', 'medium'];
+const COMPOSER_GLOW_STYLES: readonly ComposerGlowStyle[] = [
+  'aurora',
+  'cobalt',
+  'emerald',
+  'amber',
+  'rose',
+  'mono',
+];
+const SIDEBAR_GLOW_STYLES: readonly SidebarGlowStyle[] = ['sweep', 'inner-pulse', 'outer-pulse'];
+
+export function sanitizeConfig(raw: unknown): AetherConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const fonts =
+    obj.fonts && typeof obj.fonts === 'object' ? (obj.fonts as Record<string, unknown>) : {};
+  const effects =
+    obj.effects && typeof obj.effects === 'object' ? (obj.effects as Record<string, unknown>) : {};
+  const mascot =
+    obj.mascot && typeof obj.mascot === 'object' ? (obj.mascot as Record<string, unknown>) : {};
+  const telemetry =
+    obj.telemetry && typeof obj.telemetry === 'object'
+      ? (obj.telemetry as Record<string, unknown>)
+      : {};
+  const workflow =
+    obj.workflow && typeof obj.workflow === 'object'
+      ? (obj.workflow as Record<string, unknown>)
+      : {};
+  const subagents =
+    obj.subagents && typeof obj.subagents === 'object'
+      ? (obj.subagents as Record<string, unknown>)
+      : {};
+  const runtime =
+    obj.runtime && typeof obj.runtime === 'object' ? (obj.runtime as Record<string, unknown>) : {};
+
+  return {
+    configVersion: DEFAULT_CONFIG.configVersion,
+    enabled: asBoolean(obj.enabled, DEFAULT_CONFIG.enabled),
+    locale: asEnum(obj.locale, ['zh-CN', 'native'] as const, DEFAULT_CONFIG.locale),
+    customI18nHotReload: asBoolean(obj.customI18nHotReload, DEFAULT_CONFIG.customI18nHotReload),
+    compactChat: asBoolean(obj.compactChat, DEFAULT_CONFIG.compactChat),
+    customCssEnabled: asBoolean(obj.customCssEnabled, DEFAULT_CONFIG.customCssEnabled),
+    fonts: {
+      latin: asString(fonts.latin, DEFAULT_CONFIG.fonts.latin),
+      cjk: asString(fonts.cjk, DEFAULT_CONFIG.fonts.cjk),
+      code: asString(fonts.code, DEFAULT_CONFIG.fonts.code),
+      codeLigatures: asBoolean(fonts.codeLigatures, DEFAULT_CONFIG.fonts.codeLigatures),
+    },
+    effects: {
+      homeGlow: asBoolean(effects.homeGlow, DEFAULT_CONFIG.effects.homeGlow),
+      ambientIntensity: clampNumber(
+        effects.ambientIntensity,
+        0,
+        100,
+        DEFAULT_CONFIG.effects.ambientIntensity,
+      ),
+      homeRipple: asBoolean(effects.homeRipple, DEFAULT_CONFIG.effects.homeRipple),
+      convRipple: asEnum(effects.convRipple, CONV_RIPPLE_LEVELS, DEFAULT_CONFIG.effects.convRipple),
+      composerGlow: asBoolean(effects.composerGlow, DEFAULT_CONFIG.effects.composerGlow),
+      composerGlowStyle: asEnum(
+        effects.composerGlowStyle,
+        COMPOSER_GLOW_STYLES,
+        DEFAULT_CONFIG.effects.composerGlowStyle,
+      ),
+      composerGlowSpeed: clampNumber(
+        effects.composerGlowSpeed,
+        0.25,
+        2,
+        DEFAULT_CONFIG.effects.composerGlowSpeed,
+      ),
+      sidebarGlow: asBoolean(effects.sidebarGlow, DEFAULT_CONFIG.effects.sidebarGlow),
+      sidebarGlowStyle: asEnum(
+        effects.sidebarGlowStyle,
+        SIDEBAR_GLOW_STYLES,
+        DEFAULT_CONFIG.effects.sidebarGlowStyle,
+      ),
+    },
+    mascot: {
+      mode: asEnum(mascot.mode, MASCOT_MODES, DEFAULT_CONFIG.mascot.mode),
+      primary: asEnum(mascot.primary, MASCOT_IDS, DEFAULT_CONFIG.mascot.primary),
+      secondary: asEnum(mascot.secondary, MASCOT_IDS, DEFAULT_CONFIG.mascot.secondary),
+      interactive: asBoolean(mascot.interactive, DEFAULT_CONFIG.mascot.interactive),
+    },
+    telemetry: {
+      enabled: asBoolean(telemetry.enabled, DEFAULT_CONFIG.telemetry.enabled),
+      showQuotaRing: asBoolean(telemetry.showQuotaRing, DEFAULT_CONFIG.telemetry.showQuotaRing),
+      showContextRing: asBoolean(
+        telemetry.showContextRing,
+        DEFAULT_CONFIG.telemetry.showContextRing,
+      ),
+      showSpeedAndCache: asBoolean(
+        telemetry.showSpeedAndCache,
+        DEFAULT_CONFIG.telemetry.showSpeedAndCache,
+      ),
+      showTurnFooter: asBoolean(telemetry.showTurnFooter, DEFAULT_CONFIG.telemetry.showTurnFooter),
+    },
+    workflow: {
+      projectPartitions: asBoolean(
+        workflow.projectPartitions,
+        DEFAULT_CONFIG.workflow.projectPartitions,
+      ),
+      branchSession: asBoolean(workflow.branchSession, DEFAULT_CONFIG.workflow.branchSession),
+      messageEdit: asBoolean(workflow.messageEdit, DEFAULT_CONFIG.workflow.messageEdit),
+    },
+    subagents: {
+      enabled: asBoolean(subagents.enabled, DEFAULT_CONFIG.subagents.enabled),
+      enableCodexCli: asBoolean(subagents.enableCodexCli, DEFAULT_CONFIG.subagents.enableCodexCli),
+      enableClaudeCli: asBoolean(
+        subagents.enableClaudeCli,
+        DEFAULT_CONFIG.subagents.enableClaudeCli,
+      ),
+      enableDirectApi: asBoolean(
+        subagents.enableDirectApi,
+        DEFAULT_CONFIG.subagents.enableDirectApi,
+      ),
+    },
+    runtime: {
+      autoRelaunchWithDebugPort: asBoolean(
+        runtime.autoRelaunchWithDebugPort,
+        DEFAULT_CONFIG.runtime.autoRelaunchWithDebugPort,
+      ),
+    },
+  };
+}
