@@ -17,6 +17,7 @@
 - 安装项目级外部 Skills（`mcp-builder`、`frontend-design`、`typescript-advanced-types`、`browser-testing-with-devtools`、`node`）并生成 `skills-lock.json`。
 - 新增根目录 [COMPOSE.md](COMPOSE.md) 使用与部署启动指南，并在 `AGENTS.md` 与 `README.md` 中同步文档索引。
 - 新增 [docs/m1-plan.md](docs/m1-plan.md) M1 详细执行计划（拆分为 M1.1 / M1.2 / M1.3 三个子切片），并同步细化 [docs/spec.md](docs/spec.md) 中 M1 交互与配置规格。
+- 完成 **M1.1** 核心底座与 CDP 注入引擎：新增 `userBubbleTint` 配置与 `src/shared/protocol.ts` 双向桥接协议，实现 `src/core/`（路径、原子写入/PID 锁、配置与资源热监听、macOS 系统字体扫描）、`src/cdp/`（端口探测、原生 WebSocket CDP 客户端、Target 状态机、macOS 冷启动熔断与直启 App 脚手架）、完整 Sidecar 编排、`sidecars/aether/sidecar.json`、双目标 `esbuild` 打包与 `install:local`/`dev`/`doctor` CLI 脚本，并补充 28 项单元测试。
 
 ### 变更
 

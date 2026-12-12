@@ -10,6 +10,7 @@ export interface AetherConfig {
   locale: 'zh-CN' | 'native';
   customI18nHotReload: boolean;
   compactChat: boolean;
+  userBubbleTint: boolean;
   customCssEnabled: boolean;
   fonts: {
     latin: string;
@@ -63,6 +64,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
   locale: 'zh-CN',
   customI18nHotReload: true,
   compactChat: true,
+  userBubbleTint: false,
   customCssEnabled: false,
   fonts: {
     latin: '',
@@ -171,6 +173,7 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     locale: asEnum(obj.locale, ['zh-CN', 'native'] as const, DEFAULT_CONFIG.locale),
     customI18nHotReload: asBoolean(obj.customI18nHotReload, DEFAULT_CONFIG.customI18nHotReload),
     compactChat: asBoolean(obj.compactChat, DEFAULT_CONFIG.compactChat),
+    userBubbleTint: asBoolean(obj.userBubbleTint, DEFAULT_CONFIG.userBubbleTint),
     customCssEnabled: asBoolean(obj.customCssEnabled, DEFAULT_CONFIG.customCssEnabled),
     fonts: {
       latin: asString(fonts.latin, DEFAULT_CONFIG.fonts.latin),

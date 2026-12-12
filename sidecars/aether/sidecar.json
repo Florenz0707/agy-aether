@@ -1,0 +1,9 @@
+{
+  "name": "aether",
+  "display_name": "Agy Aether",
+  "description": "Connects to Antigravity Desktop and synchronizes Aether settings and styles.",
+  "restart_policy": "always",
+  "env": { "NODE_USE_ENV_PROXY": "0" },
+  "command": "node",
+  "args": ["../../dist/sidecar/main.mjs"]
+}

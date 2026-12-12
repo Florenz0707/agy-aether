@@ -14,7 +14,10 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "pnpm run build && node --test tests/*.test.ts"
+    "test": "pnpm run build && node --experimental-strip-types --test tests/*.test.ts",
+    "install:local": "pnpm run build && node scripts/install.mjs",
+    "dev": "node scripts/dev.mjs --watch",
+    "doctor": "node --experimental-strip-types scripts/doctor.mjs"
   },
   "dependencies": {},
   "devDependencies": {

@@ -48,3 +48,10 @@ test('createAetherRuntimeInfo returns isolated default runtime metadata', () => 
   assert.equal(a.name, 'agy-aether');
   assert.equal(b.config.compactChat, true);
 });
+
+test('user bubble tint is opt-in and strictly boolean', () => {
+  assert.equal(DEFAULT_CONFIG.userBubbleTint, false);
+  for (const value of [false, 'true', 1, null, {}])
+    assert.equal(sanitizeConfig({ userBubbleTint: value }).userBubbleTint, false);
+  assert.equal(createAetherRuntimeInfo({ userBubbleTint: true }).config.userBubbleTint, true);
+});
