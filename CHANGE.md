@@ -15,6 +15,8 @@
 - 新增 `.pre-commit-config.yaml`，接入基础文件校验、`prettier`、`eslint`、`tsc` 与 `node:test` 门禁。
 - 新增根目录治理文档（`AGENTS.md`、`README.md`、`CHANGE.md`）与 `docs/` 核心设计文档（`spec.md`、`architecture.md`、`workflow.md`、`roadmap.md`）。
 - 安装项目级外部 Skills（`mcp-builder`、`frontend-design`、`typescript-advanced-types`、`browser-testing-with-devtools`、`node`）并生成 `skills-lock.json`。
+- 新增根目录 [COMPOSE.md](COMPOSE.md) 使用与部署启动指南，并在 `AGENTS.md` 与 `README.md` 中同步文档索引。
+- 新增 [docs/m1-plan.md](docs/m1-plan.md) M1 详细执行计划（拆分为 M1.1 / M1.2 / M1.3 三个子切片），并同步细化 [docs/spec.md](docs/spec.md) 中 M1 交互与配置规格。
 
 ### 变更
 

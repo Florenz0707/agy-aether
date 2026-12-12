@@ -68,8 +68,10 @@ pre-commit run --all-files
 
 ## 文档导航
 
+- [使用、启动与部署指南](COMPOSE.md)
 - [产品规格说明](docs/spec.md)
 - [系统总体架构](docs/architecture.md)
 - [核心业务流程](docs/workflow.md)
 - [里程碑路线图](docs/roadmap.md)
+- [M1 详细执行计划](docs/m1-plan.md)
 - [变更日志](CHANGE.md)

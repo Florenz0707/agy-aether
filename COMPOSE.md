@@ -1,0 +1,133 @@
+# 使用、启动与部署指南（COMPOSE.md）
+
+> `agy-aether` 是运行在本机 Antigravity Desktop 内的轻量增强插件，由 **Antigravity Sidecar 常驻进程 + Zero-ASAR CDP 实时注入脚本 + 外部子智能体 MCP Server / PreToolUse Hook** 组成，生产运行产物零第三方依赖。
+
+---
+
+## 1. 开发环境准备
+
+安装 `Node.js`（`>= 22.13.0`，`.nvmrc` 锁定 `22`）、`pnpm`、`pre-commit` 与 `Git`。在项目根目录执行：
+
+```sh
+# 1. 安装开发依赖（生产产物零第三方运行时依赖）
+pnpm install --frozen-lockfile
+
+# 2. 安装并运行本地 Git pre-commit 门禁
+pre-commit install
+pre-commit run --all-files
+```
+
+> 提示：`pre-commit run --all-files` 仅覆盖 Git 已跟踪文件；新增未跟踪文件请补充执行 `pre-commit run --files <文件...>`。
+
+---
+
+## 2. 本地配置与运行数据目录
+
+插件的运行期状态与用户自定义资产独立存放在 `~/.gemini/antigravity/sidecar_data/agy-aether/`，与插件代码目录解耦，覆盖升级或重新安装不会丢失个人配置。
+
+| 文件路径（相对数据目录）  | 用途                                                            | 热重载 |
+| :------------------------ | :-------------------------------------------------------------- | :----- |
+| `config.json`             | 插件主配置（对应 `src/shared/config.ts` 中 `AetherConfig`）     | 是     |
+| `custom.css`              | 用户自定义样式表                                                | 是     |
+| `custom-i18n.json`        | 简体中文界面汉化自定义覆盖词典                                  | 是     |
+| `project-partitions.json` | 侧栏项目分区结构（支持一键从 `obsidian-prism` 迁移导入）        | 是     |
+| `providers.json`          | 外部子智能体后端与供应商配置（敏感密钥优先存入 macOS Keychain） | 是     |
+
+### 可选环境变量（用于开发调试与隔离验收）
+
+| 环境变量                        | 必填 | 默认值                                                         | 说明                                            |
+| :------------------------------ | :--- | :------------------------------------------------------------- | :---------------------------------------------- |
+| `AGY_AETHER_DATA_DIR`           | 否   | `~/.gemini/antigravity/sidecar_data/agy-aether`                | 覆盖插件运行期数据目录（测试/沙箱隔离用）       |
+| `AGY_AETHER_DEVTOOLS_PORT_FILE` | 否   | `~/Library/Application Support/Antigravity/DevToolsActivePort` | 手动指定 CDP 端口文件路径                       |
+| `AGY_AETHER_LOG_LEVEL`          | 否   | `info`                                                         | 日志级别（`debug` / `info` / `warn` / `error`） |
+| `NODE_USE_ENV_PROXY`            | 否   | `0`                                                            | 防止本地回环 CDP / LS RPC 误走系统代理          |
+
+---
+
+## 3. CLI 构建、测试与本地开发启动方式
+
+> 约定 CLI 退出码：`0` 成功，`1` 运行/连接/执行失败，`2` 参数或配置校验错误。
+
+### 3.1 当前已就绪命令（Day-0 基线）
+
+| 命令                         | 用途                                                 |
+| :--------------------------- | :--------------------------------------------------- |
+| `pnpm run typecheck`         | 运行 TypeScript 严格类型检查（`tsc --noEmit`）       |
+| `pnpm run lint`              | 运行 ESLint 静态规则检查                             |
+| `pnpm run format:check`      | 检查 Prettier 代码与文档格式                         |
+| `pnpm run build`             | 使用 `esbuild` 构建零运行时依赖的 ESM 产物到 `dist/` |
+| `pnpm test`                  | 先构建产物，再运行 `node --test` 单元测试套件        |
+| `node dist/sidecar/main.mjs` | 直接运行编译后的 Sidecar 入口（本地冒烟验证）        |
+
+```sh
+# 1. 类型检查、规范校验、构建与单测全量自检
+pnpm run typecheck
+pnpm run lint
+pnpm test
+
+# 2. 验证零依赖构建产物可直接启动
+node dist/sidecar/main.mjs
+```
+
+### 3.2 插件安装、热重载与运维命令（M1 / M4 逐步交付）
+
+以下入口将在对应里程碑落地，用于一键部署到本机 Antigravity 插件目录（`~/.gemini/config/plugins/agy-aether`）：
+
+| 命令                       | 计划里程碑 | 用途                                                                               |
+| :------------------------- | :--------- | :--------------------------------------------------------------------------------- |
+| `pnpm run install:local`   | M1         | 构建并将插件清单与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether`        |
+| `pnpm run dev`             | M1         | 开启 `esbuild` 增量监听并将插件目录软链/热同步至本地 Antigravity，保存即触发重注入 |
+| `pnpm run doctor`          | M1         | 检查 Node 版本、CDP 调试端口连通性、数据目录与冲突插件状态                         |
+| `pnpm run uninstall:local` | M4         | 从 `~/.gemini/config/plugins/agy-aether` 卸载插件（默认保留个人数据目录）          |
+
+---
+
+## 4. 在 Antigravity 中启用与切换方式（macOS）
+
+### 4.1 首次启用与替换旧插件
+
+1. 执行本地安装（M1 落地后执行 `pnpm run install:local` 或 `pnpm run dev`）。
+2. 打开 Antigravity 的 **Customizations / Plugins** 页面：
+   - 手动停用旧插件 `agy-powertools` 与 `obsidian-prism`（本插件不主动卸载或修改旧插件文件，便于随时回退）；
+   - 确认 `agy-aether` 处于启用状态。
+3. 重启 Antigravity 桌面客户端。
+
+### 4.2 macOS CDP 调试端口说明
+
+Zero-ASAR 实时注入依赖 Electron 的远程调试端口（`--remote-debugging-port=0`）：
+
+- **自动接管（默认开启）**：Sidecar 启动后若未检测到 `DevToolsActivePort`，会在防循环熔断保护下自动以 `--remote-debugging-port=0` 触发一次冷重启。
+- **直启快捷方式（可选）**：可在内嵌设置弹窗中生成 `~/Applications/Antigravity (Aether).app`，直接带调试端口启动客户端。
+- **手动命令行带参启动（排障用）**：
+
+```sh
+open -a "/Applications/Antigravity.app" --args --remote-debugging-port=0
+```
+
+### 4.3 常见排障
+
+- **确认端口文件是否已生成**：
+
+```sh
+cat "$HOME/Library/Application Support/Antigravity/DevToolsActivePort"
+```
+
+- **查看 Sidecar 日志**（M1 落地后写入数据目录）：
+
+```sh
+tail -f "$HOME/.gemini/antigravity/sidecar_data/agy-aether/sidecar.log"
+```
+
+- **紧急关闭全部界面增强**：在设置弹窗关闭总开关，或将 `config.json` 中 `"enabled"` 改为 `false`，注入端将立即撤销所有注入 DOM/样式并归零动画占用。
+
+---
+
+## 5. Docker / Docker Compose 适用性说明
+
+`agy-aether` 是强依赖宿主桌面的本机插件（需要直接访问 macOS Electron `DevToolsActivePort`、本地 Antigravity Language Server RPC、本机已安装字体、macOS Keychain 与本机 Codex / Claude CLI），**不适用于容器化部署，因此本仓库不提供 `Dockerfile` 与 `compose.yaml`**。
+
+本地隔离冒烟验收通过指定临时数据目录与 `node:test` 完成：
+
+```sh
+AGY_AETHER_DATA_DIR=/tmp/agy-aether-smoke pnpm test
+```

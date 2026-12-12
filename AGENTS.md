@@ -63,11 +63,13 @@
 - `docs/` 存放产品规格、架构设计、业务流程与里程碑计划。
 - **使用中文编写，使用简洁的英文文件名**（小写加连字符）。
 - 涉及架构、配置 Schema、注入契约或核心业务流程的改动必须同步更新对应文档。
-- 当前文档索引：
+- 根目录使用与部署指南：[COMPOSE.md](COMPOSE.md)（涉及构建脚本、CLI 命令、环境变量或安装启动流程的改动须同步更新）。
+- 当前 `docs/` 文档索引：
   - [docs/spec.md](docs/spec.md) — 产品需求规格与配置契约
   - [docs/architecture.md](docs/architecture.md) — 系统总体架构与分层模块设计
   - [docs/workflow.md](docs/workflow.md) — 核心业务流程、数据流与边界降级
   - [docs/roadmap.md](docs/roadmap.md) — 里程碑执行计划与验收标准
+  - [docs/m1-plan.md](docs/m1-plan.md) — M1 详细执行计划与子切片验收矩阵
 
 ### 4.2 `CHANGE.md` 更新规范
 
