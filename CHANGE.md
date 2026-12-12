@@ -18,6 +18,7 @@
 - 新增根目录 [COMPOSE.md](COMPOSE.md) 使用与部署启动指南，并在 `AGENTS.md` 与 `README.md` 中同步文档索引。
 - 新增 [docs/m1-plan.md](docs/m1-plan.md) M1 详细执行计划（拆分为 M1.1 / M1.2 / M1.3 三个子切片），并同步细化 [docs/spec.md](docs/spec.md) 中 M1 交互与配置规格。
 - 完成 **M1.1** 核心底座与 CDP 注入引擎：新增 `userBubbleTint` 配置与 `src/shared/protocol.ts` 双向桥接协议，实现 `src/core/`（路径、原子写入/PID 锁、配置与资源热监听、macOS 系统字体扫描）、`src/cdp/`（端口探测、原生 WebSocket CDP 客户端、Target 状态机、macOS 冷启动熔断与直启 App 脚手架）、完整 Sidecar 编排、`sidecars/aether/sidecar.json`、双目标 `esbuild` 打包与 `install:local`/`dev`/`doctor` CLI 脚本，并补充 28 项单元测试。
+- 完成 **M1.2** 渲染端桥接与样式字体引擎：实现 `src/injected/bridge.ts`、`selectors.ts`、`font-css.ts`（`@font-face` + `unicode-range` 中英分流与 `.xterm`/图标字体隔离）、`font-enumerator.ts`（`queryLocalFonts` 优先 + Sidecar 降级与中文别名）、`style-engine.ts`（`compact`/`user-bubble`/`fonts`/`custom-css` 四槽位零残留生命周期）与模块化 `src/injected/index.ts` 注册表，单元测试扩展至 46 项。
 
 ### 变更
 
