@@ -2,20 +2,23 @@ import type { AetherConfig } from '../shared/config.ts';
 import { VERSION, type Assets, type Downstream } from '../shared/protocol.ts';
 import { createBridge } from './bridge.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
+import { createI18nEngine } from './i18n-engine.ts';
+import { createSettingsModal } from './settings-modal.ts';
 import { createStyleEngine } from './style-engine.ts';
 
-interface RendererState {
+export interface RendererState {
   config: AetherConfig;
   assets: Partial<Assets>;
 }
 
-interface RendererContext {
+export interface RendererContext {
   document: Document;
   bridge: ReturnType<typeof createBridge>;
   listFonts: ReturnType<typeof createFontEnumerator>;
+  refreshAssets(): Promise<void>;
 }
 
-interface RendererModule {
+export interface RendererModule {
   mount(state: RendererState, context: RendererContext): void;
   update(state: RendererState): void;
   unmount(): void;
@@ -41,8 +44,13 @@ function startRenderer(host: Window) {
     document: host.document,
     bridge,
     listFonts: createFontEnumerator(host, bridge),
+    refreshAssets,
   };
-  const modules: RendererModule[] = [createStyleEngine(context.document)];
+  const modules: RendererModule[] = [
+    createStyleEngine(context.document),
+    createI18nEngine(context.document),
+    createSettingsModal(context.document),
+  ];
 
   let config: AetherConfig | undefined;
   let assets: Partial<Assets> = {};

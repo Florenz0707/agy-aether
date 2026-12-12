@@ -1,0 +1,303 @@
+class DomNode extends EventTarget {
+  parentNode: DomNode | null = null;
+  children: DomNode[] = [];
+  document?: DomDocument;
+  attributes = new Map<string, string>();
+  shadowRoot?: DomNode;
+  data = '';
+  textContent = '';
+  value = '';
+  checked = false;
+  disabled = false;
+  hidden = false;
+  id = '';
+  htmlFor = '';
+  className = '';
+  style = { cssText: '' };
+  readonly tag: string;
+  readonly nodeType: number;
+
+  constructor(tag: string, nodeType = 1) {
+    super();
+    this.tag = tag;
+    this.nodeType = nodeType;
+  }
+
+  get parentElement(): DomNode | null {
+    return this.parentNode?.nodeType === 1 ? this.parentNode : null;
+  }
+
+  get lastChild(): DomNode | null {
+    return this.children.at(-1) ?? null;
+  }
+
+  get previousSibling(): DomNode | null {
+    const siblings = this.parentNode?.children ?? [];
+    return siblings[siblings.indexOf(this) - 1] ?? null;
+  }
+
+  get isConnected(): boolean {
+    return this.nodeType === 9 || this.parentNode?.isConnected === true;
+  }
+
+  get innerText(): string {
+    return this.textContent + this.data + this.children.map((node) => node.innerText).join('');
+  }
+
+  get activeElement(): DomNode | null {
+    return this.document?.activeElement ?? null;
+  }
+
+  appendChild(child: DomNode) {
+    child.remove();
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  append(...children: DomNode[]) {
+    for (const child of children) this.appendChild(child);
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    const siblings = this.parentNode.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentNode = null;
+  }
+
+  focus() {
+    if (this.document && this.isConnected) this.document.activeElement = this;
+  }
+
+  contains(other: DomNode | null): boolean {
+    return this === other || this.children.some((child) => child.contains(other));
+  }
+
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, value);
+  }
+
+  getAttribute(name: string) {
+    if (name === 'class' && this.className) return this.className;
+    return this.attributes.get(name) ?? null;
+  }
+
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+  }
+
+  matches(selectors: string): boolean {
+    if (this.nodeType !== 1) return false;
+    return selectors.split(', ').some((selector) => {
+      const not = selector.match(/:not\(([^)]+)\)$/);
+      if (not?.[1] && this.matches(not[1])) return false;
+      const main = not ? selector.slice(0, not.index) : selector;
+      const tag = main.match(/^[a-z-]+/)?.[0];
+      const className = main.match(/^\.([\w-]+)/)?.[1];
+      if (tag && this.tag !== tag) return false;
+      if (className && !this.className.split(' ').includes(className)) return false;
+      if (main === ':disabled') return this.disabled;
+      if (main === '[hidden]') return this.hidden;
+      for (const [, attribute, op, wanted, caseFlag] of main.matchAll(
+        /\[([\w-]+)(?:(\*=|=)['"]([^'"]*)['"]( i)?)?\]/g,
+      )) {
+        if (!attribute) continue;
+        const value = attribute === 'class' ? this.className : this.getAttribute(attribute);
+        if (value === null) return false;
+        if (op === '*=' && !value.includes(wanted ?? '')) return false;
+        if (
+          op === '=' &&
+          (caseFlag ? value.toLowerCase() !== wanted?.toLowerCase() : value !== wanted)
+        )
+          return false;
+      }
+      return true;
+    });
+  }
+
+  closest(selector: string): DomNode | null {
+    if (this.matches(selector)) return this;
+    return this.parentElement?.closest(selector) ?? null;
+  }
+
+  querySelectorAll(selector: string): DomNode[] {
+    return this.children.flatMap((child) => [
+      ...(child.matches(selector) ? [child] : []),
+      ...child.querySelectorAll(selector),
+    ]);
+  }
+
+  querySelector(selector: string) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  click() {
+    if (!this.disabled) this.dispatchEvent(new Event('click'));
+  }
+
+  change() {
+    this.dispatchEvent(new Event('change'));
+  }
+}
+
+interface Change {
+  type: MutationRecordType;
+  target: DomNode;
+  attributeName?: string;
+  addedNodes?: DomNode[];
+  removedNodes?: DomNode[];
+  oldValue?: string | null;
+}
+
+class DomDocument extends EventTarget {
+  documentElement = new DomNode('html');
+  body = new DomNode('body');
+  root = new DomNode('#document', 9);
+  activeElement: DomNode | null = this.body;
+
+  readonly shadow: boolean;
+  readonly nativeDialog: boolean;
+
+  constructor(shadow: boolean, nativeDialog: boolean) {
+    super();
+    this.shadow = shadow;
+    this.nativeDialog = nativeDialog;
+    this.body.document = this;
+    this.root.append(this.documentElement);
+    this.documentElement.append(this.body);
+  }
+
+  querySelector(selector: string) {
+    return this.root.querySelector(selector);
+  }
+
+  createElement(tag: string) {
+    const node = new DomNode(tag);
+    node.document = this;
+    if (this.shadow) {
+      Object.assign(node, {
+        attachShadow: () => {
+          const root = new DomNode('#shadow', 11);
+          root.document = this;
+          root.parentNode = node;
+          node.shadowRoot = root;
+          return root;
+        },
+      });
+    }
+    if (this.nativeDialog && tag === 'dialog') {
+      Object.assign(node, {
+        get open() {
+          return node.getAttribute('open') !== null;
+        },
+        showModal() {
+          Object.assign(node, { open: true });
+          node.setAttribute('open', '');
+        },
+        close() {
+          Object.assign(node, { open: false });
+          node.removeAttribute('open');
+        },
+      });
+    }
+    return node;
+  }
+
+  createTextNode(data: string) {
+    const text = new DomNode('#text', 3);
+    text.data = data;
+    return text;
+  }
+}
+
+export function rendererDom({
+  frames = true,
+  shadow = true,
+  nativeDialog = true,
+  platform = 'MacIntel',
+} = {}) {
+  const doc = new DomDocument(shadow, nativeDialog);
+  const queue = new Map<number, FrameRequestCallback>();
+  const observers: Observer[] = [];
+  let nextFrame = 0;
+
+  class Observer {
+    active = false;
+    options?: MutationObserverInit;
+    pending: MutationRecord[] = [];
+    readonly callback: (records: MutationRecord[]) => void;
+    constructor(callback: (records: MutationRecord[]) => void) {
+      this.callback = callback;
+      observers.push(this);
+    }
+    observe(_target: Node, options: MutationObserverInit) {
+      this.active = true;
+      this.options = options;
+    }
+    disconnect() {
+      this.active = false;
+      this.pending = [];
+    }
+    takeRecords() {
+      const pending = this.pending;
+      this.pending = [];
+      return pending;
+    }
+    add(change: Change) {
+      const { type, attributeName } = change;
+      if (!this.active || !this.options?.[type]) return;
+      if (attributeName && !this.options.attributeFilter?.includes(attributeName)) return;
+      this.pending.push({
+        addedNodes: [],
+        removedNodes: [],
+        attributeName: null,
+        ...change,
+      } as unknown as MutationRecord);
+    }
+    deliver() {
+      if (this.pending.length) this.callback(this.takeRecords());
+    }
+  }
+
+  Object.assign(doc, {
+    defaultView: {
+      MutationObserver: Observer,
+      navigator: { platform },
+      ...(frames
+        ? {
+            requestAnimationFrame(callback: FrameRequestCallback) {
+              queue.set(++nextFrame, callback);
+              return nextFrame;
+            },
+            cancelAnimationFrame(id: number) {
+              queue.delete(id);
+            },
+          }
+        : {}),
+    },
+  });
+
+  return {
+    document: doc as unknown as Document,
+    doc,
+    observers,
+    frames: queue,
+    flushFrame() {
+      const batch = [...queue.values()];
+      queue.clear();
+      for (const callback of batch) callback(0);
+    },
+    mutation(change: Change) {
+      for (const observer of observers) observer.add(change);
+    },
+    deliver() {
+      for (const observer of observers) observer.deliver();
+    },
+    key(init: Partial<KeyboardEvent>) {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), init);
+      doc.dispatchEvent(event);
+      return event;
+    },
+  };
+}

@@ -12,12 +12,38 @@ export const chat = {
 
 export const codeSelector = ':is(pre, code, kbd, samp, .font-mono, .code-block, .monaco-editor)';
 export const codeTextSelector = `${codeSelector}, ${codeSelector} *`;
+const protectedClasses = ['xterm', 'google-symbols', 'codicon'];
+const symbolClass = 'material-symbols';
 export const protectedRoots = [
-  '.xterm',
-  '.google-symbols',
-  '.codicon',
-  "[class*='material-symbols']",
+  ...protectedClasses.map((name) => `.${name}`),
+  `[class*='${symbolClass}']`,
 ];
+
+export const i18nProtectedRoots = [
+  chat.markdown,
+  chat.userBubble,
+  '[data-aether-ui]',
+  'pre',
+  'code',
+  'kbd',
+  'samp',
+  'script',
+  'style',
+  'noscript',
+  'svg',
+  'textarea',
+  "[contenteditable]:not([contenteditable='false' i])",
+  '.monaco-editor',
+  ...protectedRoots,
+].join(', ');
+
+const i18nCodeClass = new RegExp(
+  `(?:^|[ \\t\\n\\f\\r])(?:monaco-editor|${protectedClasses.join('|')})(?=$|[ \\t\\n\\f\\r])|${symbolClass}`,
+);
+
+export function changesI18nClassProtection(before: string | null, after: string | null) {
+  return i18nCodeClass.test(before ?? '') !== i18nCodeClass.test(after ?? '');
+}
 export const protectedSelectors = protectedRoots.flatMap((root) => [root, `${root} *`]);
 
 // Exclude protected roots and their descendants directly without expensive universal :has() scans.

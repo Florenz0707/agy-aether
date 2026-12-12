@@ -69,16 +69,16 @@ pnpm test
 node dist/sidecar/main.mjs
 ```
 
-### 3.2 插件安装、热重载与运维命令（M1 / M4 逐步交付）
+### 3.2 插件安装、热重载与运维命令
 
-以下入口将在对应里程碑落地，用于一键部署到本机 Antigravity 插件目录（`~/.gemini/config/plugins/agy-aether`）：
+以下命令已随 **M1** 落地（`uninstall:local` 将在 M4 补充），用于一键部署到本机 Antigravity 插件目录（`~/.gemini/config/plugins/agy-aether`）：
 
-| 命令                       | 计划里程碑 | 用途                                                                               |
-| :------------------------- | :--------- | :--------------------------------------------------------------------------------- |
-| `pnpm run install:local`   | M1         | 构建并将插件清单与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether`        |
-| `pnpm run dev`             | M1         | 开启 `esbuild` 增量监听并将插件目录软链/热同步至本地 Antigravity，保存即触发重注入 |
-| `pnpm run doctor`          | M1         | 检查 Node 版本、CDP 调试端口连通性、数据目录与冲突插件状态                         |
-| `pnpm run uninstall:local` | M4         | 从 `~/.gemini/config/plugins/agy-aether` 卸载插件（默认保留个人数据目录）          |
+| 命令                       | 状态         | 用途                                                                                   |
+| :------------------------- | :----------- | :------------------------------------------------------------------------------------- |
+| `pnpm run install:local`   | 已就绪（M1） | 构建并将插件清单与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether`            |
+| `pnpm run dev`             | 已就绪（M1） | 先执行首次构建并将插件目录软链至本仓库，随后开启 `esbuild --watch`，保存即触发热重注入 |
+| `pnpm run doctor`          | 已就绪（M1） | 检查 Node 版本、CDP 调试端口连通性、数据目录与冲突插件状态                             |
+| `pnpm run uninstall:local` | 计划（M4）   | 从 `~/.gemini/config/plugins/agy-aether` 卸载插件（默认保留个人数据目录）              |
 
 ---
 
