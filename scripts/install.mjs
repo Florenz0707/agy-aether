@@ -10,7 +10,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { log } from 'node:console';
 
@@ -44,8 +44,12 @@ export function install(dev) {
         'sidecars/aether/sidecar.json',
         'dist/sidecar/main.mjs',
         'dist/injected/bundle.js',
+        'dist/cli/fork-session.mjs',
+        'skills/branch-session/SKILL.md',
       ]) {
-        cpSync(join(root, file), join(next, file));
+        const target = join(next, file);
+        mkdirSync(dirname(target), { recursive: true });
+        cpSync(join(root, file), target);
       }
     }
     if (current) renameSync(destination, previous);

@@ -51,6 +51,25 @@ export interface RuntimeStatus {
   mode: 'dev' | 'installed';
 }
 
+export interface BranchTurnInfo {
+  turnNumber: number;
+  stepIndex: number;
+}
+
+export interface BranchStepResolution extends BranchTurnInfo {
+  conversationId: string;
+  totalTurns: number;
+  turns: BranchTurnInfo[];
+}
+
+export interface ForkSessionResult {
+  conversationId: string;
+  projectId: string | null;
+  forkedAtStepIndex: number;
+  promotedViaSideQuestion: boolean;
+  title: string | null;
+}
+
 export interface RpcResults {
   'config:get': AetherConfig;
   'config:patch': AetherConfig;
@@ -64,6 +83,7 @@ export interface RpcResults {
   'runtime:status': RuntimeStatus;
   'telemetry:get': TelemetrySnapshot | null;
   'telemetry:setActive': TelemetrySnapshot | null;
+  'branch:resolveStep': BranchStepResolution | null;
   'quota:get': QuotaSnapshot;
   'quota:refresh': QuotaSnapshot;
   'quota:report': QuotaSnapshot;
@@ -78,6 +98,7 @@ type Params = {
   'config:patch': ConfigPatch;
   'assets:open': AssetAction;
   'telemetry:setActive': { conversationId: string | null };
+  'branch:resolveStep': { conversationId: string; turnNumber?: number };
   'quota:report': QuotaSnapshot;
   'partitions:save': ProjectPartitionsState;
   'partitions:importPrismJson': { content: string };
@@ -132,9 +153,46 @@ const nonnegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const count = (value: unknown): value is number =>
   nonnegative(value) && Number.isSafeInteger(value);
+const positiveCount = (value: unknown): value is number => count(value) && value > 0;
 const fraction = (value: unknown) => nonnegative(value) && value <= 1;
 const timestamp = (value: unknown) => value === null || count(value);
 const measurement = (value: unknown) => value === null || nonnegative(value);
+
+function isBranchTurn(value: unknown): value is BranchTurnInfo {
+  return fields<BranchTurnInfo>(value, { turnNumber: positiveCount, stepIndex: count });
+}
+
+function isBranchResolution(value: unknown): value is BranchStepResolution | null {
+  if (value === null) return true;
+  if (
+    !fields<BranchStepResolution>(value, {
+      conversationId: isConversationId,
+      turnNumber: positiveCount,
+      stepIndex: count,
+      totalTurns: positiveCount,
+      turns: (entry) => arrayOf(entry, isBranchTurn),
+    })
+  )
+    return false;
+  return (
+    value.totalTurns === value.turns.length &&
+    value.turns[value.turnNumber - 1]?.stepIndex === value.stepIndex &&
+    value.turns.every(
+      (turn, index) =>
+        turn.turnNumber === index + 1 && turn.stepIndex > (value.turns[index - 1]?.stepIndex ?? -1),
+    )
+  );
+}
+
+export function isForkSessionResult(value: unknown): value is ForkSessionResult {
+  return fields<ForkSessionResult>(value, {
+    conversationId: isConversationId,
+    projectId: (entry) => entry === null || (isString(entry) && entry.length > 0),
+    forkedAtStepIndex: count,
+    promotedViaSideQuestion: isBoolean,
+    title: (entry) => entry === null || isString(entry),
+  });
+}
 
 function isQuotaBucket(value: unknown): value is QuotaBucket {
   return fields<QuotaBucket>(value, {
@@ -310,6 +368,19 @@ export function decodeRequest(payload: string): RpcRequest | null {
       })
         ? { id, method, params }
         : null;
+    case 'branch:resolveStep': {
+      if (!isRecord(params) || !isConversationId(params.conversationId)) return null;
+      const { conversationId } = params;
+      if (Object.hasOwn(params, 'turnNumber')) {
+        return fields<Required<Params['branch:resolveStep']>>(params, {
+          conversationId: isConversationId,
+          turnNumber: positiveCount,
+        })
+          ? { id, method, params }
+          : null;
+      }
+      return Object.keys(params).length === 1 ? { id, method, params: { conversationId } } : null;
+    }
     case 'partitions:save':
       return isProjectPartitionsState(params) ? { id, method, params } : null;
     case 'quota:report':
@@ -409,6 +480,7 @@ const resultChecks = {
     }),
   'telemetry:get': isTelemetry,
   'telemetry:setActive': isTelemetry,
+  'branch:resolveStep': isBranchResolution,
   'quota:get': isQuotaSnapshot,
   'quota:refresh': isQuotaSnapshot,
   'quota:report': isReportedQuota,

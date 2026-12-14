@@ -70,6 +70,7 @@
   - [docs/workflow.md](docs/workflow.md) — 核心业务流程、数据流与边界降级
   - [docs/roadmap.md](docs/roadmap.md) — 里程碑执行计划与验收标准
   - [docs/m1-plan.md](docs/m1-plan.md) — M1 详细执行计划与子切片验收矩阵
+  - [docs/m3-plan.md](docs/m3-plan.md) — M3 详细执行计划与子切片验收矩阵
 
 ### 4.2 `CHANGE.md` 更新规范
 

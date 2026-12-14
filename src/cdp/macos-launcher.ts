@@ -12,10 +12,12 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite, hasCode } from '../core/atomic-fs.ts';
-import type { LauncherStatus } from '../shared/protocol.ts';
+import { isRecord, type LauncherStatus } from '../shared/protocol.ts';
 
 const GRACE_MS = 6000;
-const COOLDOWN_MS = 300000;
+const SHORT_COOLDOWN_MS = 20_000;
+const CIRCUIT_COOLDOWN_MS = 300_000;
+const MAX_CONSECUTIVE_FAILURES = 2;
 const DEFAULT_APP = '/Applications/Antigravity.app';
 const MAIN_COMMAND = /^(\/[^\n]*?\/Antigravity\.app)\/Contents\/MacOS\/Antigravity(?:\s|$)/;
 const guiExcludedEnv = new Set([
@@ -61,28 +63,31 @@ const restart = `trap "" HUP TERM
   }
 
   wait_for_bundle() {
-    checks="$1"
-    while [ "$checks" -gt 0 ] && [ -n "$(bundle_pids all)" ]; do
-      /bin/sleep "$2"
+    checks="$2"
+    while [ "$checks" -gt 0 ] && [ -n "$(bundle_pids "$1")" ]; do
+      /bin/sleep "$3"
       checks=$((checks - 1))
     done
   }
 
   pids=$(bundle_pids main)
   if [ -n "$pids" ]; then kill -TERM $pids || true; fi
-  wait_for_bundle 40 0.25
+  wait_for_bundle main 40 0.25
 
-  pids=$(bundle_pids all)
-  if [ -n "$pids" ]; then
-    kill -TERM $pids || true
-    wait_for_bundle 8 0.25
+  if [ -n "$(bundle_pids all)" ]; then
+    wait_for_bundle all 4 0.25
     pids=$(bundle_pids all)
     if [ -n "$pids" ]; then
-      kill -KILL $pids || true
-      wait_for_bundle 15 0.2
+      kill -TERM $pids || true
+      wait_for_bundle all 4 0.25
+      pids=$(bundle_pids all)
+      if [ -n "$pids" ]; then
+        kill -KILL $pids || true
+        wait_for_bundle all 15 0.2
+      fi
     fi
   fi
-  /bin/sleep 1.0
+  /bin/sleep 0.5
   unset AETHER_RELAUNCH_TARGET AETHER_RELAUNCH_LOG
   /usr/bin/open -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1
   open_status=$?
@@ -127,6 +132,27 @@ function hostCommand() {
     .find((line) => MAIN_COMMAND.test(line));
 }
 
+type RelaunchSkipReason =
+  'same-session' | 'circuit-open' | 'cooldown' | 'host-not-found' | 'already-has-debug-port';
+
+function readRelaunchState(path: string) {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!isRecord(value)) return null;
+    const { lastRelaunch, consecutiveFailures, lastLsAddress } = value;
+    if (typeof lastRelaunch !== 'number' || !Number.isFinite(lastRelaunch) || lastRelaunch < 0)
+      return null;
+    const failures =
+      consecutiveFailures === undefined ? Number(lastRelaunch > 0) : consecutiveFailures;
+    if (typeof failures !== 'number' || !Number.isSafeInteger(failures) || failures < 0)
+      return null;
+    if (lastLsAddress !== undefined && typeof lastLsAddress !== 'string') return null;
+    return { lastRelaunch, consecutiveFailures: failures, lastLsAddress };
+  } catch (error) {
+    return hasCode(error, 'ENOENT') ? undefined : null;
+  }
+}
+
 export function createMacosLauncher(options: {
   applicationsDir: string;
   relaunch: string;
@@ -143,18 +169,21 @@ export function createMacosLauncher(options: {
   const now = options.now ?? Date.now;
   const started = now();
   let attempted = false;
+  let skipReason: RelaunchSkipReason | null = null;
+
+  function skip(reason: RelaunchSkipReason) {
+    skipReason = reason;
+    return false;
+  }
+
   function circuitOpen() {
-    try {
-      const { lastRelaunch, lastLsAddress } = JSON.parse(readFileSync(options.relaunch, 'utf8'));
-      const lsAddress = env.ANTIGRAVITY_LS_ADDRESS;
-      return (
-        !Number.isFinite(lastRelaunch) ||
-        now() - lastRelaunch < COOLDOWN_MS ||
-        (Boolean(lsAddress) && lastLsAddress === lsAddress)
-      );
-    } catch (error) {
-      return !hasCode(error, 'ENOENT');
-    }
+    const state = readRelaunchState(options.relaunch);
+    return (
+      state === null ||
+      (state !== undefined &&
+        state.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES &&
+        now() - state.lastRelaunch < CIRCUIT_COOLDOWN_MS)
+    );
   }
   function status(): LauncherStatus {
     const installed =
@@ -171,16 +200,50 @@ export function createMacosLauncher(options: {
   return {
     status,
     circuitOpen,
+    lastSkipReason: () => skipReason,
+    recordConnected() {
+      const state = readRelaunchState(options.relaunch);
+      if (
+        state === undefined ||
+        (state?.lastRelaunch === 0 &&
+          state.consecutiveFailures === 0 &&
+          state.lastLsAddress === undefined)
+      )
+        return;
+      try {
+        atomicWrite(
+          options.relaunch,
+          JSON.stringify({ lastRelaunch: 0, consecutiveFailures: 0 }) + '\n',
+        );
+      } catch {
+        // The CDP connection is usable even when the state cannot be reset.
+      }
+    },
     async maybeRelaunch(enabled: boolean, portAvailable: boolean) {
-      if (!supported || !enabled || portAvailable || attempted || now() - started < GRACE_MS)
-        return false;
+      if (!supported || !enabled || portAvailable || attempted) return false;
+      const time = now();
+      if (time - started < GRACE_MS) return false;
       attempted = true;
-      if (circuitOpen()) return false;
-      const command = (options.hostCommand ?? hostCommand)();
-      if (!command || /(?:^|\s)--remote-debugging-port(?:=|\s|$)/.test(command)) return false;
-      const target = MAIN_COMMAND.exec(command)?.[1] ?? DEFAULT_APP;
+      const state = readRelaunchState(options.relaunch);
       const lsAddress = env.ANTIGRAVITY_LS_ADDRESS;
-      const relaunch = { lastRelaunch: now(), ...(lsAddress ? { lastLsAddress: lsAddress } : {}) };
+      if (lsAddress && state?.lastLsAddress === lsAddress) return skip('same-session');
+      if (state === null) return skip('circuit-open');
+      const lastRelaunch = state?.lastRelaunch ?? 0;
+      const previousCount = state?.consecutiveFailures ?? 0;
+      const elapsed = time - lastRelaunch;
+      const reachedFailureLimit = previousCount >= MAX_CONSECUTIVE_FAILURES;
+      if (reachedFailureLimit && elapsed < CIRCUIT_COOLDOWN_MS) return skip('circuit-open');
+      if (lastRelaunch > 0 && elapsed < SHORT_COOLDOWN_MS) return skip('cooldown');
+      const command = (options.hostCommand ?? hostCommand)();
+      if (!command) return skip('host-not-found');
+      if (/(?:^|\s)--remote-debugging-port(?:=|\s|$)/.test(command))
+        return skip('already-has-debug-port');
+      const target = MAIN_COMMAND.exec(command)?.[1] ?? DEFAULT_APP;
+      const relaunch = {
+        lastRelaunch: time,
+        consecutiveFailures: reachedFailureLimit ? 1 : previousCount + 1,
+        ...(lsAddress ? { lastLsAddress: lsAddress } : {}),
+      };
       atomicWrite(options.relaunch, JSON.stringify(relaunch) + '\n');
       await (options.run ?? runDetached)('/bin/sh', ['-c', restart], {
         ...cleanGuiEnv(env),

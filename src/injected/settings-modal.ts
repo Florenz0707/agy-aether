@@ -656,6 +656,16 @@ export function createSettingsModal(doc: Document): RendererModule {
         (config) => config.workflow.projectPartitions,
         (projectPartitions) => ({ workflow: { projectPartitions } }),
       ),
+      toggle(
+        '启用分支会话',
+        (config) => config.workflow.branchSession,
+        (branchSession) => ({ workflow: { branchSession } }),
+      ),
+      toggle(
+        '启用消息原位编辑',
+        (config) => config.workflow.messageEdit,
+        (messageEdit) => ({ workflow: { messageEdit } }),
+      ),
       prismCard,
     );
 

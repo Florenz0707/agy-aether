@@ -85,6 +85,12 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'telemetry:get', id: 9 },
     { method: 'telemetry:setActive', id: 10, params: { conversationId: 'conv_1-A' } },
     { method: 'telemetry:setActive', id: 11, params: { conversationId: null } },
+    { method: 'branch:resolveStep', id: 'latest', params: { conversationId: 'conv_1-A' } },
+    {
+      method: 'branch:resolveStep',
+      id: 'turn',
+      params: { conversationId: 'conv_1-A', turnNumber: 2 },
+    },
     { method: 'quota:get', id: 12 },
     { method: 'quota:refresh', id: 13 },
     { method: 'quota:report', id: 'report', params: quota },
@@ -95,6 +101,41 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'partitions:importPrismJson', id: 18, params: { content: '{"groups":[]}' } },
   ];
   for (const call of calls) assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
+});
+
+test('branch RPC accepts only safe positive turns and consistent ordered results', () => {
+  const request = (params: unknown) =>
+    decodeRequest(JSON.stringify({ id: 1, method: 'branch:resolveStep', params }));
+  for (const turnNumber of [null, '1', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(request({ conversationId: 'conv', turnNumber }), null);
+  assert.equal(request({ conversationId: '../conv' }), null);
+  assert.equal(request({ conversationId: 'conv', stepIndex: 2 }), null);
+  const result = {
+    conversationId: 'conv',
+    totalTurns: 2,
+    turnNumber: 2,
+    stepIndex: 7,
+    turns: [
+      { turnNumber: 1, stepIndex: 0 },
+      { turnNumber: 2, stepIndex: 7 },
+    ],
+  };
+  assert.equal(isRpcResult('branch:resolveStep', null), true);
+  assert.equal(isRpcResult('branch:resolveStep', result), true);
+  for (const invalid of [
+    { ...result, totalTurns: 3 },
+    { ...result, turnNumber: 3 },
+    { ...result, stepIndex: 0 },
+    { ...result, turns: [...result.turns].reverse() },
+    {
+      ...result,
+      turns: [
+        { turnNumber: 1, stepIndex: 7 },
+        { turnNumber: 2, stepIndex: 7 },
+      ],
+    },
+  ])
+    assert.equal(isRpcResult('branch:resolveStep', invalid), false);
 });
 
 test('Prism import RPC strictly bounds UTF-8 content and validates migration replies', () => {

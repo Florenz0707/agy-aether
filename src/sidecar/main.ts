@@ -12,6 +12,7 @@ import { createPartitionsStore } from '../core/partitions-store.ts';
 import { resolvePaths } from '../core/paths.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
+import { createBranchService } from '../core/branch-service.ts';
 import { DEFAULT_CONFIG, sanitizeConfig, type AetherConfig } from '../shared/config.ts';
 import { VERSION, type PushEvent, type RpcRequest } from '../shared/protocol.ts';
 import type { QuotaSnapshot, TelemetrySnapshot } from '../shared/telemetry.ts';
@@ -136,6 +137,7 @@ export function startSidecar(
     const assets = createAssetsStore(paths.dataDir);
     const launcher = createMacosLauncher(paths);
     const transcript = createTranscriptParser(paths.brainDir, paths.conversationsDir);
+    const branches = createBranchService(paths.brainDir, paths.conversationsDir);
     const quota = createQuotaClient({ ...quotaOptions, cacheFile: paths.quotaCache });
     const partitions = createPartitionsStore({
       path: paths.partitions,
@@ -228,6 +230,8 @@ export function startSidecar(
           if (!selection.current) noteTelemetry(selection, snapshot);
           return snapshot;
         }
+        case 'branch:resolveStep':
+          return branches.resolveStep(request.params.conversationId, request.params.turnNumber);
         case 'quota:get':
           return quota.get();
         case 'quota:refresh':
@@ -308,6 +312,7 @@ export function startSidecar(
       ),
     );
 
+    let loggedRelaunchSkip = false;
     async function poll() {
       try {
         if (!config.get().enabled) return;
@@ -315,14 +320,24 @@ export function startSidecar(
         const list = await discover(paths.portFile).catch(async () => {
           if (!stopped && !hadPort) {
             const { enabled, runtime } = config.get();
-            if (await launcher.maybeRelaunch(enabled && runtime.autoRelaunchWithDebugPort, false))
+            if (await launcher.maybeRelaunch(enabled && runtime.autoRelaunchWithDebugPort, false)) {
               log('info', 'Requested macOS relaunch');
+            } else if (!loggedRelaunchSkip) {
+              const reason = launcher.lastSkipReason();
+              if (reason) {
+                log('info', `Skipped macOS relaunch (${reason})`);
+                loggedRelaunchSkip = true;
+              }
+            }
           }
           log('debug', 'Waiting for CDP');
           return null;
         });
         if (!list || stopped || !config.get().enabled) return;
-        if (!hadPort) log('info', 'CDP available');
+        if (!hadPort) {
+          launcher.recordConnected();
+          log('info', 'CDP available');
+        }
         hadPort = true;
         const live = new Set(list.map((target) => target.webSocketDebuggerUrl));
         for (const [url, { cdp }] of targets) {

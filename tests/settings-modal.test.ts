@@ -410,6 +410,34 @@ test('keeps refreshed quota when the initial status reply arrives late', async (
   assert.doesNotMatch(f.root().innerText, /离线 · 暂无配额缓存/);
 });
 
+test('patches both session action toggles from the workflow page', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('工作流与分区');
+  f.reply({ status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null });
+  const branch = f.control('启用分支会话');
+  const edit = f.control('启用消息原位编辑');
+  assert.equal(branch.checked, true);
+  assert.equal(edit.checked, true);
+  branch.checked = false;
+  branch.change();
+  f.assertRequest('config:patch', { workflow: { branchSession: false } });
+  const workflow = { ...state.config.workflow, branchSession: false };
+  f.reply({ ...state.config, workflow });
+  await flush();
+  assert.equal(branch.checked, false);
+  assert.equal(edit.checked, true);
+  edit.checked = false;
+  edit.change();
+  f.assertRequest('config:patch', { workflow: { messageEdit: false } });
+  f.reply({ ...state.config, workflow: { ...workflow, messageEdit: false } });
+  await flush();
+  assert.equal(branch.checked, false);
+  assert.equal(edit.checked, false);
+});
+
 test('checks Prism availability and imports partitions through the workflow page', async (t) => {
   const f = fixture();
   t.after(f.close);

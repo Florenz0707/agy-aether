@@ -12,6 +12,13 @@ const targets = [
     target: 'node22',
   },
   {
+    entryPoints: ['src/cdp/fork-session.ts'],
+    outfile: 'dist/cli/fork-session.mjs',
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+  },
+  {
     entryPoints: ['src/injected/index.ts'],
     outfile: 'dist/injected/bundle.js',
     platform: 'browser',

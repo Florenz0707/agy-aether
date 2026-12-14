@@ -150,6 +150,7 @@ test('sidecar dispatch, bundle watcher, master disable and shutdown in a tempora
   const file = join(paths.dataDir, 'bundle.js');
   const code = readFileSync(new URL('../dist/injected/bundle.js', import.meta.url), 'utf8');
   atomicWrite(file, code);
+  atomicWrite(paths.relaunch, JSON.stringify({ lastRelaunch: Date.now(), consecutiveFailures: 2 }));
   const socket = new MockTransport();
   const stop = startSidecar(
     paths,
@@ -161,6 +162,10 @@ test('sidecar dispatch, bundle watcher, master disable and shutdown in a tempora
   t.after(stop);
   await until(() => socket.evaluations.length > 0);
   assert.ok(existsSync(paths.pid));
+  assert.deepEqual(JSON.parse(readFileSync(paths.relaunch, 'utf8')), {
+    lastRelaunch: 0,
+    consecutiveFailures: 0,
+  });
   const window: { __aether?: { version: string } } = {};
   runInNewContext(socket.evaluations[0] ?? '', { window });
   assert.equal(window.__aether?.version, VERSION);

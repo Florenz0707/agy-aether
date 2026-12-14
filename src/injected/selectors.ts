@@ -6,6 +6,12 @@ export const chat = {
   markdown: '[data-markdown-root]',
   userStep: "[data-testid='user-input-step']",
   userBubble: "[data-testid='user-message-bubble']",
+  userMessage: "[data-testid='user-message']",
+  userMessageContent: "[data-testid='user-message-content']",
+  userMessageActions: "[data-testid='user-message-actions']",
+  revertButton: "[data-testid='revert-button']",
+  inputCancelButton: "[data-testid='input-cancel-button']",
+  statusLoadingSpinner: "[data-testid='status-loading-spinner']",
   conversation: "[data-testid='conversation-view']",
   composer: "[data-testid='agent-input-box']",
   workedFor: "[data-testid='worked-for-collapsible']",
@@ -26,6 +32,7 @@ export const protectedRoots = [
 export const i18nProtectedRoots = [
   chat.markdown,
   chat.userBubble,
+  chat.userMessageContent,
   "[data-testid='planner-response-text']",
   '[data-project-label]',
   '[data-aether-ui]',
@@ -208,6 +215,15 @@ const conversationAttributes = ['data-conversation-id', 'data-cascade-id', 'data
 const conversationIdSelector = conversationAttributes.map((name) => `[${name}]`).join(', ');
 const responseStepAttributes = ['data-step-index', 'data-step_index', 'data-response-step-index'];
 const responseTurnAttributes = ['data-turn-index', 'data-turn_index'];
+const conversationQueryKeys = [
+  'conversationId',
+  'conversation_id',
+  'cascadeId',
+  'cascade_id',
+  'trajectoryId',
+];
+const conversationPath =
+  /((?:^|\/)(?:c|conversation|conversations|cascade)\/)([^/?#]+)(?=$|[/?#])/i;
 export const telemetryAnchorSelector = [
   ...composerTelemetry,
   modelSelectorTrigger,
@@ -302,11 +318,61 @@ export function reactFiber(element: Element | null, prefix: string) {
   return key ? (element as unknown as Record<string, unknown>)[key] : undefined;
 }
 
-function fiberConversationId(root: Document, view: Element | null) {
-  function inspect(fiber: Record<string, unknown>) {
-    const props = fiber.memoizedProps;
-    const state = fiber.memoizedState;
-    for (const source of [props, field(props, 'value'), state, field(state, 'memoizedState')]) {
+const MAX_FIBERS = 6000;
+
+function searchConversationFibers<T>(
+  root: Document,
+  inspect: (fiber: Record<string, unknown>) => T | undefined,
+): T | null {
+  const view = root.querySelector(chat.conversation);
+  const container = root.querySelector('#root');
+  const composer = root.querySelector(`${chat.composer}, [aria-label="Message input"]`);
+  const visited = new Set<unknown>();
+  const trees: unknown[] = [];
+  for (const node of [
+    composer,
+    view,
+    view?.firstElementChild ?? null,
+    container,
+    container?.firstElementChild ?? null,
+    root.body,
+  ]) {
+    const tree = reactFiber(node, '__reactContainer$');
+    if (tree) trees.push(field(field(tree, 'stateNode'), 'current') ?? tree);
+    for (
+      let fiber = reactFiber(node, '__reactFiber$');
+      isRecord(fiber) && !visited.has(fiber) && visited.size < MAX_FIBERS;
+      fiber = fiber.return
+    ) {
+      visited.add(fiber);
+      const id = inspect(fiber);
+      if (id !== undefined) return id;
+      if (!fiber.return) trees.push(field(fiber.stateNode, 'current') ?? fiber);
+    }
+  }
+
+  const walked = new Set<unknown>();
+  while (trees.length && walked.size + visited.size < MAX_FIBERS) {
+    const fiber = trees.pop();
+    if (!isRecord(fiber) || walked.has(fiber)) continue;
+    walked.add(fiber);
+    const id = visited.has(fiber) ? undefined : inspect(fiber);
+    if (id !== undefined) return id;
+    if (fiber.sibling) trees.push(fiber.sibling);
+    if (fiber.child) trees.push(fiber.child);
+  }
+  return null;
+}
+
+function fiberSources(fiber: Record<string, unknown>) {
+  const props = fiber.memoizedProps;
+  const state = fiber.memoizedState;
+  return [props, field(props, 'value'), state, field(state, 'memoizedState')];
+}
+
+function fiberConversationId(root: Document) {
+  return searchConversationFibers(root, (fiber) => {
+    for (const source of fiberSources(fiber)) {
       const cascadeContext = field(source, 'cascadeContext');
       const id = [
         field(field(source, 'overview'), 'cascadeId'),
@@ -316,52 +382,18 @@ function fiberConversationId(root: Document, view: Element | null) {
       ].find(isConversationId);
       if (id) return id;
     }
-  }
-
-  const container = root.querySelector('#root');
-  const composer = root.querySelector(`${chat.composer}, [aria-label="Message input"]`);
-  const visited = new Set<unknown>();
-  const trees: unknown[] = [];
-  const maxFibers = 6000;
-  for (const node of [composer, view, container, container?.firstElementChild ?? null, root.body]) {
-    const tree = reactFiber(node, '__reactContainer$');
-    if (tree) trees.push(field(field(tree, 'stateNode'), 'current') ?? tree);
-    for (
-      let fiber = reactFiber(node, '__reactFiber$');
-      isRecord(fiber) && !visited.has(fiber) && visited.size < maxFibers;
-      fiber = fiber.return
-    ) {
-      visited.add(fiber);
-      const id = inspect(fiber);
-      if (id) return id;
-      if (!fiber.return) trees.push(field(fiber.stateNode, 'current') ?? fiber);
-    }
-  }
-
-  const walked = new Set<unknown>();
-  while (trees.length && walked.size < maxFibers) {
-    const fiber = trees.pop();
-    if (!isRecord(fiber) || walked.has(fiber)) continue;
-    walked.add(fiber);
-    const id = visited.has(fiber) ? undefined : inspect(fiber);
-    if (id) return id;
-    if (fiber.sibling) trees.push(fiber.sibling);
-    if (fiber.child) trees.push(fiber.child);
-  }
-  return null;
+  });
 }
 
 export function findActiveConversationId(root: Document): string | null {
   const href = root.defaultView?.location?.href;
   const url = href ? URL.parse(href) : null;
   if (url) {
-    const params = ['conversationId', 'conversation_id', 'cascadeId', 'cascade_id', 'trajectoryId'];
-    const route = /(?:^|\/)(?:c|conversation|conversations|cascade)\/([^/?#]+)(?=$|[/?#])/i;
     const hashQuery = new URLSearchParams(url.hash.split('?')[1]);
     const fromUrl = [
-      route.exec(url.pathname)?.[1],
-      route.exec(url.hash.slice(1))?.[1],
-      ...params.flatMap((name) => [url.searchParams.get(name), hashQuery.get(name)]),
+      conversationPath.exec(url.pathname)?.[2],
+      conversationPath.exec(url.hash.slice(1))?.[2],
+      ...conversationQueryKeys.flatMap((name) => [url.searchParams.get(name), hashQuery.get(name)]),
     ].find(isConversationId);
     if (fromUrl) return fromUrl;
   }
@@ -381,8 +413,408 @@ export function findActiveConversationId(root: Document): string | null {
     conversationId(view?.querySelector(conversationIdSelector) ?? null) ??
     conversationId(root.querySelector("[data-testid='active-conversation']")) ??
     selected ??
-    fiberConversationId(root, view)
+    fiberConversationId(root)
   );
+}
+
+const userMessages = [chat.userStep, chat.userMessage, chat.userBubble].join(', ');
+const streamingSelectors = [
+  chat.inputCancelButton,
+  chat.statusLoadingSpinner,
+  "[data-testid='tool-running-indicator']",
+  "[data-testid='tool-status-running']",
+  "[data-streaming='true']",
+  "[data-tool-running='true']",
+].join(', ');
+export const sessionAnchorSelector = [
+  chat.response,
+  userMessages,
+  chat.userMessageContent,
+  chat.userMessageActions,
+  chat.revertButton,
+  chat.composer,
+  chat.conversation,
+  streamingSelectors,
+  conversationIdSelector,
+].join(', ');
+export const sessionAnchorAttributes = [
+  ...telemetryAnchorAttributes,
+  'data-user-step-index',
+  'data-streaming',
+  'data-tool-running',
+  'aria-busy',
+  'aria-hidden',
+  'hidden',
+  'data-pending',
+  'data-status',
+];
+
+export function findUserStepAnchors(root: Document): Element[] {
+  const view = root.querySelector(chat.conversation) ?? root;
+  return Array.from(view.querySelectorAll(userMessages)).filter(
+    (node) =>
+      !node.closest("[data-aether-ui], [data-pending='true'], [data-status='sending']") &&
+      (node.matches(chat.userStep) ||
+        (!node.querySelector(chat.userStep) && !node.parentElement?.closest(userMessages))),
+  );
+}
+
+export function getUserMessageContent(node: Element) {
+  const content = node.querySelector<HTMLElement>(chat.userMessageContent);
+  if (content) return content;
+  const bubble = node.matches(chat.userBubble)
+    ? (node as HTMLElement)
+    : node.querySelector<HTMLElement>(chat.userBubble);
+  return bubble?.querySelector<HTMLElement>(chat.markdown) ?? null;
+}
+
+export function isConversationStreaming(root: Document) {
+  const nodes = root.querySelectorAll(
+    `${streamingSelectors}, ${chat.conversation}[aria-busy='true'], ${chat.response}[aria-busy='true']`,
+  );
+  return Array.from(nodes).some(
+    (node) => !node.closest("[hidden], [aria-hidden='true'], [data-aether-ui]"),
+  );
+}
+
+function messageSources(node: Element) {
+  const sources: unknown[] = [];
+  const innerStep = node.matches(chat.userMessage) ? node.querySelector(chat.userStep) : null;
+  const visited = new Set<unknown>();
+  for (const start of innerStep ? [innerStep, node] : [node]) {
+    sources.push(reactFiber(start, '__reactProps$'));
+    for (
+      let fiber = reactFiber(start, '__reactFiber$'), depth = 0;
+      isRecord(fiber) && !visited.has(fiber) && depth < 32;
+      fiber = fiber.return, depth++
+    ) {
+      const owner = fiber.stateNode as Element | undefined;
+      if (owner?.nodeType === 1 && owner !== start) {
+        if (owner.matches(chat.response)) break;
+        if (owner.matches(userMessages) && !owner.contains(start)) break;
+      }
+      visited.add(fiber);
+      sources.push(fiber.memoizedProps);
+    }
+  }
+  return sources.flatMap((source) => {
+    const step = field(source, 'step') ?? field(source, 'trajectoryStep');
+    return [source, step, field(field(step, 'step'), 'value'), field(source, 'userStep')];
+  });
+}
+
+function safeStepIndex(value: unknown): number | null {
+  const index = typeof value === 'bigint' ? Number(value) : value;
+  return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 ? index : null;
+}
+
+function sourceTrajectoryStepIndex(step: unknown) {
+  const info = field(field(step, 'metadata'), 'sourceTrajectoryStepInfo');
+  return safeStepIndex(field(info, 'stepIndex'));
+}
+
+function stepIndexProp(source: unknown) {
+  return safeStepIndex(field(source, 'stepIndex')) ?? safeStepIndex(field(source, 'step_index'));
+}
+
+function trajectoryLength(source: unknown) {
+  return (
+    safeStepIndex(field(source, 'trajectoryLength')) ??
+    safeStepIndex(field(field(source, 'trajectorySlice'), 'totalStepsLength'))
+  );
+}
+
+export function getAssistantStepIndex(node: Element) {
+  const attribute = getResponseStepIndex(node);
+  if (attribute !== null) return attribute;
+
+  const sources = messageSources(node);
+  const steps = sources
+    .map((source) => field(field(source, 'container'), 'steps'))
+    .find((value): value is unknown[] => Array.isArray(value) && value.length > 0);
+  if (steps) {
+    for (let index = steps.length - 1; index >= 0; index--) {
+      const stepIndex = sourceTrajectoryStepIndex(steps[index]);
+      if (stepIndex !== null) return stepIndex;
+    }
+
+    const lastStep = steps.at(-1);
+    for (const source of sources) {
+      const trajectory: unknown = field(source, 'trajectorySteps');
+      if (!Array.isArray(trajectory) || lastStep === undefined) continue;
+      const offset = trajectory.indexOf(lastStep);
+      if (offset < 0) continue;
+      const length =
+        trajectoryLength(source) ?? sources.map(trajectoryLength).find((n) => n !== null);
+      if (length != null && length >= trajectory.length) return length - trajectory.length + offset;
+    }
+  }
+  return sources.map(stepIndexProp).find((index) => index !== null) ?? null;
+}
+
+function userStepIndexFromFiber(node: Element) {
+  const sources = messageSources(node);
+  for (const source of sources) {
+    const index = safeStepIndex(field(source, 'userStepIndex'));
+    if (index !== null) return index;
+  }
+  for (const source of sources) {
+    const index = sourceTrajectoryStepIndex(source) ?? stepIndexProp(source);
+    if (index !== null) return index;
+  }
+  return null;
+}
+
+export function getUserStepIndex(node: Element) {
+  const names = ['data-user-step-index', ...responseStepAttributes];
+  const revert = node.querySelector(chat.revertButton);
+  const enclosingMessage = node.parentElement?.closest(chat.userMessage);
+  const message = node.querySelector(userMessages);
+  for (const candidate of [node, enclosingMessage, message, revert]) {
+    if (!candidate) continue;
+    const index = indexAttribute(candidate, names) ?? userStepIndexFromFiber(candidate);
+    if (index !== null) return index;
+  }
+  return null;
+}
+
+export interface UserMessagePayload {
+  text: string;
+  items: readonly unknown[];
+  media: readonly unknown[];
+  commentOverrides: unknown;
+}
+
+function textItem(item: unknown): string | undefined {
+  if (typeof item === 'string') return item;
+  const text = field(item, 'text') ?? field(item, 'value');
+  const type = field(item, 'type');
+  if (typeof text === 'string' && (type === undefined || type === 1 || type === 'text'))
+    return text;
+  const content = field(item, 'chunk') ?? field(item, 'content');
+  const value = field(content, 'value');
+  if (field(content, 'case') === 'text' && typeof value === 'string') return value;
+}
+
+export function hasUserMessageAttachments({ items, media }: UserMessagePayload) {
+  return media.length > 0 || items.some((item) => textItem(item) === undefined);
+}
+
+export function replaceUserMessageText(items: readonly unknown[], text: string): unknown[] {
+  let replaced = false;
+  const next = items.flatMap((item) => {
+    if (textItem(item) === undefined) return [item];
+    if (replaced) return [];
+    replaced = true;
+    if (typeof item === 'string') return [text];
+    if (isRecord(item)) {
+      if (typeof item.text === 'string') return [{ ...item, text }];
+      if (typeof item.value === 'string') return [{ ...item, value: text }];
+      if (isRecord(item.chunk)) return [{ ...item, chunk: { ...item.chunk, value: text } }];
+      if (isRecord(item.content)) return [{ ...item, content: { ...item.content, value: text } }];
+    }
+    return [{ chunk: { case: 'text', value: text } }];
+  });
+  if (!replaced && text.trim()) next.unshift({ chunk: { case: 'text', value: text } });
+  return next;
+}
+
+export function readUserMessagePayload(node: Element, content: Element): UserMessagePayload {
+  let items: readonly unknown[] | undefined;
+  let media: readonly unknown[] | undefined;
+  let text: string | undefined;
+  let commentOverrides: unknown;
+  let stepComments: unknown;
+  for (const source of [...messageSources(content), ...messageSources(node)]) {
+    for (const candidate of [
+      field(source, 'userInput'),
+      field(source, 'userMessage'),
+      field(source, 'message'),
+      source,
+    ]) {
+      const input = field(candidate, 'items') ?? field(candidate, 'userInputItems');
+      const attachments = field(candidate, 'media');
+      const originalText =
+        field(candidate, 'userResponse') ??
+        field(candidate, 'text') ??
+        field(candidate, 'userInput');
+      if (Array.isArray(input)) items ??= input;
+      if (Array.isArray(attachments)) media ??= attachments;
+      if (typeof originalText === 'string') text ??= originalText;
+      if (commentOverrides === undefined) commentOverrides = field(candidate, 'commentOverrides');
+      if (stepComments === undefined) {
+        const artifactComments = field(candidate, 'artifactComments');
+        const fileDiffComments = field(candidate, 'fileDiffComments');
+        const fileComments = field(candidate, 'fileComments');
+        if ([artifactComments, fileDiffComments, fileComments].some(Array.isArray)) {
+          stepComments = {
+            artifactComments: Array.isArray(artifactComments) ? artifactComments : [],
+            fileDiffComments: Array.isArray(fileDiffComments) ? fileDiffComments : [],
+            fileComments: Array.isArray(fileComments) ? fileComments : [],
+          };
+        }
+      }
+    }
+  }
+  const itemText = items?.map(textItem).filter((part) => part !== undefined);
+  return {
+    text: text ?? (itemText?.length ? itemText.join('') : (content.textContent ?? '')),
+    items: items ?? [],
+    media: media ?? [],
+    commentOverrides: commentOverrides === undefined ? stepComments : commentOverrides,
+  };
+}
+
+type HostMethod = (...args: unknown[]) => unknown;
+type ConversationNavigation = (conversationId: string, projectId: string | null) => unknown;
+
+function hostMethod(owner: unknown, names: string[]): HostMethod | undefined {
+  for (const name of names) {
+    const candidate = field(owner, name);
+    if (typeof candidate === 'function') return (...args) => Reflect.apply(candidate, owner, args);
+  }
+}
+
+function tanStackNavigation(router: unknown): ConversationNavigation | undefined {
+  const navigate = hostMethod(router, ['navigate']);
+  if (
+    navigate &&
+    (field(router, 'routeTree') || typeof field(router, 'matchRoutes') === 'function')
+  ) {
+    return (conversationId, projectId) =>
+      navigate({
+        to: '/c/$conversationId',
+        params: { conversationId },
+        ...(projectId ? { search: { project: projectId } } : {}),
+      });
+  }
+}
+
+export function findHostSessionServices(root: Document) {
+  const services: {
+    forkConversation?: HostMethod;
+    startCascade?: HostMethod;
+    deleteCascadeTrajectory?: HostMethod;
+    renameConversation?: HostMethod;
+    getConversationTitle?: HostMethod;
+    revertToIndex?: HostMethod;
+    sendMessage?: HostMethod;
+    navigate?: ConversationNavigation;
+    title?: string;
+  } = {};
+  function capture<K extends keyof typeof services>(key: K, value: (typeof services)[K]) {
+    if (value !== undefined && services[key] === undefined) services[key] = value;
+  }
+  searchConversationFibers(root, (fiber) => {
+    for (const source of fiberSources(fiber)) {
+      for (const context of [source, field(source, 'cascadeContext'), field(source, 'services')]) {
+        const conversation = field(context, 'conversationService') ?? context;
+        const steps = field(context, 'stepHandler') ?? context;
+        const overview = field(context, 'overview');
+        capture('forkConversation', hostMethod(conversation, ['forkConversation']));
+        capture('startCascade', hostMethod(conversation, ['startCascade']));
+        capture('deleteCascadeTrajectory', hostMethod(conversation, ['deleteCascadeTrajectory']));
+        capture(
+          'renameConversation',
+          hostMethod(conversation, [
+            'renameConversation',
+            'renameCascade',
+            'updateConversationTitle',
+          ]),
+        );
+        const updateAnnotations = field(conversation, 'updateConversationAnnotations');
+        if (typeof updateAnnotations === 'function') {
+          capture('renameConversation', (cascadeId, title) => {
+            const annotations = { title };
+            const args =
+              updateAnnotations.length === 1
+                ? [{ cascadeId, annotations, mergeAnnotations: true }]
+                : [[cascadeId], annotations, true];
+            return Reflect.apply(updateAnnotations, conversation, args);
+          });
+        }
+        capture('getConversationTitle', hostMethod(conversation, ['getConversationTitle']));
+        const readMetadata = hostMethod(conversation, ['getConversationMetadata']);
+        if (readMetadata) {
+          capture('getConversationTitle', async (conversationId) => {
+            const raw = await readMetadata({ conversationId });
+            const metadata = field(field(raw, 'response') ?? raw, 'metadata');
+            return field(field(metadata, 'annotations'), 'title') ?? field(metadata, 'title');
+          });
+        }
+        capture('revertToIndex', hostMethod(steps, ['revertToIndex']));
+        capture(
+          'sendMessage',
+          hostMethod(context, ['sendMessage']) ?? hostMethod(conversation, ['sendMessage']),
+        );
+        capture(
+          'navigate',
+          tanStackNavigation(context) ??
+            hostMethod(context, [
+              'navigateToConversation',
+              'openConversation',
+              'navigateToCascade',
+            ]) ??
+            hostMethod(field(context, 'navigation'), [
+              'navigateToConversation',
+              'openConversation',
+              'navigateToCascade',
+            ]) ??
+            hostMethod(conversation, ['navigateToConversation', 'openConversation']),
+        );
+        const title = [
+          field(overview, 'title'),
+          field(field(overview, 'annotations'), 'title'),
+          field(overview, 'summary'),
+          field(context, 'conversationTitle'),
+          field(field(context, 'conversation'), 'title'),
+        ].find((value): value is string => typeof value === 'string' && !!value.trim());
+        capture('title', title?.trim());
+      }
+    }
+    return services.forkConversation &&
+      services.revertToIndex &&
+      services.sendMessage &&
+      services.navigate &&
+      services.renameConversation &&
+      services.title &&
+      services.startCascade &&
+      services.deleteCascadeTrajectory
+      ? true
+      : undefined;
+  });
+  const title = root.querySelector(
+    "[data-testid='conversation-title'], [data-testid='cascade-title']",
+  );
+  capture('title', title?.textContent?.trim() || undefined);
+  return services;
+}
+
+export function forkConversationUrl(
+  href: string,
+  conversationId: string,
+  projectId?: string | null,
+) {
+  const url = new URL(href);
+  if (projectId && (url.searchParams.has('project') || /^\/c\//i.test(url.pathname))) {
+    url.searchParams.set('project', projectId);
+  }
+  if (isConversationId(conversationPath.exec(url.pathname)?.[2])) {
+    url.pathname = url.pathname.replace(conversationPath, `$1${conversationId}`);
+  } else if (isConversationId(conversationPath.exec(url.hash.slice(1))?.[2])) {
+    url.hash = url.hash.slice(1).replace(conversationPath, `$1${conversationId}`);
+  } else {
+    const [hash, query] = url.hash.split('?');
+    const hashQuery = new URLSearchParams(query);
+    const key = conversationQueryKeys.find((name) => isConversationId(url.searchParams.get(name)));
+    const hashKey = conversationQueryKeys.find((name) => isConversationId(hashQuery.get(name)));
+    if (key) url.searchParams.set(key, conversationId);
+    else if (hashKey) {
+      hashQuery.set(hashKey, conversationId);
+      url.hash = `${hash}?${hashQuery}`;
+    } else url.pathname = `/conversation/${conversationId}`;
+  }
+  return url;
 }
 
 const sidebarNavigation = "[data-testid='sidebar-navigation-items']";

@@ -32,6 +32,15 @@ test('local install, dev symlink, offline diagnostics and graceful sidecar exit'
   assert.deepEqual(manifest.env, { NODE_USE_ENV_PROXY: '0' });
   assert.deepEqual(manifest.args, ['../../dist/sidecar/main.mjs']);
   assert.ok(existsSync(join(paths.pluginDir, 'dist/injected/bundle.js')));
+  const forkCli = 'dist/cli/fork-session.mjs';
+  assert.match(run(forkCli, '--help'), /--list/);
+  assert.match(run(join(paths.pluginDir, forkCli), '--help'), /--turn/);
+  const branchSkill = 'skills/branch-session/SKILL.md';
+  const skill = readFileSync(join(paths.pluginDir, branchSkill), 'utf8');
+  assert.equal(skill, readFileSync(branchSkill, 'utf8'));
+  assert.match(skill, /^---\nname: branch-session\n/);
+  assert.match(skill, /dist\/cli\/fork-session\.mjs[^\n]+--list/);
+  assert.match(skill, /dist\/cli\/fork-session\.mjs[^\n]+--turn/);
   run('scripts/install.mjs');
   const config = join(home, '.gemini', 'config');
   assert.deepEqual(readdirSync(config), ['plugins']);

@@ -1,5 +1,5 @@
 import type { AetherConfig } from '../shared/config.ts';
-import { VERSION, type Assets } from '../shared/protocol.ts';
+import { VERSION, type Assets, type ForkSessionResult } from '../shared/protocol.ts';
 import {
   EMPTY_QUOTA,
   type ProjectPartitionsState,
@@ -11,6 +11,7 @@ import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
 import { createPartitionsUi } from './partitions-ui.ts';
+import { createSessionActions } from './session-actions.ts';
 import { createSettingsModal } from './settings-modal.ts';
 import { createStyleEngine } from './style-engine.ts';
 import { createTelemetryUi } from './telemetry-ui.ts';
@@ -45,6 +46,7 @@ interface RendererRuntime {
   version: string;
   dispatch(message: unknown): void;
   teardown(): void;
+  forkSession(conversationId: string, stepIndex: number): Promise<ForkSessionResult>;
 }
 
 declare global {
@@ -64,12 +66,14 @@ function startRenderer(host: Window) {
     refreshAssets,
     refreshQuota,
   };
+  const sessionActions = createSessionActions(context.document);
   const modules: RendererModule[] = [
     createStyleEngine(context.document),
     createI18nEngine(context.document),
     createSettingsModal(context.document),
     createTelemetryUi(context.document),
     createPartitionsUi(context.document),
+    sessionActions,
   ];
 
   let config: AetherConfig | undefined;
@@ -214,6 +218,7 @@ function startRenderer(host: Window) {
   const runtime: RendererRuntime = {
     version: VERSION,
     dispatch: bridge.handleDownstream,
+    forkSession: sessionActions.forkSession,
     teardown() {
       if (disposed) return;
       disposed = true;
