@@ -1,3 +1,14 @@
+import {
+  isApiKey,
+  isProviderMetadata,
+  isSafeModel,
+  isSafeProviderId,
+  type CliBackendStatus,
+  type DirectApiProvider,
+  type ProviderTestResult,
+  type SaveDirectApiProviderInput,
+  type SubagentBackendsSnapshot,
+} from './subagents.ts';
 import { sanitizeConfig, type AetherConfig } from './config.ts';
 import {
   isConversationId,
@@ -92,6 +103,11 @@ export interface RpcResults {
   'partitions:prismStatus': PrismMigrationStatus;
   'partitions:migratePrism': PrismMigrationResult;
   'partitions:importPrismJson': PrismMigrationResult;
+  'subagents:listProviders': DirectApiProvider[];
+  'subagents:saveProvider': DirectApiProvider;
+  'subagents:deleteProvider': DirectApiProvider[];
+  'subagents:testProvider': ProviderTestResult;
+  'subagents:detectBackends': SubagentBackendsSnapshot;
 }
 
 type Params = {
@@ -102,6 +118,9 @@ type Params = {
   'quota:report': QuotaSnapshot;
   'partitions:save': ProjectPartitionsState;
   'partitions:importPrismJson': { content: string };
+  'subagents:saveProvider': SaveDirectApiProviderInput;
+  'subagents:deleteProvider': { id: string };
+  'subagents:testProvider': { id: string; model?: string };
 };
 type Method = keyof RpcResults;
 type Id = string | number;
@@ -149,6 +168,53 @@ const isBoolean = (value: unknown): value is boolean => typeof value === 'boolea
 const isId = (value: unknown): value is Id =>
   (isString(value) && value.length > 0) ||
   (typeof value === 'number' && Number.isSafeInteger(value));
+const providerFields = ['id', 'name', 'protocol', 'baseUrl', 'models', 'defaultModel', 'enabled'];
+function isProvider(value: unknown): value is DirectApiProvider {
+  if (!isRecord(value)) return false;
+  const { hasApiKey } = value;
+  return (
+    typeof hasApiKey === 'boolean' &&
+    isProviderMetadata(value) &&
+    Object.keys(value).length === providerFields.length + 1 &&
+    Object.keys(value).every((key) => key === 'hasApiKey' || providerFields.includes(key))
+  );
+}
+
+function isProviderInput(value: unknown): value is SaveDirectApiProviderInput {
+  if (!isRecord(value)) return false;
+  const { apiKey, clearApiKey } = value;
+  return (
+    isProviderMetadata(value) &&
+    Object.keys(value).every(
+      (key) =>
+        providerFields.includes(key) ||
+        (key === 'apiKey' && isApiKey(apiKey)) ||
+        (key === 'clearApiKey' && isBoolean(clearApiKey)),
+    ) &&
+    !(clearApiKey === true && isString(apiKey) && apiKey.trim())
+  );
+}
+
+function isProviderList(value: unknown): value is DirectApiProvider[] {
+  return (
+    arrayOf(value, isProvider) &&
+    new Set(value.map((provider) => provider.id)).size === value.length
+  );
+}
+
+function isCli(value: unknown, kind: CliBackendStatus['kind']): value is CliBackendStatus {
+  return (
+    fields<CliBackendStatus>(value, {
+      kind: (entry) => entry === kind,
+      available: isBoolean,
+      command: (entry) => entry === null || (isString(entry) && entry.length > 0),
+      version: (entry) => entry === null || (isString(entry) && entry.length > 0),
+      defaultModel: (entry) => entry === null || isSafeModel(entry),
+      models: (entry) => arrayOf(entry, isSafeModel),
+    }) && (value.available ? !!value.command && !!value.version : value.version === null)
+  );
+}
+
 const nonnegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const count = (value: unknown): value is number =>
@@ -394,6 +460,24 @@ export function decodeRequest(payload: string): RpcRequest | null {
       })
         ? { id, method, params }
         : null;
+    case 'subagents:saveProvider':
+      return isProviderInput(params) ? { id, method, params } : null;
+    case 'subagents:deleteProvider':
+      return fields<Params['subagents:deleteProvider']>(params, { id: isSafeProviderId })
+        ? { id, method, params }
+        : null;
+    case 'subagents:testProvider':
+      if (
+        fields<Required<Params['subagents:testProvider']>>(params, {
+          id: isSafeProviderId,
+          model: isSafeModel,
+        }) ||
+        fields<{ id: string }>(params, { id: isSafeProviderId })
+      )
+        return { id, method, params };
+      return null;
+    case 'subagents:listProviders':
+    case 'subagents:detectBackends':
     case 'config:get':
     case 'config:reset':
     case 'assets:get':
@@ -489,6 +573,21 @@ const resultChecks = {
   'partitions:prismStatus': isPrismMigrationStatus,
   'partitions:migratePrism': isPrismMigrationResult,
   'partitions:importPrismJson': isPrismMigrationResult,
+  'subagents:listProviders': isProviderList,
+  'subagents:saveProvider': isProvider,
+  'subagents:deleteProvider': isProviderList,
+  'subagents:testProvider': (value) =>
+    fields<ProviderTestResult>(value, {
+      ok: isBoolean,
+      latencyMs: nonnegative,
+      model: (entry) => entry === '' || isSafeModel(entry),
+      message: isString,
+    }),
+  'subagents:detectBackends': (value) =>
+    fields<SubagentBackendsSnapshot>(value, {
+      codex: (entry) => isCli(entry, 'codex'),
+      claude: (entry) => isCli(entry, 'claude'),
+    }),
 } satisfies Record<Method, Check>;
 
 export function isRpcResult<M extends Method>(method: M, value: unknown): value is RpcResults[M] {

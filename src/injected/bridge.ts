@@ -57,7 +57,7 @@ export function createBridge(host: Pick<Window, typeof BINDING | 'crypto'>, time
       const id = `${prefix}:${++sequence}`;
       const timer = setTimeout(
         () => take(id)?.reject(new Error(`Aether RPC timed out: ${method}`)),
-        timeoutMs,
+        method.startsWith('subagents:') ? Math.max(timeoutMs, 20_000) : timeoutMs,
       );
       pending.set(id, {
         timer,

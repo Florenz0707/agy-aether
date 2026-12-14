@@ -216,7 +216,7 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   f.key({ key: '<', code: 'Comma', shiftKey: true, ctrlKey: true });
   assert.equal(f.root(), f.host());
   assert.equal(f.root().querySelector('dialog')?.getAttribute('aria-modal'), 'true');
-  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 6);
+  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 7);
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), '关闭设置');
   assert.equal(f.key({ key: 'Tab', shiftKey: true }).defaultPrevented, true);
   assert.equal(f.doc.activeElement?.textContent, '在 Finder 中显示');
@@ -234,7 +234,15 @@ test('shows sections through M2 and connects language, fonts, styling, and both 
   const nav = f.root().querySelector('nav');
   assert.deepEqual(
     nav?.children.map((node) => node.textContent),
-    ['常规与汉化', '字体与排版', '自定义样式', '遥测与指标', '工作流与分区', '系统与启动'],
+    [
+      '常规与汉化',
+      '字体与排版',
+      '自定义样式',
+      '遥测与指标',
+      '工作流与分区',
+      '系统与启动',
+      '外部子智能体',
+    ],
   );
   assert.equal(nav?.children[0]?.getAttribute('aria-current'), 'true');
   assert.match(
@@ -603,4 +611,123 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   await flush();
   assert.equal(f.host(), null);
   assert.doesNotMatch(oldView.innerText, /版本 99|无法读取启动器状态/);
+});
+
+test('external subagent settings discover targets and manage credentials without pre-filling the key', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('外部子智能体');
+  const list = f.requests.find((request) => request.method === 'subagents:listProviders');
+  const detect = f.requests.find((request) => request.method === 'subagents:detectBackends');
+  const provider = {
+    id: 'gateway',
+    name: 'Gateway',
+    baseUrl: 'https://example.invalid/v1',
+    protocol: 'openai' as const,
+    models: ['Vendor/Model'],
+    defaultModel: 'Vendor/Model',
+    enabled: true,
+    hasApiKey: true,
+  };
+  f.reply([provider], list);
+  f.reply(
+    {
+      codex: {
+        kind: 'codex',
+        command: '/bin/codex',
+        available: true,
+        version: '1.2.3',
+        defaultModel: 'Codex-Case',
+        models: ['Codex-Case'],
+      },
+      claude: {
+        kind: 'claude',
+        command: null,
+        available: false,
+        version: null,
+        defaultModel: null,
+        models: [],
+      },
+    },
+    detect,
+  );
+  await flush();
+  assert.match(f.root().innerText, /Codex CLI · 可用 · 1\.2\.3 · 默认模型 Codex-Case/);
+  assert.match(f.root().innerText, /Claude CLI · 不可用/);
+  assert.match(f.root().innerText, /密钥已保存/);
+  const target = f.root().querySelector('[aria-label="已知外部模型"]');
+  assert.ok(target);
+  assert.ok(
+    target.querySelectorAll('option').some((option) => option.value === 'codex::Codex-Case'),
+  );
+  target.value = 'gateway::Vendor/Model';
+  target.change();
+  f.assertRequest('config:patch', { subagents: { defaultTarget: target.value } });
+  f.reply({
+    ...state.config,
+    subagents: { ...state.config.subagents, defaultTarget: target.value },
+  });
+  await flush();
+  assert.equal(f.control('默认目标').value, target.value);
+
+  const effort = f.control('默认推理强度', 'select');
+  effort.value = 'xhigh';
+  effort.change();
+  f.assertRequest('config:patch', { subagents: { defaultEffort: 'xhigh' } });
+  f.reply({ ...state.config, subagents: { ...state.config.subagents, defaultEffort: 'xhigh' } });
+  const permission = f.control('权限上限', 'select');
+  permission.value = 'read-only';
+  permission.change();
+  f.assertRequest('config:patch', { subagents: { permissionCeiling: 'read-only' } });
+  f.reply({
+    ...state.config,
+    subagents: { ...state.config.subagents, permissionCeiling: 'read-only' },
+  });
+
+  f.click('编辑');
+  const password = f.control('API 密钥');
+  assert.equal((password as unknown as HTMLInputElement).type, 'password');
+  assert.equal(password.value, '');
+  const form = f.root().querySelector('form');
+  assert.ok(form);
+  const { hasApiKey: _hasApiKey, ...metadata } = provider;
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  f.assertRequest('subagents:saveProvider', metadata);
+  f.reply(provider);
+  await flush();
+
+  f.click('编辑');
+  const clear = f.control('清除已保存的密钥');
+  clear.checked = true;
+  clear.change();
+  assert.equal(password.disabled, true);
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  f.assertRequest('subagents:saveProvider', { ...metadata, clearApiKey: true });
+  const cleared = { ...provider, hasApiKey: false };
+  f.reply(cleared);
+  await flush();
+
+  f.click('编辑');
+  assert.equal(password.value, '');
+  password.value = 'new-user-entered-key';
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  f.assertRequest('subagents:saveProvider', { ...metadata, apiKey: 'new-user-entered-key' });
+  assert.equal(password.value, '');
+  f.reply(provider);
+  await flush();
+  assert.doesNotMatch(f.root().innerText, /new-user-entered-key/);
+  f.click('测试连通性');
+  f.assertRequest('subagents:testProvider', { id: 'gateway' });
+  f.reply({ ok: true, latencyMs: 27, model: 'Vendor/Model', message: '连接成功' });
+  await flush();
+  assert.match(f.root().innerText, /连接成功 · Vendor\/Model · 27 ms/);
+  f.click('删除');
+  f.assertRequest('subagents:deleteProvider', { id: 'gateway' });
+  f.reply([]);
+  await flush();
+  assert.match(f.root().innerText, /尚未配置供应商/);
+  f.click('刷新 CLI 状态');
+  f.assertRequest('subagents:detectBackends');
 });

@@ -339,3 +339,82 @@ test('dispatch treats untrusted message text as data', () => {
   });
   assert.equal(received, JSON.stringify(message));
 });
+
+test('subagent RPC requests and responses enforce exact public and private fields', () => {
+  const provider = {
+    id: 'gateway',
+    name: 'Gateway',
+    protocol: 'gemini' as const,
+    baseUrl: 'https://example.invalid/v1beta',
+    models: ['Gemini-Model'],
+    defaultModel: 'Gemini-Model',
+    enabled: true,
+  };
+  const saved = { ...provider, hasApiKey: true };
+  const request = (method: RpcRequest['method'], params?: unknown) =>
+    decodeRequest(JSON.stringify({ method, id: 1, params }));
+  for (const method of ['subagents:listProviders', 'subagents:detectBackends'] as const) {
+    assert.deepEqual(request(method), { method, id: 1 });
+    assert.equal(request(method, {}), null);
+  }
+  for (const params of [
+    provider,
+    { ...provider, apiKey: 'example-test-key' },
+    { ...provider, clearApiKey: true },
+  ])
+    assert.deepEqual(request('subagents:saveProvider', params)?.method, 'subagents:saveProvider');
+  for (const params of [
+    saved,
+    { ...provider, protocol: 'other' },
+    { ...provider, models: [] },
+    { ...provider, clearApiKey: 'true' },
+    { ...provider, apiKey: 'key', clearApiKey: true },
+  ])
+    assert.equal(request('subagents:saveProvider', params), null);
+  assert.ok(request('subagents:deleteProvider', { id: provider.id }));
+  assert.equal(request('subagents:deleteProvider', { id: '..' }), null);
+  assert.equal(request('subagents:deleteProvider', { id: provider.id, apiKey: 'secret' }), null);
+  assert.ok(request('subagents:testProvider', { id: provider.id }));
+  assert.ok(request('subagents:testProvider', { id: provider.id, model: 'Gemini-Model' }));
+  assert.equal(request('subagents:testProvider', { id: provider.id, model: '' }), null);
+  assert.equal(isRpcResult('subagents:listProviders', [saved]), true);
+  assert.equal(isRpcResult('subagents:listProviders', [saved, saved]), false);
+  assert.equal(isRpcResult('subagents:deleteProvider', [saved]), true);
+  assert.equal(isRpcResult('subagents:saveProvider', saved), true);
+  assert.equal(isRpcResult('subagents:saveProvider', { ...saved, apiKey: 'private' }), false);
+  const tested = { ok: true, latencyMs: 12, model: provider.defaultModel, message: 'OK' };
+  assert.equal(isRpcResult('subagents:testProvider', tested), true);
+  assert.equal(isRpcResult('subagents:testProvider', { ...tested, latencyMs: -1 }), false);
+  const codex = {
+    kind: 'codex',
+    available: false,
+    version: null,
+    command: null,
+    defaultModel: null,
+    models: [],
+  };
+  const claude = {
+    ...codex,
+    kind: 'claude',
+    available: true,
+    version: '2.0.0',
+    command: '/bin/claude',
+  };
+  assert.equal(isRpcResult('subagents:detectBackends', { codex, claude }), true);
+  assert.equal(isRpcResult('subagents:detectBackends', { codex: claude, claude }), false);
+});
+
+test('target parsing preserves model IDs and clamps permissions consistently', async () => {
+  const { clampPermission, parseTarget } = await import('../src/shared/subagents.ts');
+  assert.deepEqual(parseTarget(''), { kind: 'auto' });
+  assert.deepEqual(parseTarget('codex::Model-A'), { kind: 'codex', model: 'Model-A' });
+  assert.deepEqual(parseTarget('Example::Vendor/Model'), {
+    kind: 'direct-api',
+    providerId: 'Example',
+    model: 'Vendor/Model',
+  });
+  assert.equal(parseTarget('codex::one::two'), null);
+  assert.equal(clampPermission(undefined, 'full-access', 'direct-api'), 'workspace-write');
+  assert.equal(clampPermission('full-access', 'read-only', 'claude'), 'read-only');
+  assert.throws(() => clampPermission('full-access', 'full-access', 'direct-api'), /full-access/);
+});

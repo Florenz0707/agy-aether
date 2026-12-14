@@ -55,3 +55,31 @@ test('user bubble tint is opt-in and strictly boolean', () => {
     assert.equal(sanitizeConfig({ userBubbleTint: value }).userBubbleTint, false);
   assert.equal(createAetherRuntimeInfo({ userBubbleTint: true }).config.userBubbleTint, true);
 });
+
+test('subagent configuration preserves legacy flags and validates the new defaults', () => {
+  const subagents = {
+    ...DEFAULT_CONFIG.subagents,
+    enabled: false,
+    enableClaudeCli: false,
+    enableCodexCli: false,
+    enableDirectApi: false,
+    defaultTarget: 'Example::Model-A',
+    defaultEffort: 'xhigh',
+    permissionCeiling: 'read-only',
+    lockDefaultTarget: true,
+    nativeWakeup: false,
+  };
+  assert.deepEqual(sanitizeConfig({ subagents }).subagents, subagents);
+  assert.deepEqual(
+    sanitizeConfig({
+      subagents: {
+        defaultTarget: 'invalid',
+        defaultEffort: 'HIGH',
+        permissionCeiling: 'admin',
+        lockDefaultTarget: 'true',
+        nativeWakeup: 'false',
+      },
+    }).subagents,
+    DEFAULT_CONFIG.subagents,
+  );
+});

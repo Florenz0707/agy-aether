@@ -1,3 +1,10 @@
+import {
+  REASONING_EFFORTS,
+  SUBAGENT_PERMISSIONS,
+  type ReasoningEffort,
+  type SubagentPermission,
+} from '../shared/subagents.ts';
+import { createSubagentSettings } from './subagent-settings.ts';
 import type { AetherConfig } from '../shared/config.ts';
 import type { Asset, ConfigPatch, LauncherStatus, RuntimeStatus } from '../shared/protocol.ts';
 import {
@@ -17,6 +24,7 @@ const pages = [
   ['telemetry', '遥测与指标'],
   ['workflow', '工作流与分区'],
   ['system', '系统与启动'],
+  ['subagents', '外部子智能体'],
 ] as const;
 type Page = (typeof pages)[number][0];
 
@@ -270,6 +278,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           });
       }
       if (page === 'workflow') readPrismStatus();
+      if (page === 'subagents') subagentSettings.load();
       if (page === 'system' && !systemLoaded) {
         systemLoaded = true;
         void bridge
@@ -771,6 +780,88 @@ export function createSettingsModal(doc: Document): RendererModule {
           })
           .catch(() => report('无法恢复默认设置。'));
       }),
+    );
+
+    const targetInput = element('input');
+    const subagentSettings = createSubagentSettings({
+      doc,
+      bridge,
+      signal,
+      report,
+      targetInput,
+      writeTarget: (value) => saveTarget(value),
+    });
+    const targetRow = row('默认目标', targetInput, subagentSettings.selector);
+    const saveTarget = bind(
+      targetInput,
+      (config) => config.subagents.defaultTarget,
+      () => targetInput.value.trim(),
+      (value) => {
+        targetInput.value = value;
+        subagentSettings.syncSelector();
+      },
+      (defaultTarget) => ({ subagents: { defaultTarget } }),
+    );
+    const effort = element('select');
+    for (const value of REASONING_EFFORTS) {
+      const option = element('option', value || '自动');
+      option.value = value;
+      effort.append(option);
+    }
+    const effortRow = row('默认推理强度', effort);
+    bind(
+      effort,
+      (config) => config.subagents.defaultEffort,
+      () => effort.value as ReasoningEffort,
+      (value) => {
+        effort.value = value;
+      },
+      (defaultEffort) => ({ subagents: { defaultEffort } }),
+    );
+    const permission = element('select');
+    for (const value of SUBAGENT_PERMISSIONS) {
+      const option = element('option', value);
+      option.value = value;
+      permission.append(option);
+    }
+    const permissionRow = row('权限上限', permission);
+    bind(
+      permission,
+      (config) => config.subagents.permissionCeiling,
+      () => permission.value as SubagentPermission,
+      (value) => {
+        permission.value = value;
+      },
+      (permissionCeiling) => ({ subagents: { permissionCeiling } }),
+    );
+    const subagentToggles = [
+      ['enabled', '启用外部子智能体'],
+      ['enableCodexCli', '启用 Codex CLI'],
+      ['enableClaudeCli', '启用 Claude CLI'],
+      ['enableDirectApi', '启用 Direct-API'],
+      ['lockDefaultTarget', '锁定默认目标与推理强度'],
+      ['nativeWakeup', '原生响应式唤醒'],
+    ] as const;
+    sections.get('subagents')?.panel.append(
+      ...subagentToggles.slice(0, 4).map(([key, label]) =>
+        toggle(
+          label,
+          (config) => config.subagents[key],
+          (value) => ({ subagents: { [key]: value } }),
+        ),
+      ),
+      targetRow,
+      effortRow,
+      permissionRow,
+      ...subagentToggles.slice(4).map(([key, label]) =>
+        toggle(
+          label,
+          (config) => config.subagents[key],
+          (value) => ({ subagents: { [key]: value } }),
+        ),
+      ),
+      subagentSettings.cliCard,
+      subagentSettings.providerCard,
     );
 
     dialog.append(header, body, status);

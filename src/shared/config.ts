@@ -1,3 +1,11 @@
+import {
+  parseTarget,
+  REASONING_EFFORTS,
+  SUBAGENT_PERMISSIONS,
+  type ReasoningEffort,
+  type SubagentPermission,
+} from './subagents.ts';
+
 export type MascotId = 'crab' | 'cat' | 'whale' | 'dragon';
 export type MascotMode = 'off' | 'single' | 'dual';
 export type ConvRippleLevel = 'off' | 'subtle' | 'medium';
@@ -52,6 +60,11 @@ export interface AetherConfig {
     enableCodexCli: boolean;
     enableClaudeCli: boolean;
     enableDirectApi: boolean;
+    defaultTarget: string;
+    defaultEffort: ReasoningEffort;
+    permissionCeiling: SubagentPermission;
+    lockDefaultTarget: boolean;
+    nativeWakeup: boolean;
   };
   runtime: {
     autoRelaunchWithDebugPort: boolean;
@@ -106,6 +119,11 @@ export const DEFAULT_CONFIG: AetherConfig = {
     enableCodexCli: true,
     enableClaudeCli: true,
     enableDirectApi: true,
+    defaultTarget: '',
+    defaultEffort: '',
+    permissionCeiling: 'workspace-write',
+    lockDefaultTarget: false,
+    nativeWakeup: true,
   },
   runtime: {
     autoRelaunchWithDebugPort: true,
@@ -167,6 +185,7 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
   const runtime =
     obj.runtime && typeof obj.runtime === 'object' ? (obj.runtime as Record<string, unknown>) : {};
 
+  const defaultTarget = asString(subagents.defaultTarget, DEFAULT_CONFIG.subagents.defaultTarget);
   return {
     configVersion: DEFAULT_CONFIG.configVersion,
     enabled: asBoolean(obj.enabled, DEFAULT_CONFIG.enabled),
@@ -248,6 +267,24 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
         subagents.enableDirectApi,
         DEFAULT_CONFIG.subagents.enableDirectApi,
       ),
+      defaultTarget: parseTarget(defaultTarget)
+        ? defaultTarget
+        : DEFAULT_CONFIG.subagents.defaultTarget,
+      defaultEffort: asEnum(
+        subagents.defaultEffort,
+        REASONING_EFFORTS,
+        DEFAULT_CONFIG.subagents.defaultEffort,
+      ),
+      permissionCeiling: asEnum(
+        subagents.permissionCeiling,
+        SUBAGENT_PERMISSIONS,
+        DEFAULT_CONFIG.subagents.permissionCeiling,
+      ),
+      lockDefaultTarget: asBoolean(
+        subagents.lockDefaultTarget,
+        DEFAULT_CONFIG.subagents.lockDefaultTarget,
+      ),
+      nativeWakeup: asBoolean(subagents.nativeWakeup, DEFAULT_CONFIG.subagents.nativeWakeup),
     },
     runtime: {
       autoRelaunchWithDebugPort: asBoolean(

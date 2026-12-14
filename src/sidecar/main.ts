@@ -9,6 +9,11 @@ import { createAssetsStore } from '../core/assets-store.ts';
 import { acquirePidLock, watchFile } from '../core/atomic-fs.ts';
 import { createConfigStore } from '../core/config-store.ts';
 import { createPartitionsStore } from '../core/partitions-store.ts';
+import { createKeychainStore } from '../core/keychain.ts';
+import { createProvidersStore } from '../core/providers-store.ts';
+import { detectClaudeBackend } from '../mcp/providers/claude.ts';
+import { detectCodexBackend } from '../mcp/providers/codex.ts';
+import { testDirectApiProvider } from '../mcp/providers/direct-api.ts';
 import { resolvePaths } from '../core/paths.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
@@ -88,6 +93,8 @@ export function startSidecar(
 ) {
   const release = acquirePidLock(paths.pid);
   const log = logger(paths.log);
+  const keychain = createKeychainStore({ secretsFile: paths.secrets });
+  const providers = createProvidersStore({ providersFile: paths.providers, keychain });
   const report = (area: string) => (error: unknown) => {
     const reason = error instanceof Error ? error.name : 'Unknown error';
     log('warn', `${area}: ${reason}`);
@@ -248,6 +255,24 @@ export function startSidecar(
           return partitions.migrateFromPrism();
         case 'partitions:importPrismJson':
           return partitions.importPrismJson(request.params.content);
+        case 'subagents:listProviders':
+          return providers.list();
+        case 'subagents:saveProvider':
+          return providers.save(request.params);
+        case 'subagents:deleteProvider':
+          return providers.remove(request.params.id);
+        case 'subagents:testProvider': {
+          const credentials = await providers.getCredentials(request.params.id);
+          if (!credentials) return { ok: false, model: '', latencyMs: 0, message: '供应商不存在' };
+          return testDirectApiProvider({
+            ...credentials,
+            ...(request.params.model !== undefined ? { model: request.params.model } : {}),
+          });
+        }
+        case 'subagents:detectBackends': {
+          const [codex, claude] = await Promise.all([detectCodexBackend(), detectClaudeBackend()]);
+          return { codex, claude };
+        }
       }
     }
 
@@ -395,7 +420,11 @@ function isDirectRun(): boolean {
 
 const directEntry = isDirectRun() ? fileURLToPath(import.meta.url) : undefined;
 if (directEntry) {
+  function shutdown() {
+    return stop();
+  }
+  // The startup log may prompt the host to send a signal immediately.
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
   const stop = startSidecar();
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
 }
