@@ -14,6 +14,10 @@ import {
   type Downstream,
   type RpcRequest,
 } from '../src/shared/protocol.ts';
+import { EMPTY_PARTITIONS, EMPTY_QUOTA } from '../src/shared/telemetry.ts';
+import { rendererDom } from './renderer-dom-stub.ts';
+
+const bubbleAttribute = 'data-aether-user-bubble';
 
 function documentStub() {
   interface Style {
@@ -22,12 +26,21 @@ function documentStub() {
     remove(): void;
   }
   const nodes: Style[] = [];
+  const attributes = new Map<string, string>();
   const doc = {
     head: {
       insertBefore(node: Style, next: Style | null) {
         const index = next === null ? nodes.length : nodes.indexOf(next);
         assert.ok(index >= 0);
         nodes.splice(index, 0, node);
+      },
+    },
+    documentElement: {
+      setAttribute(name: string, value: string) {
+        attributes.set(name, value);
+      },
+      removeAttribute(name: string) {
+        attributes.delete(name);
       },
     },
     createElement(tag: string) {
@@ -47,7 +60,12 @@ function documentStub() {
       });
     },
   };
-  return { doc: doc as unknown as Document, nodes, slots: () => nodes.map((node) => node.slot) };
+  return {
+    doc: doc as unknown as Document,
+    nodes,
+    slots: () => nodes.map((node) => node.slot),
+    tinted: () => attributes.has(bubbleAttribute),
+  };
 }
 
 function cssAsset(content: string, status: Assets['customCss']['status'] = 'ready') {
@@ -76,12 +94,10 @@ test('mounts independent style slots and removes each immediately when disabled'
   const assets = assetsWithCss('main { color: red; }');
   style.mount({ config: allEnabled, assets });
   assert.deepEqual(slots(), fullSlots);
-  const [compact, bubble, fonts, custom] = nodes;
+  const [compact, , fonts, custom] = nodes;
   assert.match(compact?.textContent ?? '', /agent-response.*user-input-step/);
   assert.match(compact?.textContent ?? '', /data-markdown-root/);
   assert.doesNotMatch(compact?.textContent ?? '', /font-size/);
-  assert.match(bubble?.textContent ?? '', /color-mix.*var\(--card\).*var\(--primary\)/);
-  assert.match(bubble?.textContent ?? '', /var\(--border\)/);
   assert.match(fonts?.textContent ?? '', /local\("Inter"\)/);
   assert.equal(custom?.textContent, assets.customCss.content);
 
@@ -108,6 +124,46 @@ test('mounts independent style slots and removes each immediately when disabled'
   style.unmount();
   style.update({ config: allEnabled, assets });
   assert.deepEqual(nodes, []);
+});
+
+test('scopes important user bubble tint to the root toggle and cleans it up', () => {
+  const { doc, nodes, slots, tinted } = documentStub();
+  const style = createStyleEngine(doc);
+  const assets = assetsWithCss('main { color: red; }');
+  const config = { ...allEnabled, userBubbleTint: false };
+  style.mount({ config, assets });
+  assert.equal(tinted(), false);
+
+  style.update({ config: allEnabled, assets });
+  assert.equal(tinted(), true);
+  assert.deepEqual(slots(), fullSlots);
+  const css = nodes.find((node) => node.slot === 'user-bubble')?.textContent ?? '';
+  assert.match(
+    css,
+    /html\[data-aether-user-bubble\] \[data-testid='user-input-step'\] \[data-testid='user-message-bubble'\],\s+html\[data-aether-user-bubble\] \[data-testid='user-message-bubble'\] \{/,
+  );
+  assert.ok(
+    css.includes(
+      'background: color-mix(in srgb, var(--primary, #2f6fb8) 20%, var(--card, var(--background, Canvas))) !important;',
+    ),
+  );
+  const border = 'color-mix(in srgb, var(--primary, #2f6fb8) 36%, var(--border, currentColor))';
+  assert.ok(css.includes(`border-color: ${border} !important;`));
+  assert.ok(css.includes(`box-shadow: inset 0 0 0 1px ${border} !important;`));
+  assert.equal(nodes.at(-1)?.textContent, assets.customCss.content);
+
+  style.update({ config, assets });
+  assert.equal(tinted(), false);
+  assert.ok(!slots().includes('user-bubble'));
+  style.update({ config: allEnabled, assets });
+  assert.equal(tinted(), true);
+  style.update({ config: { ...allEnabled, enabled: false }, assets });
+  assert.equal(tinted(), false);
+  style.update({ config: allEnabled, assets });
+  assert.equal(tinted(), true);
+  style.unmount();
+  assert.equal(tinted(), false);
+  assert.deepEqual(slots(), []);
 });
 
 test('reuses style nodes for hot updates and drops unreadable or blank custom CSS', () => {
@@ -147,11 +203,18 @@ test('titlebar lookups prefer semantic anchors and fall back inside the titlebar
 });
 
 function renderer() {
-  const { doc, nodes, slots } = documentStub();
+  const { doc, document } = rendererDom();
+  const composer = doc.createElement('div');
+  composer.setAttribute('data-testid', 'composer-telemetry-anchor');
+  const sidebar = doc.createElement('div');
+  sidebar.setAttribute('data-testid', 'sidebar-project-list');
+  doc.body.append(composer, sidebar);
+  const nodes = () => doc.documentElement.querySelectorAll('style[data-aether-style]');
+  const slots = () => nodes().map((node) => node.getAttribute('data-aether-style'));
   const code = readFileSync(new URL('../dist/injected/bundle.js', import.meta.url), 'utf8');
   const requests: RpcRequest[] = [];
   const host = {
-    document: doc,
+    document,
     crypto,
     [BINDING](payload: string) {
       const request = decodeRequest(payload);
@@ -159,8 +222,16 @@ function renderer() {
       requests.push(request);
     },
   } as Pick<Window, 'document' | 'crypto' | typeof BINDING | '__aether'>;
-  const sandbox = { window: host, setTimeout, clearTimeout };
+  const sandbox = {
+    window: host,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  };
   return {
+    doc,
     host,
     nodes,
     slots,
@@ -173,7 +244,7 @@ function renderer() {
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tears down cleanly', async (t) => {
-  const { host, inject, dispatch, requests, slots, nodes } = renderer();
+  const { doc, host, inject, dispatch, requests, slots, nodes } = renderer();
   t.after(() => host.__aether?.teardown());
   inject();
   assert.equal(host.__aether?.version, VERSION);
@@ -188,7 +259,18 @@ test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tear
   dispatch({ id: configGet.id, ok: true, result: allEnabled });
   await flush();
   assert.deepEqual(slots(), fullSlots);
-  assert.equal(nodes.at(-1)?.textContent, 'main { color: blue; }');
+  assert.equal(nodes().at(-1)?.textContent, 'main { color: blue; }');
+  const [, , active, partitions, quota] = requests;
+  assert.equal(active?.method, 'telemetry:setActive');
+  assert.deepEqual(active.params, { conversationId: null });
+  assert.equal(quota?.method, 'quota:refresh');
+  assert.equal(partitions?.method, 'partitions:get');
+  dispatch({ id: active.id, ok: true, result: null });
+  dispatch({ id: quota.id, ok: true, result: EMPTY_QUOTA });
+  dispatch({ id: partitions.id, ok: true, result: EMPTY_PARTITIONS });
+  await flush();
+  assert.match(doc.querySelector("[data-aether-ui='telemetry']")?.innerText ?? '', /离线/);
+  assert.ok(doc.querySelector("[data-aether-ui='partition-toolbar']"));
 
   dispatch({ event: 'config:updated', data: { ...allEnabled, customCssEnabled: false } });
   assert.deepEqual(slots(), fullSlots.slice(0, -1));
@@ -199,7 +281,7 @@ test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tear
   assert.deepEqual(slots(), fullSlots.slice(0, -1));
   dispatch({ id: refresh.id, ok: true, result: assetsWithCss('main { color: green; }') });
   await flush();
-  assert.equal(nodes.at(-1)?.textContent, 'main { color: green; }');
+  assert.equal(nodes().at(-1)?.textContent, 'main { color: green; }');
 
   dispatch({
     event: 'assets:i18nUpdated',
@@ -208,12 +290,13 @@ test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tear
   assert.deepEqual(slots(), fullSlots);
   dispatch({ event: 'config:updated', data: { ...allEnabled, enabled: false } });
   assert.deepEqual(slots(), []);
+  assert.equal(doc.querySelector('[data-aether-ui]'), null);
   dispatch({ event: 'runtime:teardown' });
   assert.equal(host.__aether, undefined);
 });
 
 test('config pushes beat initial replies and hot reinjection owns a single set of styles', async (t) => {
-  const { host, inject, dispatch, requests, slots } = renderer();
+  const { doc, host, inject, dispatch, requests, slots } = renderer();
   t.after(() => host.__aether?.teardown());
   inject();
   const first = host.__aether;
@@ -224,11 +307,14 @@ test('config pushes beat initial replies and hot reinjection owns a single set o
   dispatch({ id: configGet.id, ok: true, result: DEFAULT_CONFIG });
   await flush();
   assert.deepEqual(slots(), ['compact', 'user-bubble']);
+  assert.equal(doc.documentElement.getAttribute(bubbleAttribute), '');
 
+  const oldRequestCount = requests.length;
   inject();
   assert.notEqual(host.__aether, first);
   assert.deepEqual(slots(), []);
-  const [, , newConfig, newAssets] = requests;
+  assert.equal(doc.documentElement.getAttribute(bubbleAttribute), null);
+  const [newConfig, newAssets] = requests.slice(oldRequestCount);
   assert.ok(newConfig && newAssets);
   dispatch({ id: oldAssets.id, ok: true, result: assetsWithCss('stale') });
   dispatch({ id: newConfig.id, ok: true, result: allEnabled });
@@ -236,6 +322,8 @@ test('config pushes beat initial replies and hot reinjection owns a single set o
   first?.teardown();
   await flush();
   assert.deepEqual(slots(), fullSlots);
+  assert.equal(doc.documentElement.getAttribute(bubbleAttribute), '');
   host.__aether?.teardown();
   assert.deepEqual(slots(), []);
+  assert.equal(doc.documentElement.getAttribute(bubbleAttribute), null);
 });

@@ -1,5 +1,12 @@
 import type { AetherConfig } from '../shared/config.ts';
 import type { Asset, ConfigPatch, LauncherStatus, RuntimeStatus } from '../shared/protocol.ts';
+import {
+  formatPercent,
+  MAX_PRISM_JSON_BYTES,
+  type PrismMigrationResult,
+  type PrismMigrationStatus,
+  type QuotaSnapshot,
+} from '../shared/telemetry.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import { findTitlebar, findTitlebarActions } from './selectors.ts';
 
@@ -7,6 +14,8 @@ const pages = [
   ['general', '常规与汉化'],
   ['fonts', '字体与排版'],
   ['css', '自定义样式'],
+  ['telemetry', '遥测与指标'],
+  ['workflow', '工作流与分区'],
   ['system', '系统与启动'],
 ] as const;
 type Page = (typeof pages)[number][0];
@@ -17,6 +26,13 @@ const assetStatus: Record<Asset<unknown>['status'], string> = {
   invalid: '文件格式无效',
   tooLarge: '文件过大',
   unreadable: '无法读取',
+};
+
+const prismStatusText: Record<PrismMigrationStatus['status'], string> = {
+  available: '可以导入',
+  missing: '未找到 Prism 分区文件',
+  invalid: 'Prism 分区文件格式无效',
+  unreadable: '无法读取 Prism 分区文件',
 };
 
 const dialogCss = `
@@ -56,7 +72,7 @@ const dialogCss = `
 .aether-settings-dialog .aether-settings-body {
   display: grid; grid-template-columns: 132px minmax(0, 1fr); min-height: 0;
 }
-.aether-settings-dialog nav { padding: 12px 8px; border-inline-end: 1px solid var(--aether-border); }
+.aether-settings-dialog nav { padding: 12px 8px; border-inline-end: 1px solid var(--aether-border); overflow: auto; }
 .aether-settings-dialog nav button { display: block; width: 100%; text-align: start; border-color: transparent; background: transparent; }
 .aether-settings-dialog nav button[aria-current] {
   background: color-mix(in srgb, var(--aether-bg) 86%, var(--aether-accent));
@@ -167,7 +183,7 @@ export function createSettingsModal(doc: Document): RendererModule {
   }
 
   function openDialog(context: RendererContext) {
-    const { bridge, listFonts, refreshAssets } = context;
+    const { bridge, listFonts, refreshAssets, refreshQuota } = context;
     const events = new AbortController();
     const { signal } = events;
     const focused = doc.activeElement;
@@ -213,6 +229,8 @@ export function createSettingsModal(doc: Document): RendererModule {
     options.id = 'aether-font-families';
     let fontsLoaded = false;
     let systemLoaded = false;
+    let quotaLoaded = false;
+    let quotaRequest = 0;
 
     function selectPage(page: Page) {
       for (const [name, { panel, tab }] of sections) {
@@ -237,6 +255,21 @@ export function createSettingsModal(doc: Document): RendererModule {
             report('无法读取系统字体，可直接输入字体名称。');
           });
       }
+      if (page === 'telemetry' && !quotaLoaded && !state.quota) {
+        quotaLoaded = true;
+        const request = ++quotaRequest;
+        void bridge
+          .call('quota:get')
+          .then((value) => {
+            if (request === quotaRequest && !state.quota) renderQuota(value);
+          })
+          .catch(() => {
+            if (request !== quotaRequest) return;
+            quotaLoaded = false;
+            if (!signal.aborted && !state.quota) quotaStatus.textContent = '无法读取配额状态';
+          });
+      }
+      if (page === 'workflow') readPrismStatus();
       if (page === 'system' && !systemLoaded) {
         systemLoaded = true;
         void bridge
@@ -475,6 +508,186 @@ export function createSettingsModal(doc: Document): RendererModule {
       css.group,
     );
 
+    const telemetryPanel = sections.get('telemetry')?.panel;
+    for (const [key, label] of [
+      ['enabled', '启用遥测'],
+      ['showQuotaRing', '显示配额双环'],
+      ['showContextRing', '显示上下文圆环'],
+      ['showSpeedAndCache', '显示速度与缓存命中率'],
+      ['showTurnFooter', '显示每轮回复指标'],
+    ] as const) {
+      telemetryPanel?.append(
+        toggle(
+          label,
+          (config) => config.telemetry[key],
+          (value) => ({ telemetry: { [key]: value } }),
+        ),
+      );
+    }
+
+    const quotaCard = element('div', '', 'aether-settings-details');
+    const quotaStatus = element('p', '正在读取配额状态', 'aether-settings-meta');
+    quotaStatus.setAttribute('role', 'status');
+    const quotaGroups = element('ul', '', 'aether-settings-meta');
+    quotaGroups.hidden = true;
+    const quotaActions = element('div', '', 'aether-settings-actions');
+    const quotaRefresh = action('刷新配额', () => {
+      ++quotaRequest;
+      quotaRefresh.disabled = true;
+      report('');
+      void refreshQuota(true)
+        .then(renderQuota)
+        .catch(() => {
+          report('无法刷新配额。');
+          if (!signal.aborted && !quotaReady) {
+            quotaLoaded = false;
+            quotaStatus.textContent = '无法读取配额状态';
+          }
+        })
+        .finally(() => {
+          if (!signal.aborted) quotaRefresh.disabled = false;
+        });
+    });
+    quotaActions.append(quotaRefresh);
+    quotaCard.append(element('h3', '配额状态'), quotaStatus, quotaGroups, quotaActions);
+    telemetryPanel?.append(quotaCard);
+    let observedQuota: QuotaSnapshot | undefined;
+    let quotaReady = false;
+
+    function renderQuota(value: QuotaSnapshot) {
+      if (signal.aborted) return;
+      quotaReady = quotaLoaded = true;
+      const cached = value.groups.length > 0;
+      quotaStatus.textContent = value.offline
+        ? cached
+          ? '离线 · 显示缓存配额'
+          : '离线 · 暂无配额缓存'
+        : value.stale
+          ? '显示宿主缓存配额'
+          : '配额已更新';
+      quotaGroups.hidden = !cached;
+      quotaGroups.replaceChildren(
+        ...value.groups.map((group) => {
+          const remaining = group.buckets.map(
+            ({ window, remainingFraction }) =>
+              `${window === 'weekly' ? '每周' : '5 小时'} ${formatPercent(remainingFraction)}`,
+          );
+          return element('li', `${group.label} · ${remaining.join(' · ')}`);
+        }),
+      );
+    }
+
+    const prismCard = element('div', '', 'aether-settings-details');
+    const prismStatus = element('p', '正在检测 Prism 分区文件', 'aether-settings-meta');
+    prismStatus.setAttribute('role', 'status');
+    const prismSource = element('p', '', 'aether-settings-meta');
+    prismSource.hidden = true;
+    const prismActions = element('div', '', 'aether-settings-actions');
+    let prismDetails: PrismMigrationStatus | undefined;
+    let prismBusy = false;
+    let prismChecking = false;
+    const prismImport = action('导入分区', () =>
+      importPrism(() => bridge.call('partitions:migratePrism')),
+    );
+    const prismFile = element('input');
+    prismFile.setAttribute('type', 'file');
+    prismFile.setAttribute('accept', '.json,application/json');
+    prismFile.hidden = true;
+    const prismLocal = action('选择本地 JSON 导入', () => prismFile.click());
+    prismFile.addEventListener(
+      'change',
+      () => {
+        const file = prismFile.files?.[0];
+        prismFile.value = '';
+        if (!file || prismBusy) return;
+        if (file.size > MAX_PRISM_JSON_BYTES) {
+          report('Prism JSON 文件大小不能超过 1 MiB。');
+          return;
+        }
+        importPrism(async () => {
+          const content = await file.text();
+          if (!signal.aborted) return bridge.call('partitions:importPrismJson', { content });
+        });
+      },
+      { signal },
+    );
+
+    function syncPrismActions() {
+      prismImport.disabled = prismBusy || prismChecking || prismDetails?.status !== 'available';
+      prismLocal.disabled = prismBusy;
+    }
+
+    function importPrism(load: () => Promise<PrismMigrationResult | undefined>) {
+      if (prismBusy) return;
+      prismBusy = true;
+      syncPrismActions();
+      report('');
+      void load()
+        .then((result) => {
+          if (!result) return;
+          const { importedPartitions, importedProjects } = result;
+          report(
+            importedPartitions || importedProjects
+              ? `已导入 ${importedPartitions} 个分区、${importedProjects} 个项目。`
+              : '没有可导入的新分区或项目。',
+          );
+        })
+        .catch(() => report('无法导入 Prism 分区。'))
+        .finally(() => {
+          prismBusy = false;
+          if (!signal.aborted) {
+            syncPrismActions();
+            readPrismStatus();
+          }
+        });
+    }
+
+    syncPrismActions();
+    prismActions.append(prismImport, prismLocal, prismFile);
+    prismCard.append(
+      element('h3', '从 Obsidian Prism 一键导入分区'),
+      prismStatus,
+      prismSource,
+      prismActions,
+    );
+    sections.get('workflow')?.panel.append(
+      toggle(
+        '启用项目分区',
+        (config) => config.workflow.projectPartitions,
+        (projectPartitions) => ({ workflow: { projectPartitions } }),
+      ),
+      prismCard,
+    );
+
+    function readPrismStatus() {
+      if (prismBusy || prismChecking) return;
+      prismChecking = true;
+      syncPrismActions();
+      void bridge
+        .call('partitions:prismStatus')
+        .then((value) => {
+          if (signal.aborted) return;
+          prismDetails = value;
+          prismStatus.textContent =
+            value.status === 'available'
+              ? `${value.partitionCount} 个分区 · ${value.projectCount} 个项目`
+              : prismStatusText[value.status];
+          prismSource.textContent = value.sourcePath ?? '';
+          prismSource.hidden = value.sourcePath === null;
+        })
+        .catch(() => {
+          if (signal.aborted) return;
+          prismDetails = undefined;
+          prismStatus.textContent = '无法检测 Prism 分区文件';
+          prismSource.textContent = '';
+          prismSource.hidden = true;
+        })
+        .finally(() => {
+          prismChecking = false;
+          if (!signal.aborted) syncPrismActions();
+        });
+    }
+
     const runtimeText = element('p', '正在读取运行状态', 'aether-settings-meta');
     const runtime = element('div', '', 'aether-settings-details');
     runtime.append(element('h3', '运行状态'), runtimeText);
@@ -568,10 +781,14 @@ export function createSettingsModal(doc: Document): RendererModule {
     closeButton.focus();
 
     return {
-      update({ config, assets }: RendererState) {
+      update({ config, assets, quota }: RendererState) {
         for (const sync of updateConfig) sync(config);
         dictionary.update(assets.customI18n);
         css.update(assets.customCss);
+        if (quota && quota !== observedQuota) {
+          observedQuota = quota;
+          renderQuota(quota);
+        }
       },
       trapTab(event: KeyboardEvent) {
         if (nativeModal) return;

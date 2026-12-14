@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -8,9 +8,16 @@ import type { Target } from '../src/cdp/port-discovery.ts';
 import { createTargetFsm } from '../src/cdp/target-fsm.ts';
 import { atomicWrite } from '../src/core/atomic-fs.ts';
 import { resolvePaths } from '../src/core/paths.ts';
-import { BINDING, VERSION } from '../src/shared/protocol.ts';
+import {
+  BINDING,
+  VERSION,
+  isRpcResult,
+  type Downstream,
+  type RpcResults,
+} from '../src/shared/protocol.ts';
+import { EMPTY_PARTITIONS, type ProjectPartitionsState } from '../src/shared/telemetry.ts';
 import { startSidecar } from '../src/sidecar/main.ts';
-import { fail, tempDir, until } from './helpers.ts';
+import { fail, settleWatch, tempDir, until } from './helpers.ts';
 
 const target: Target = {
   type: 'page',
@@ -25,6 +32,7 @@ class MockTransport implements Transport {
   listeners = new Map<string, (params: Record<string, unknown>) => void>();
   methods: string[] = [];
   evaluations: string[] = [];
+  downstream: Downstream[] = [];
   closed = false;
   url = target.url;
   on(method: string, callback: (params: Record<string, unknown>) => void) {
@@ -54,7 +62,19 @@ class MockTransport implements Transport {
     if (method === 'Runtime.enable') this.context(1);
     if (method === 'Page.getFrameTree')
       return { frameTree: { frame: { id: 'main', url: this.url } } };
-    if (method === 'Runtime.evaluate') this.evaluations.push(String(params.expression));
+    if (method === 'Runtime.evaluate') {
+      const expression = String(params.expression);
+      this.evaluations.push(expression);
+      if (expression.startsWith('window.__aether?.dispatch('))
+        runInNewContext(expression, {
+          window: {
+            __aether: {
+              dispatch: (message: Downstream) => this.downstream.push(structuredClone(message)),
+              teardown() {},
+            },
+          },
+        });
+    }
     return {};
   }
   close = () => {
@@ -136,6 +156,7 @@ test('sidecar dispatch, bundle watcher, master disable and shutdown in a tempora
     file,
     async () => [target],
     async () => socket,
+    { env: {} },
   );
   t.after(stop);
   await until(() => socket.evaluations.length > 0);
@@ -158,4 +179,239 @@ test('sidecar dispatch, bundle watcher, master disable and shutdown in a tempora
   await stop();
   assert.equal(existsSync(paths.pid), false);
   assert.match(readFileSync(paths.log, 'utf8'), /Sidecar stopped/);
+});
+
+test('sidecar stops gracefully when its own bundle content changes', async (t) => {
+  const paths = resolvePaths({}, tempDir(t));
+  const bundleFile = join(paths.dataDir, 'bundle.js');
+  const selfFile = join(paths.dataDir, 'main.mjs');
+  atomicWrite(bundleFile, '/* renderer fixture */');
+  atomicWrite(selfFile, '/* sidecar v1 */');
+  const socket = new MockTransport();
+  const stop = startSidecar(
+    paths,
+    bundleFile,
+    async () => [target],
+    async () => socket,
+    { env: {} },
+    selfFile,
+  );
+  t.after(stop);
+  await until(() => socket.evaluations.length > 0);
+
+  atomicWrite(selfFile, '/* sidecar v1 */');
+  await settleWatch(200);
+  assert.ok(existsSync(paths.pid));
+  atomicWrite(selfFile, '');
+  await settleWatch(200);
+  assert.ok(existsSync(paths.pid));
+
+  atomicWrite(selfFile, '/* sidecar v2 */');
+  await until(() => !existsSync(paths.pid));
+  assert.ok(socket.closed);
+  assert.equal(socket.methods.at(-1), 'Runtime.removeBinding');
+  assert.match(socket.evaluations.at(-1) ?? '', /runtime:teardown/);
+  const log = readFileSync(paths.log, 'utf8');
+  assert.match(log, /Sidecar bundle changed, restarting\n[^\n]*Sidecar stopped/);
+});
+
+test('sidecar keeps transcript windows independent while quota refresh and partition updates run', async (t) => {
+  const paths = resolvePaths({}, tempDir(t));
+  const file = join(paths.dataDir, 'bundle.js');
+  atomicWrite(file, '/* renderer fixture */');
+  const response = {
+    type: 'PLANNER_RESPONSE',
+    step_index: 2,
+    created_at: '2026-12-10T10:00:03.000Z',
+    model: 'gemini-3.1-pro',
+    input_tokens: 100,
+    cache_read_tokens: 50,
+    output_tokens: 20,
+    tool_calls: [],
+  };
+  const logPath = (id: string) =>
+    join(paths.brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+  atomicWrite(logPath('conversation-a'), JSON.stringify(response) + '\n');
+  atomicWrite(logPath('conversation-b'), JSON.stringify({ ...response, input_tokens: 200 }) + '\n');
+  const source: ProjectPartitionsState = {
+    partitions: [{ id: 'trim', name: 'triminfo', collapsed: false }],
+    projectToPartition: { 'file:///tmp/project': 'trim' },
+    expandedProjects: ['file:///tmp/project'],
+  };
+  const prism = JSON.stringify(source);
+  atomicWrite(paths.prismPartitions, prism);
+
+  const first = new MockTransport();
+  const second = new MockTransport();
+  const secondTarget = {
+    ...target,
+    id: '2',
+    webSocketDebuggerUrl: 'ws://localhost:9222/devtools/page/2',
+  };
+  let releaseQuota: () => void = () => {};
+  const quotaPending = new Promise<void>((resolve) => {
+    releaseQuota = resolve;
+  });
+  let fraction = 0.5;
+  let lsCalls = 0;
+  const stop = startSidecar(
+    paths,
+    file,
+    async () => [target, secondTarget],
+    async (url) => (url === target.webSocketDebuggerUrl ? first : second),
+    {
+      env: {
+        ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999',
+        ANTIGRAVITY_CSRF_TOKEN: 'fixture',
+      },
+      async fetch(_url, init) {
+        lsCalls++;
+        assert.equal(new Headers(init?.headers).get('x-codeium-csrf-token'), 'fixture');
+        await quotaPending;
+        return Response.json({
+          userStatus: {
+            quotaGroups: [
+              {
+                id: 'gemini',
+                label: 'Gemini',
+                buckets: [
+                  { window: '5h', remainingFraction: fraction, resetAt: 1_700_000_000_000 },
+                ],
+              },
+            ],
+          },
+        });
+      },
+    },
+  );
+  t.after(releaseQuota);
+  t.after(stop);
+  await until(() => first.evaluations.length > 0 && second.evaluations.length > 0);
+
+  let requestId = 0;
+  async function rpc<M extends keyof RpcResults>(
+    socket: MockTransport,
+    method: M,
+    params?: unknown,
+  ): Promise<RpcResults[M]> {
+    const id = ++requestId;
+    socket.request({ id, method, params });
+    const find = () => socket.downstream.find((message) => 'id' in message && message.id === id);
+    await until(() => !!find());
+    const reply = find();
+    assert.ok(reply && 'id' in reply && reply.ok, method);
+    assert.ok(isRpcResult(method, reply.result), method);
+    return reply.result;
+  }
+
+  assert.equal(lsCalls, 0);
+  const active = await rpc(first, 'telemetry:setActive', { conversationId: 'conversation-a' });
+  assert.equal(active?.contextUsedTokens, 150);
+  const latest = await rpc(second, 'telemetry:setActive', { conversationId: null });
+  assert.equal(latest?.conversationId, 'conversation-b');
+  assert.equal((await rpc(first, 'telemetry:get'))?.conversationId, 'conversation-a');
+  assert.equal((await rpc(first, 'quota:get')).offline, true);
+  releaseQuota();
+  assert.equal((await rpc(first, 'quota:refresh')).groups[0]?.buckets[0]?.remainingFraction, 0.5);
+  const quotaEvents = () =>
+    first.downstream.filter((message) => 'event' in message && message.event === 'quota:updated')
+      .length;
+  assert.equal(quotaEvents(), 1);
+  await rpc(first, 'quota:refresh');
+  assert.equal(quotaEvents(), 1);
+  fraction = 0.75;
+  await rpc(first, 'quota:refresh');
+  assert.equal(quotaEvents(), 2);
+  const previousQuota = await rpc(first, 'quota:get');
+  const reported = {
+    groups: [
+      {
+        id: 'renderer',
+        label: 'Gemini from renderer',
+        buckets: [{ window: 'weekly', remainingFraction: 0.3, resetAt: null }],
+      },
+    ],
+    updatedAt: (previousQuota.updatedAt ?? 0) + 1,
+    stale: false,
+    offline: false,
+  };
+  assert.deepEqual(await rpc(first, 'quota:report', reported), reported);
+  assert.deepEqual(await rpc(second, 'quota:get'), reported);
+  assert.deepEqual(JSON.parse(readFileSync(paths.quotaCache, 'utf8')), reported);
+  assert.deepEqual(second.downstream.at(-2), { event: 'quota:updated', data: reported });
+  assert.equal(quotaEvents(), 3);
+
+  assert.deepEqual(await rpc(first, 'partitions:get'), EMPTY_PARTITIONS);
+  assert.deepEqual(await rpc(first, 'partitions:prismStatus'), {
+    status: 'available',
+    partitionCount: 1,
+    projectCount: 1,
+    sourcePath: paths.prismPartitions,
+  });
+  const imported = await rpc(first, 'partitions:migratePrism');
+  assert.deepEqual(imported, { state: source, importedPartitions: 1, importedProjects: 1 });
+  assert.equal(readFileSync(paths.prismPartitions, 'utf8'), prism);
+  const rearranged: ProjectPartitionsState = {
+    ...source,
+    partitions: [{ id: 'trim', name: 'triminfo', collapsed: true }],
+  };
+  assert.deepEqual(await rpc(second, 'partitions:save', rearranged), rearranged);
+  atomicWrite(paths.partitions, JSON.stringify(source));
+  await until(
+    () =>
+      first.downstream.filter(
+        (message) => 'event' in message && message.event === 'partitions:updated',
+      ).length === 3,
+  );
+  assert.deepEqual(await rpc(second, 'partitions:get'), source);
+
+  const content = JSON.stringify({
+    sidebar: { groups: [{ id: 'local', name: 'Local', projects: ['project-id'] }] },
+  });
+  const local = await rpc(first, 'partitions:importPrismJson', { content });
+  assert.deepEqual(local, {
+    state: {
+      partitions: [...source.partitions, { id: 'local', name: 'Local', collapsed: false }],
+      projectToPartition: { ...source.projectToPartition, 'project-id': 'local' },
+      expandedProjects: source.expandedProjects,
+    },
+    importedPartitions: 1,
+    importedProjects: 1,
+  });
+  await until(() =>
+    second.downstream.some(
+      (message) =>
+        'event' in message &&
+        message.event === 'partitions:updated' &&
+        message.data.projectToPartition['project-id'] === 'local',
+    ),
+  );
+  assert.deepEqual(await rpc(second, 'partitions:importPrismJson', { content }), {
+    state: local.state,
+    importedPartitions: 0,
+    importedProjects: 0,
+  });
+
+  function telemetryPushes(socket: MockTransport) {
+    return socket.downstream.flatMap((message) =>
+      'event' in message && message.event === 'telemetry:updated' ? [message.data] : [],
+    );
+  }
+  appendFileSync(
+    logPath('conversation-a'),
+    JSON.stringify({
+      ...response,
+      step_index: 3,
+      input_tokens: 300,
+    }) + '\n',
+  );
+  // The second renderer pins its own selection before the latest-transcript cache expires.
+  await rpc(second, 'telemetry:setActive', { conversationId: 'conversation-b' });
+  await until(() => telemetryPushes(first).length === 1);
+  assert.equal(telemetryPushes(first)[0]?.contextUsedTokens, 350);
+  assert.equal(telemetryPushes(first)[0]?.conversationId, 'conversation-a');
+  assert.deepEqual(telemetryPushes(second), []);
+  await settleWatch(1600);
+  assert.equal(telemetryPushes(first).length, 1);
+  await stop();
 });

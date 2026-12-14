@@ -1,4 +1,19 @@
 import { sanitizeConfig, type AetherConfig } from './config.ts';
+import {
+  isConversationId,
+  isSafePartitionKey,
+  MAX_PRISM_JSON_BYTES,
+  type ContextCategory,
+  type PrismMigrationResult,
+  type PrismMigrationStatus,
+  type ProjectPartition,
+  type ProjectPartitionsState,
+  type QuotaBucket,
+  type QuotaGroup,
+  type QuotaSnapshot,
+  type TelemetrySnapshot,
+  type TurnMetrics,
+} from './telemetry.ts';
 
 export const VERSION = '0.1.0';
 export const BINDING = '__aetherBridge';
@@ -47,9 +62,26 @@ export interface RpcResults {
   'launcher:create': LauncherStatus;
   'launcher:remove': LauncherStatus;
   'runtime:status': RuntimeStatus;
+  'telemetry:get': TelemetrySnapshot | null;
+  'telemetry:setActive': TelemetrySnapshot | null;
+  'quota:get': QuotaSnapshot;
+  'quota:refresh': QuotaSnapshot;
+  'quota:report': QuotaSnapshot;
+  'partitions:get': ProjectPartitionsState;
+  'partitions:save': ProjectPartitionsState;
+  'partitions:prismStatus': PrismMigrationStatus;
+  'partitions:migratePrism': PrismMigrationResult;
+  'partitions:importPrismJson': PrismMigrationResult;
 }
 
-type Params = { 'config:patch': ConfigPatch; 'assets:open': AssetAction };
+type Params = {
+  'config:patch': ConfigPatch;
+  'assets:open': AssetAction;
+  'telemetry:setActive': { conversationId: string | null };
+  'quota:report': QuotaSnapshot;
+  'partitions:save': ProjectPartitionsState;
+  'partitions:importPrismJson': { content: string };
+};
 type Method = keyof RpcResults;
 type Id = string | number;
 export type RpcRequest = {
@@ -64,11 +96,171 @@ export type PushEvent =
   | { event: 'config:updated'; data: AetherConfig }
   | { event: 'assets:cssUpdated'; data: Assets['customCss'] }
   | { event: 'assets:i18nUpdated'; data: Assets['customI18n'] }
+  | { event: 'telemetry:updated'; data: TelemetrySnapshot | null }
+  | { event: 'quota:updated'; data: QuotaSnapshot }
+  | { event: 'partitions:updated'; data: ProjectPartitionsState }
   | { event: 'runtime:teardown' };
 export type Downstream = RpcResponse | PushEvent;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+type Check = (value: unknown) => boolean;
+
+function fields<T>(value: unknown, validators: { [K in keyof T]: Check }): value is T {
+  if (!isRecord(value)) return false;
+  const entries = Object.entries<Check>(validators);
+  return (
+    Object.keys(value).length === entries.length &&
+    entries.every(([key, validate]) => Object.hasOwn(value, key) && validate(value[key]))
+  );
+}
+
+function arrayOf<T>(value: unknown, validate: (entry: unknown) => entry is T): value is T[] {
+  if (!Array.isArray(value)) return false;
+  for (const entry of value) if (!validate(entry)) return false;
+  return true;
+}
+
+const isString = (value: unknown): value is string => typeof value === 'string';
+const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
+const isId = (value: unknown): value is Id =>
+  (isString(value) && value.length > 0) ||
+  (typeof value === 'number' && Number.isSafeInteger(value));
+const nonnegative = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const count = (value: unknown): value is number =>
+  nonnegative(value) && Number.isSafeInteger(value);
+const fraction = (value: unknown) => nonnegative(value) && value <= 1;
+const timestamp = (value: unknown) => value === null || count(value);
+const measurement = (value: unknown) => value === null || nonnegative(value);
+
+function isQuotaBucket(value: unknown): value is QuotaBucket {
+  return fields<QuotaBucket>(value, {
+    window: (entry) => entry === '5h' || entry === 'weekly',
+    remainingFraction: fraction,
+    resetAt: timestamp,
+  });
+}
+
+function isQuotaGroup(value: unknown): value is QuotaGroup {
+  return (
+    fields<QuotaGroup>(value, {
+      id: (entry) => isString(entry) && entry.trim().length > 0,
+      label: (entry) => isString(entry) && entry.trim().length > 0,
+      buckets: (entry) => arrayOf(entry, isQuotaBucket),
+    }) &&
+    value.buckets.length > 0 &&
+    value.buckets.length === new Set(value.buckets.map((bucket) => bucket.window)).size
+  );
+}
+
+export function isQuotaSnapshot(value: unknown): value is QuotaSnapshot {
+  return (
+    fields<QuotaSnapshot>(value, {
+      groups: (entry) => arrayOf(entry, isQuotaGroup),
+      updatedAt: timestamp,
+      stale: isBoolean,
+      offline: isBoolean,
+    }) && value.groups.length === new Set(value.groups.map((group) => group.id)).size
+  );
+}
+
+function isReportedQuota(value: unknown): value is QuotaSnapshot {
+  return isQuotaSnapshot(value) && value.groups.length > 0;
+}
+
+function isContextCategory(value: unknown): value is ContextCategory {
+  return fields<ContextCategory>(value, {
+    kind: (entry) =>
+      entry === 'system' || entry === 'tools' || entry === 'history' || entry === 'current',
+    tokens: count,
+  });
+}
+
+const tokenFields = {
+  inputTokens: count,
+  cacheReadTokens: count,
+  outputTokens: count,
+  totalTokens: count,
+  cacheHitRate: fraction,
+};
+
+function isTurnMetrics(value: unknown): value is TurnMetrics {
+  return fields<TurnMetrics>(value, {
+    ...tokenFields,
+    stepIndex: count,
+    durationMs: measurement,
+    toolCalls: count,
+    subagentTokens: count,
+  });
+}
+
+function isTelemetry(value: unknown): value is TelemetrySnapshot | null {
+  return (
+    value === null ||
+    fields<TelemetrySnapshot>(value, {
+      ...tokenFields,
+      conversationId: isConversationId,
+      model: (entry) => entry === null || isString(entry),
+      contextUsedTokens: count,
+      contextMaxTokens: count,
+      contextPercent: (entry) => nonnegative(entry) && entry <= 100,
+      contextCategories: (entry) => arrayOf(entry, isContextCategory),
+      compactions: count,
+      speedTokensPerSec: measurement,
+      latestTtftMs: measurement,
+      turns: (entry) => arrayOf(entry, isTurnMetrics),
+    })
+  );
+}
+
+function isProjectPartition(value: unknown): value is ProjectPartition {
+  return fields<ProjectPartition>(value, {
+    id: isSafePartitionKey,
+    name: (entry) => isSafePartitionKey(entry) && entry.length <= 128,
+    collapsed: isBoolean,
+  });
+}
+
+export function isProjectPartitionsState(value: unknown): value is ProjectPartitionsState {
+  if (
+    !fields<ProjectPartitionsState>(value, {
+      partitions: (entry) => arrayOf(entry, isProjectPartition),
+      projectToPartition: (entry) =>
+        isRecord(entry) &&
+        Object.entries(entry).every(
+          ([key, target]) => isSafePartitionKey(key) && isSafePartitionKey(target),
+        ),
+      expandedProjects: (entry) => arrayOf(entry, isSafePartitionKey),
+    })
+  )
+    return false;
+  const ids = new Set(value.partitions.map((partition) => partition.id));
+  return (
+    ids.size === value.partitions.length &&
+    Object.values(value.projectToPartition).every((id) => ids.has(id)) &&
+    new Set(value.expandedProjects).size === value.expandedProjects.length
+  );
+}
+
+function isPrismMigrationStatus(value: unknown): value is PrismMigrationStatus {
+  return fields<PrismMigrationStatus>(value, {
+    status: (entry) =>
+      entry === 'available' || entry === 'missing' || entry === 'invalid' || entry === 'unreadable',
+    partitionCount: count,
+    projectCount: count,
+    sourcePath: (entry) => entry === null || (isString(entry) && entry.length > 0),
+  });
+}
+
+function isPrismMigrationResult(value: unknown): value is PrismMigrationResult {
+  return fields<PrismMigrationResult>(value, {
+    state: isProjectPartitionsState,
+    importedPartitions: count,
+    importedProjects: count,
+  });
 }
 
 function matchesPatch(value: unknown, sanitized: Record<string, unknown>): boolean {
@@ -94,7 +286,12 @@ export function decodeRequest(payload: string): RpcRequest | null {
   }
   if (!isRecord(request)) return null;
   const { id, method, params } = request;
-  if ((typeof id !== 'string' || !id) && !(typeof id === 'number' && Number.isSafeInteger(id)))
+  if (
+    !isId(id) ||
+    !Object.hasOwn(request, 'id') ||
+    !Object.hasOwn(request, 'method') ||
+    Object.keys(request).some((key) => key !== 'id' && key !== 'method' && key !== 'params')
+  )
     return null;
   switch (method) {
     case 'config:patch':
@@ -107,6 +304,25 @@ export function decodeRequest(payload: string): RpcRequest | null {
       if (action !== 'open' && action !== 'reveal') return null;
       return { id, method, params: { target, action } };
     }
+    case 'telemetry:setActive':
+      return fields<Params['telemetry:setActive']>(params, {
+        conversationId: (entry) => entry === null || isConversationId(entry),
+      })
+        ? { id, method, params }
+        : null;
+    case 'partitions:save':
+      return isProjectPartitionsState(params) ? { id, method, params } : null;
+    case 'quota:report':
+      return isReportedQuota(params) ? { id, method, params } : null;
+    case 'partitions:importPrismJson':
+      return fields<Params['partitions:importPrismJson']>(params, {
+        content: (entry) =>
+          isString(entry) &&
+          entry.length <= MAX_PRISM_JSON_BYTES &&
+          new TextEncoder().encode(entry).length <= MAX_PRISM_JSON_BYTES,
+      })
+        ? { id, method, params }
+        : null;
     case 'config:get':
     case 'config:reset':
     case 'assets:get':
@@ -115,10 +331,114 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'launcher:create':
     case 'launcher:remove':
     case 'runtime:status':
+    case 'telemetry:get':
+    case 'quota:get':
+    case 'quota:refresh':
+    case 'partitions:get':
+    case 'partitions:prismStatus':
+    case 'partitions:migratePrism':
       return params === undefined ? { id, method } : null;
     default:
       return null;
   }
+}
+
+type WireReply = { id: Id } & ({ ok: true; result: unknown } | { ok: false; error: string });
+
+export function decodeRpcResponse(value: unknown): WireReply | null {
+  if (!isRecord(value)) return null;
+  if (value.ok === true)
+    return fields<WireReply>(value, { id: isId, ok: isBoolean, result: () => true }) ? value : null;
+  if (value.ok === false)
+    return fields<WireReply>(value, { id: isId, ok: isBoolean, error: isString }) ? value : null;
+  return null;
+}
+
+function matchesConfig(value: unknown, canonical: unknown): boolean {
+  if (!isRecord(canonical)) return value === canonical;
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === Object.keys(canonical).length &&
+    Object.entries(canonical).every(
+      ([key, entry]) => Object.hasOwn(value, key) && matchesConfig(value[key], entry),
+    )
+  );
+}
+
+const isConfig = (value: unknown): value is AetherConfig =>
+  isRecord(value) && matchesConfig(value, sanitizeConfig(value));
+const isDictionary = (value: unknown): value is Record<string, string> =>
+  isRecord(value) && Object.values(value).every(isString);
+
+function isAsset<T>(value: unknown, validateContent: (entry: unknown) => entry is T) {
+  return fields<Asset<T>>(value, {
+    path: isString,
+    bytes: count,
+    status: (entry) =>
+      entry === 'ready' ||
+      entry === 'missing' ||
+      entry === 'invalid' ||
+      entry === 'tooLarge' ||
+      entry === 'unreadable',
+    content: validateContent,
+  });
+}
+
+const isCss = (value: unknown): value is Assets['customCss'] => isAsset(value, isString);
+const isI18n = (value: unknown): value is Assets['customI18n'] => isAsset(value, isDictionary);
+const isLauncher = (value: unknown): value is LauncherStatus =>
+  fields<LauncherStatus>(value, { supported: isBoolean, path: isString, installed: isBoolean });
+
+const resultChecks = {
+  'config:get': isConfig,
+  'config:patch': isConfig,
+  'config:reset': isConfig,
+  'assets:get': (value) =>
+    fields<Assets>(value, { dataDir: isString, customCss: isCss, customI18n: isI18n }),
+  'assets:open': (value) => value === null,
+  'fonts:listSystem': (value) => arrayOf(value, isString),
+  'launcher:status': isLauncher,
+  'launcher:create': isLauncher,
+  'launcher:remove': isLauncher,
+  'runtime:status': (value) =>
+    fields<RuntimeStatus>(value, {
+      version: isString,
+      connected: isBoolean,
+      circuitOpen: isBoolean,
+      mode: (entry) => entry === 'dev' || entry === 'installed',
+    }),
+  'telemetry:get': isTelemetry,
+  'telemetry:setActive': isTelemetry,
+  'quota:get': isQuotaSnapshot,
+  'quota:refresh': isQuotaSnapshot,
+  'quota:report': isReportedQuota,
+  'partitions:get': isProjectPartitionsState,
+  'partitions:save': isProjectPartitionsState,
+  'partitions:prismStatus': isPrismMigrationStatus,
+  'partitions:migratePrism': isPrismMigrationResult,
+  'partitions:importPrismJson': isPrismMigrationResult,
+} satisfies Record<Method, Check>;
+
+export function isRpcResult<M extends Method>(method: M, value: unknown): value is RpcResults[M] {
+  return resultChecks[method](value);
+}
+
+const eventChecks = {
+  'config:updated': isConfig,
+  'assets:cssUpdated': isCss,
+  'assets:i18nUpdated': isI18n,
+  'telemetry:updated': isTelemetry,
+  'quota:updated': isQuotaSnapshot,
+  'partitions:updated': isProjectPartitionsState,
+} satisfies Record<Exclude<PushEvent['event'], 'runtime:teardown'>, Check>;
+
+export function decodePushEvent(value: unknown): PushEvent | null {
+  if (!isRecord(value) || !Object.hasOwn(value, 'event') || !isString(value.event)) return null;
+  if (value.event === 'runtime:teardown')
+    return Object.keys(value).length === 1 ? { event: value.event } : null;
+  if (!Object.hasOwn(eventChecks, value.event)) return null;
+  const event = value.event as keyof typeof eventChecks;
+  return fields<PushEvent>(value, { event: isString, data: eventChecks[event] }) ? value : null;
 }
 
 export function dispatchExpression(message: Downstream): string {

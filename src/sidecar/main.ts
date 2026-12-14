@@ -8,9 +8,13 @@ import { createTargetFsm, type Handler } from '../cdp/target-fsm.ts';
 import { createAssetsStore } from '../core/assets-store.ts';
 import { acquirePidLock, watchFile } from '../core/atomic-fs.ts';
 import { createConfigStore } from '../core/config-store.ts';
+import { createPartitionsStore } from '../core/partitions-store.ts';
 import { resolvePaths } from '../core/paths.ts';
+import { createQuotaClient } from '../core/quota-client.ts';
+import { createTranscriptParser } from '../core/transcript-parser.ts';
 import { DEFAULT_CONFIG, sanitizeConfig, type AetherConfig } from '../shared/config.ts';
-import { VERSION, type PushEvent } from '../shared/protocol.ts';
+import { VERSION, type PushEvent, type RpcRequest } from '../shared/protocol.ts';
+import type { QuotaSnapshot, TelemetrySnapshot } from '../shared/telemetry.ts';
 
 export interface AetherRuntimeInfo {
   name: 'agy-aether';
@@ -46,11 +50,40 @@ function readBundle(path: string) {
   return { code, bundleHash: createHash('sha256').update(code).digest('hex') };
 }
 
+function readSidecarHash(path: string) {
+  const bytes = readFileSync(path);
+  return bytes.length ? createHash('sha256').update(bytes).digest('hex') : null;
+}
+
+interface TranscriptSelection {
+  conversationId: string | null;
+  current?: { snapshot: TelemetrySnapshot | null; fingerprint: string };
+}
+
+interface AttachedTarget {
+  cdp: ReturnType<typeof createTargetFsm>;
+  selection: TranscriptSelection;
+}
+
+function noteTelemetry(selection: TranscriptSelection, snapshot: TelemetrySnapshot | null) {
+  const previous = selection.current;
+  if (previous?.snapshot === snapshot) return false;
+  const fingerprint = JSON.stringify(snapshot);
+  selection.current = { snapshot, fingerprint };
+  return previous?.fingerprint !== fingerprint;
+}
+
+function quotaFingerprint(snapshot: QuotaSnapshot) {
+  return JSON.stringify([snapshot.groups, snapshot.offline, snapshot.stale]);
+}
+
 export function startSidecar(
   paths = resolvePaths(),
   bundleFile = fileURLToPath(new URL('../injected/bundle.js', import.meta.url)),
   discover = discoverTargets,
   connect = connectCdp,
+  quotaOptions: Pick<Parameters<typeof createQuotaClient>[0], 'env' | 'fetch'> = {},
+  selfFile = directEntry,
 ) {
   const release = acquirePidLock(paths.pid);
   const log = logger(paths.log);
@@ -58,7 +91,7 @@ export function startSidecar(
     const reason = error instanceof Error ? error.name : 'Unknown error';
     log('warn', `${area}: ${reason}`);
   };
-  const targets = new Map<string, ReturnType<typeof createTargetFsm>>();
+  const targets = new Map<string, AttachedTarget>();
   const stops: (() => void)[] = [];
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
@@ -67,7 +100,7 @@ export function startSidecar(
   async function detach() {
     const sessions = [...targets.values()];
     targets.clear();
-    await Promise.all(sessions.map((target) => target.teardown()));
+    await Promise.all(sessions.map(({ cdp }) => cdp.teardown()));
   }
   async function stop() {
     if (stopped) return;
@@ -82,15 +115,81 @@ export function startSidecar(
     }
   }
   try {
+    if (selfFile) {
+      const selfHash = readSidecarHash(selfFile);
+      stops.push(
+        watchFile(
+          selfFile,
+          () => {
+            const nextHash = readSidecarHash(selfFile);
+            if (!nextHash || nextHash === selfHash) return;
+            log('info', 'Sidecar bundle changed, restarting');
+            void stop().catch(report('Sidecar restart'));
+          },
+          report('Sidecar bundle'),
+        ),
+      );
+    }
     let bundle = readBundle(bundleFile);
     const config = createConfigStore(paths.config, report('Config'));
     stops.push(config.close);
     const assets = createAssetsStore(paths.dataDir);
     const launcher = createMacosLauncher(paths);
+    const transcript = createTranscriptParser(paths.brainDir, paths.conversationsDir);
+    const quota = createQuotaClient({ ...quotaOptions, cacheFile: paths.quotaCache });
+    const partitions = createPartitionsStore({
+      path: paths.partitions,
+      prismPath: paths.prismPartitionsCandidates,
+    });
+    let previousQuota = quotaFingerprint(quota.get());
+    let telemetryEnabled = false;
+    let telemetryPolling = false;
     const mode = lstatSync(paths.pluginDir, { throwIfNoEntry: false })?.isSymbolicLink()
       ? 'dev'
       : 'installed';
-    const handle: Handler = async (request) => {
+    async function readTelemetry(selection: TranscriptSelection) {
+      const id = selection.conversationId ?? (await transcript.latest());
+      return id ? transcript.read(id) : null;
+    }
+
+    async function pollTelemetry() {
+      if (stopped || telemetryPolling || !telemetryEnabled) return;
+      telemetryPolling = true;
+      try {
+        await Promise.all(
+          [...targets.values()].map(async (target) => {
+            if (target.cdp.state !== 'ACTIVE') return;
+            const { selection } = target;
+            const snapshot = await readTelemetry(selection).catch((error: unknown) => {
+              report('Telemetry')(error);
+              return undefined;
+            });
+            if (
+              snapshot !== undefined &&
+              !stopped &&
+              telemetryEnabled &&
+              selection === target.selection &&
+              noteTelemetry(selection, snapshot)
+            ) {
+              void target.cdp.push({ event: 'telemetry:updated', data: snapshot });
+            }
+          }),
+        );
+      } finally {
+        telemetryPolling = false;
+      }
+    }
+
+    function publishQuota(snapshot: QuotaSnapshot) {
+      const fingerprint = quotaFingerprint(snapshot);
+      if (!stopped && fingerprint !== previousQuota) {
+        previousQuota = fingerprint;
+        if (config.get().enabled) push({ event: 'quota:updated', data: snapshot });
+      }
+      return snapshot;
+    }
+
+    async function handle(request: RpcRequest, target: AttachedTarget): ReturnType<Handler> {
       if (stopped || !config.get().enabled) throw new Error('Disabled');
       switch (request.method) {
         case 'config:get':
@@ -116,15 +215,50 @@ export function startSidecar(
             version: VERSION,
             mode,
             circuitOpen: launcher.circuitOpen(),
-            connected: [...targets.values()].some((t) => t.state === 'ACTIVE'),
+            connected: [...targets.values()].some(({ cdp }) => cdp.state === 'ACTIVE'),
           };
+        case 'telemetry:get':
+          return telemetryEnabled ? readTelemetry(target.selection) : null;
+        case 'telemetry:setActive': {
+          const { conversationId } = request.params;
+          const selection: TranscriptSelection = { conversationId };
+          target.selection = selection;
+          if (!telemetryEnabled) return null;
+          const snapshot = await readTelemetry(selection);
+          if (!selection.current) noteTelemetry(selection, snapshot);
+          return snapshot;
+        }
+        case 'quota:get':
+          return quota.get();
+        case 'quota:refresh':
+          return publishQuota(await quota.refresh());
+        case 'quota:report':
+          return publishQuota(quota.record(request.params));
+        case 'partitions:get':
+          return partitions.get();
+        case 'partitions:save':
+          return partitions.save(request.params);
+        case 'partitions:prismStatus':
+          return partitions.getPrismMigrationStatus();
+        case 'partitions:migratePrism':
+          return partitions.migrateFromPrism();
+        case 'partitions:importPrismJson':
+          return partitions.importPrismJson(request.params.content);
       }
-    };
+    }
 
     function push(event: PushEvent) {
-      for (const target of targets.values()) void target.push(event);
+      for (const { cdp } of targets.values()) void cdp.push(event);
     }
     function apply(value: AetherConfig) {
+      const flags = value.telemetry;
+      telemetryEnabled =
+        value.enabled &&
+        flags.enabled &&
+        (flags.showQuotaRing ||
+          flags.showContextRing ||
+          flags.showSpeedAndCache ||
+          flags.showTurnFooter);
       if (!value.enabled) {
         setImmediate(() => {
           if (!config.get().enabled) void detach();
@@ -141,7 +275,12 @@ export function startSidecar(
       push({ event: 'config:updated', data: value });
     }
     apply(config.get());
-    config.subscribe(apply);
+    stops.push(config.subscribe(apply));
+    stops.push(
+      partitions.watch((state) => {
+        if (!stopped && config.get().enabled) push({ event: 'partitions:updated', data: state });
+      }, report('Partitions')),
+    );
     stops.push(
       assets.watch((event) => {
         const value = config.get();
@@ -163,7 +302,7 @@ export function startSidecar(
           if (next.bundleHash === bundle.bundleHash) return;
           bundle = next;
           log('info', 'Injected bundle changed');
-          for (const target of targets.values()) void target.update(bundle);
+          for (const { cdp } of targets.values()) void cdp.update(bundle);
         },
         report('Bundle'),
       ),
@@ -172,6 +311,7 @@ export function startSidecar(
     async function poll() {
       try {
         if (!config.get().enabled) return;
+        void pollTelemetry().catch(report('Telemetry'));
         const list = await discover(paths.portFile).catch(async () => {
           if (!stopped && !hadPort) {
             const { enabled, runtime } = config.get();
@@ -185,20 +325,32 @@ export function startSidecar(
         if (!hadPort) log('info', 'CDP available');
         hadPort = true;
         const live = new Set(list.map((target) => target.webSocketDebuggerUrl));
-        for (const [url, session] of targets) {
+        for (const [url, { cdp }] of targets) {
           if (!live.has(url)) {
             targets.delete(url);
-            void session.teardown();
+            void cdp.teardown();
           }
         }
         for (const target of list) {
           const url = target.webSocketDebuggerUrl;
           let session = targets.get(url);
           if (!session) {
-            session = createTargetFsm(target, connect, handle, report('CDP target'));
-            targets.set(url, session);
+            const attached: AttachedTarget = {
+              selection: { conversationId: null },
+              cdp: createTargetFsm(
+                target,
+                connect,
+                (request) => handle(request, attached),
+                report('CDP target'),
+              ),
+            };
+            targets.set(url, attached);
+            session = attached;
           }
-          if (session.state === 'DISCONNECTED') void session.attach(bundle);
+          if (session.cdp.state === 'DISCONNECTED') {
+            session.selection = { conversationId: null };
+            void session.cdp.attach(bundle);
+          }
         }
       } catch (error) {
         report('CDP discovery')(error);
@@ -226,7 +378,8 @@ function isDirectRun(): boolean {
   }
 }
 
-if (isDirectRun()) {
+const directEntry = isDirectRun() ? fileURLToPath(import.meta.url) : undefined;
+if (directEntry) {
   const stop = startSidecar();
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

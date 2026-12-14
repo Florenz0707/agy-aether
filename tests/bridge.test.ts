@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createBridge } from '../src/injected/bridge.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { BINDING, decodeRequest, type PushEvent, type RpcRequest } from '../src/shared/protocol.ts';
+import { EMPTY_PARTITIONS, EMPTY_QUOTA } from '../src/shared/telemetry.ts';
 
 function setup(timeoutMs?: number) {
   const requests: RpcRequest[] = [];
@@ -61,6 +62,25 @@ test('push events reach subscribers until they unsubscribe or the bridge is disp
   bridge.handleDownstream(config);
   assert.deepEqual(seen, [config]);
   assert.deepEqual(alsoSeen, [config, teardown]);
+});
+
+test('validates M2 result by pending method and filters invalid push payloads', async () => {
+  const { bridge, requests } = setup();
+  const seen: PushEvent[] = [];
+  bridge.subscribe((event) => seen.push(event));
+  const quota = bridge.call('quota:get');
+  const active = bridge.call('telemetry:setActive', { conversationId: 'conv_1' });
+  const [quotaRequest, activeRequest] = requests;
+  assert.ok(quotaRequest && activeRequest);
+  const rejected = assert.rejects(active, /Invalid Aether RPC result: telemetry:setActive/);
+  bridge.handleDownstream({ id: activeRequest.id, ok: true, result: EMPTY_QUOTA });
+  bridge.handleDownstream({ id: quotaRequest.id, ok: true, result: EMPTY_QUOTA });
+  bridge.handleDownstream({ event: 'quota:updated', data: [] });
+  bridge.handleDownstream({ event: 'partitions:updated', data: EMPTY_PARTITIONS });
+  assert.deepEqual(await quota, EMPTY_QUOTA);
+  await rejected;
+  assert.deepEqual(seen, [{ event: 'partitions:updated', data: EMPTY_PARTITIONS }]);
+  bridge.dispose();
 });
 
 test('times out requests independently and ignores late replies', async (t) => {

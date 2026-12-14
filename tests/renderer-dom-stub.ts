@@ -9,11 +9,27 @@ class DomNode extends EventTarget {
   value = '';
   checked = false;
   disabled = false;
+  draggable = false;
   hidden = false;
   id = '';
   htmlFor = '';
   className = '';
-  style = { cssText: '' };
+  title = '';
+  style = {
+    cssText: '',
+    order: '',
+    position: '',
+    transform: '',
+    height: '',
+    orderPriority: '',
+    getPropertyPriority(_name: 'order') {
+      return this.orderPriority;
+    },
+    setProperty(_name: 'order', value: string, priority = '') {
+      this.order = value;
+      this.orderPriority = priority;
+    },
+  };
   readonly tag: string;
   readonly nodeType: number;
 
@@ -31,9 +47,26 @@ class DomNode extends EventTarget {
     return this.children.at(-1) ?? null;
   }
 
+  get firstElementChild(): DomNode | null {
+    return this.children.find((child) => child.nodeType === 1) ?? null;
+  }
+
   get previousSibling(): DomNode | null {
     const siblings = this.parentNode?.children ?? [];
     return siblings[siblings.indexOf(this) - 1] ?? null;
+  }
+
+  get nextSibling(): DomNode | null {
+    const siblings = this.parentNode?.children ?? [];
+    return this.parentNode ? (siblings[siblings.indexOf(this) + 1] ?? null) : null;
+  }
+
+  get childNodes(): DomNode[] {
+    return this.children;
+  }
+
+  get childElementCount(): number {
+    return this.children.filter((node) => node.nodeType === 1).length;
   }
 
   get isConnected(): boolean {
@@ -41,6 +74,7 @@ class DomNode extends EventTarget {
   }
 
   get innerText(): string {
+    if (this.nodeType === 8) return '';
     return this.textContent + this.data + this.children.map((node) => node.innerText).join('');
   }
 
@@ -49,14 +83,32 @@ class DomNode extends EventTarget {
   }
 
   appendChild(child: DomNode) {
+    return this.insertBefore(child, null);
+  }
+
+  insertBefore(child: DomNode, reference: DomNode | null) {
+    if (reference === child) return child;
+    if (reference && reference.parentNode !== this) throw new Error('Reference is not a child');
     child.remove();
     child.parentNode = this;
-    this.children.push(child);
+    const index = reference ? this.children.indexOf(reference) : this.children.length;
+    this.children.splice(index, 0, child);
     return child;
   }
 
   append(...children: DomNode[]) {
     for (const child of children) this.appendChild(child);
+  }
+
+  replaceChildren(...children: DomNode[]) {
+    for (const child of [...this.children]) child.remove();
+    this.append(...children);
+  }
+
+  cloneNode() {
+    const copy = new DomNode(this.tag, this.nodeType);
+    for (const [name, value] of this.attributes) copy.setAttribute(name, value);
+    return copy;
   }
 
   remove() {
@@ -95,8 +147,10 @@ class DomNode extends EventTarget {
       const main = not ? selector.slice(0, not.index) : selector;
       const tag = main.match(/^[a-z-]+/)?.[0];
       const className = main.match(/^\.([\w-]+)/)?.[1];
+      const id = main.match(/^#([\w-]+)/)?.[1];
       if (tag && this.tag !== tag) return false;
       if (className && !this.className.split(' ').includes(className)) return false;
+      if (id && this.id !== id && this.getAttribute('id') !== id) return false;
       if (main === ':disabled') return this.disabled;
       if (main === '[hidden]') return this.hidden;
       for (const [, attribute, op, wanted, caseFlag] of main.matchAll(
@@ -155,6 +209,7 @@ class DomDocument extends EventTarget {
   body = new DomNode('body');
   root = new DomNode('#document', 9);
   activeElement: DomNode | null = this.body;
+  hidden = false;
 
   readonly shadow: boolean;
   readonly nativeDialog: boolean;
@@ -170,6 +225,15 @@ class DomDocument extends EventTarget {
 
   querySelector(selector: string) {
     return this.root.querySelector(selector);
+  }
+
+  querySelectorAll(selector: string) {
+    return this.root.querySelectorAll(selector);
+  }
+
+  createTreeWalker(root: DomNode) {
+    const nodes = root.querySelectorAll('*').values();
+    return { nextNode: () => nodes.next().value ?? null };
   }
 
   createElement(tag: string) {
@@ -202,6 +266,16 @@ class DomDocument extends EventTarget {
       });
     }
     return node;
+  }
+
+  createElementNS(_namespace: string, tag: string) {
+    return this.createElement(tag);
+  }
+
+  createComment(data: string) {
+    const comment = new DomNode('#comment', 8);
+    comment.data = data;
+    return comment;
   }
 
   createTextNode(data: string) {
@@ -260,27 +334,33 @@ export function rendererDom({
     }
   }
 
-  Object.assign(doc, {
-    defaultView: {
-      MutationObserver: Observer,
-      navigator: { platform },
-      ...(frames
-        ? {
-            requestAnimationFrame(callback: FrameRequestCallback) {
-              queue.set(++nextFrame, callback);
-              return nextFrame;
-            },
-            cancelAnimationFrame(id: number) {
-              queue.delete(id);
-            },
-          }
-        : {}),
-    },
+  let location: URL | undefined;
+  const setUrl = (_data: unknown, _unused: string, url?: string | URL | null) => {
+    if (url != null) location = new URL(url, location ?? 'https://app.local/');
+  };
+  const window = Object.assign(new EventTarget(), {
+    history: { pushState: setUrl, replaceState: setUrl },
+    MutationObserver: Observer,
+    navigator: { platform },
+    ...(frames
+      ? {
+          requestAnimationFrame(callback: FrameRequestCallback) {
+            queue.set(++nextFrame, callback);
+            return nextFrame;
+          },
+          cancelAnimationFrame(id: number) {
+            queue.delete(id);
+          },
+        }
+      : {}),
   });
+  Object.defineProperty(window, 'location', { get: () => location });
+  Object.assign(doc, { defaultView: window });
 
   return {
     document: doc as unknown as Document,
     doc,
+    window,
     observers,
     frames: queue,
     flushFrame() {

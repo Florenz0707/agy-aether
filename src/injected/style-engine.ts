@@ -20,10 +20,16 @@ ${chat.conversation} :is(${chat.workedFor}, ${chat.toolGroup}, ${chat.systemTool
 }
 `;
 
+const userBubbleAttribute = 'data-aether-user-bubble';
+const userBubbleRoot = `html[${userBubbleAttribute}]`;
+const userBubbleBorder =
+  'color-mix(in srgb, var(--primary, #2f6fb8) 36%, var(--border, currentColor))';
 const userBubbleCss = `
-${chat.userBubble} {
-  background-color: color-mix(in srgb, var(--card) 90%, var(--primary));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 80%, var(--primary));
+${userBubbleRoot} ${chat.userStep} ${chat.userBubble},
+${userBubbleRoot} ${chat.userBubble} {
+  background: color-mix(in srgb, var(--primary, #2f6fb8) 20%, var(--card, var(--background, Canvas))) !important;
+  border-color: ${userBubbleBorder} !important;
+  box-shadow: inset 0 0 0 1px ${userBubbleBorder} !important;
 }
 `;
 
@@ -42,12 +48,15 @@ export function createStyleEngine(
 
   function update({ config, assets }: StyleState) {
     if (!mounted) return;
+    const tintBubble = config.enabled && config.userBubbleTint;
+    if (tintBubble) doc.documentElement?.setAttribute(userBubbleAttribute, '');
+    else doc.documentElement?.removeAttribute(userBubbleAttribute);
     const parent = doc.head ?? doc.documentElement;
     if (!parent) return;
     const css = assets.customCss;
     const content = {
       compact: config.compactChat ? compactCss : '',
-      'user-bubble': config.userBubbleTint ? userBubbleCss : '',
+      'user-bubble': tintBubble ? userBubbleCss : '',
       fonts: config.enabled ? buildFontCss(config.fonts) : '',
       'custom-css': config.customCssEnabled && css?.status === 'ready' ? css.content : '',
     };
@@ -83,6 +92,7 @@ export function createStyleEngine(
     update,
     unmount() {
       mounted = false;
+      doc.documentElement?.removeAttribute(userBubbleAttribute);
       for (const style of styles.values()) style.remove();
       styles.clear();
     },

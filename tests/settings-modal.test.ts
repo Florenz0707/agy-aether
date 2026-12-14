@@ -10,6 +10,12 @@ import {
   type RpcRequest,
   type RpcResults,
 } from '../src/shared/protocol.ts';
+import {
+  EMPTY_QUOTA,
+  type ProjectPartitionsState,
+  type QuotaSnapshot,
+} from '../src/shared/telemetry.ts';
+import { until } from './helpers.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
 
 const state: RendererState = {
@@ -25,6 +31,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
   const requests: RpcRequest[] = [];
   let fontReads = 0;
   let assetReads = 0;
+  const forcedQuota: (boolean | undefined)[] = [];
   const bridge = createBridge({
     crypto,
     [BINDING](payload) {
@@ -47,6 +54,10 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     refreshAssets() {
       assetReads++;
       return Promise.resolve();
+    },
+    refreshQuota(force?: boolean) {
+      forcedQuota.push(force);
+      return bridge.call('quota:refresh');
     },
   };
   const trigger = () => dom.doc.querySelector('[data-aether-ui="settings-trigger"]');
@@ -92,6 +103,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     assertRequest,
     fontReads: () => fontReads,
     assetReads: () => assetReads,
+    forcedQuota,
     mount: () => modal.mount(state, context),
     close() {
       modal.unmount();
@@ -204,7 +216,7 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   f.key({ key: '<', code: 'Comma', shiftKey: true, ctrlKey: true });
   assert.equal(f.root(), f.host());
   assert.equal(f.root().querySelector('dialog')?.getAttribute('aria-modal'), 'true');
-  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 4);
+  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 6);
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), '关闭设置');
   assert.equal(f.key({ key: 'Tab', shiftKey: true }).defaultPrevented, true);
   assert.equal(f.doc.activeElement?.textContent, '在 Finder 中显示');
@@ -214,7 +226,7 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   assert.equal(f.host(), null);
 });
 
-test('shows only M1 sections and connects language, fonts, styling, and both file actions', async (t) => {
+test('shows sections through M2 and connects language, fonts, styling, and both file actions', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.mount();
@@ -222,7 +234,7 @@ test('shows only M1 sections and connects language, fonts, styling, and both fil
   const nav = f.root().querySelector('nav');
   assert.deepEqual(
     nav?.children.map((node) => node.textContent),
-    ['常规与汉化', '字体与排版', '自定义样式', '系统与启动'],
+    ['常规与汉化', '字体与排版', '自定义样式', '遥测与指标', '工作流与分区', '系统与启动'],
   );
   assert.equal(nav?.children[0]?.getAttribute('aria-current'), 'true');
   assert.match(
@@ -322,6 +334,173 @@ test('shows only M1 sections and connects language, fonts, styling, and both fil
     },
   });
   assert.match(css.innerText, /文件过大 · 524289 字节/);
+});
+
+test('saves every telemetry toggle and displays manual refresh, push, and offline quota status', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  assert.equal(f.click('遥测与指标').getAttribute('aria-current'), 'true');
+  f.assertRequest('quota:get');
+  f.reply(EMPTY_QUOTA);
+  await flush();
+  assert.match(f.root().innerText, /离线 · 暂无配额缓存/);
+
+  for (const [label, key] of [
+    ['启用遥测', 'enabled'],
+    ['显示配额双环', 'showQuotaRing'],
+    ['显示上下文圆环', 'showContextRing'],
+    ['显示速度与缓存命中率', 'showSpeedAndCache'],
+    ['显示每轮回复指标', 'showTurnFooter'],
+  ] as const) {
+    const control = f.control(label);
+    assert.equal(control.checked, true);
+    control.checked = false;
+    control.change();
+    f.assertRequest('config:patch', { telemetry: { [key]: false } });
+    f.reply({ ...state.config, telemetry: { ...state.config.telemetry, [key]: false } });
+    await flush();
+    assert.equal(control.checked, false);
+  }
+
+  const snapshot: QuotaSnapshot = {
+    groups: [
+      {
+        id: 'gemini',
+        label: 'Gemini',
+        buckets: [{ window: 'weekly', remainingFraction: 0.5, resetAt: 1_700_000_000_000 }],
+      },
+    ],
+    updatedAt: 1_700_000_000_000,
+    stale: false,
+    offline: false,
+  };
+  const reload = f.click('刷新配额');
+  assert.equal(reload.disabled, true);
+  assert.deepEqual(f.forcedQuota, [true]);
+  f.assertRequest('quota:refresh');
+  f.reply(snapshot);
+  await flush();
+  assert.equal(reload.disabled, false);
+  assert.match(f.root().innerText, /配额已更新/);
+  assert.match(f.root().innerText, /Gemini · 每周 50%/);
+  f.modal.update({ ...state, quota: { ...snapshot, offline: true, stale: true } });
+  assert.match(f.root().innerText, /离线 · 显示缓存配额/);
+  reload.click();
+  f.fail();
+  await flush();
+  assert.equal(reload.disabled, false);
+  assert.match(f.root().innerText, /无法刷新配额/);
+});
+
+test('keeps refreshed quota when the initial status reply arrives late', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('遥测与指标');
+  const initial = f.requests.at(-1);
+  f.click('刷新配额');
+  f.reply({ ...EMPTY_QUOTA, offline: false, stale: false, updatedAt: 1_700_000_000_000 });
+  await flush();
+  f.reply(EMPTY_QUOTA, initial);
+  await flush();
+  assert.match(f.root().innerText, /配额已更新/);
+  assert.doesNotMatch(f.root().innerText, /离线 · 暂无配额缓存/);
+});
+
+test('checks Prism availability and imports partitions through the workflow page', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  assert.equal(f.click('工作流与分区').getAttribute('aria-current'), 'true');
+  f.assertRequest('partitions:prismStatus');
+  const importButton = f.click('导入分区');
+  assert.equal(importButton.disabled, true);
+  f.reply({ status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null });
+  await flush();
+  assert.match(f.root().innerText, /未找到 Prism 分区文件/);
+  assert.equal(importButton.disabled, true);
+
+  const enabled = f.control('启用项目分区');
+  enabled.checked = false;
+  enabled.change();
+  f.assertRequest('config:patch', { workflow: { projectPartitions: false } });
+  f.reply({ ...state.config, workflow: { ...state.config.workflow, projectPartitions: false } });
+
+  f.click('常规与汉化');
+  f.click('工作流与分区');
+  const available = {
+    status: 'available',
+    projectCount: 1,
+    partitionCount: 1,
+    sourcePath: '/data/obsidian-prism-sidebar.json',
+  } as const;
+  f.reply(available);
+  await flush();
+  assert.match(f.root().innerText, /从 Obsidian Prism 一键导入分区1 个分区 · 1 个项目/);
+  assert.ok(f.root().innerText.includes(available.sourcePath));
+  assert.equal(importButton.disabled, false);
+
+  importButton.click();
+  assert.equal(importButton.disabled, true);
+  f.assertRequest('partitions:migratePrism');
+  const imported: ProjectPartitionsState = {
+    partitions: [{ id: 'triminfo', name: 'triminfo', collapsed: false }],
+    projectToPartition: { app: 'triminfo' },
+    expandedProjects: ['app'],
+  };
+  f.reply({ state: imported, importedPartitions: 1, importedProjects: 1 });
+  await flush();
+  assert.match(f.root().innerText, /已导入 1 个分区、1 个项目/);
+  f.assertRequest('partitions:prismStatus');
+  f.reply(available);
+  await flush();
+  assert.equal(importButton.disabled, false);
+});
+
+test('imports a chosen local JSON before Prism file discovery completes', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('工作流与分区');
+  const statusRequest = f.requests.at(-1);
+  f.assertRequest('partitions:prismStatus');
+  const picker = f.root().querySelector("input[type='file']");
+  assert.ok(picker?.hidden);
+  assert.equal(picker.getAttribute('accept'), '.json,application/json');
+  let opened = 0;
+  picker.addEventListener('click', () => opened++);
+  const button = f.click('选择本地 JSON 导入');
+  assert.equal(opened, 1);
+  assert.equal(button.disabled, false);
+
+  const content = '{"folders":["Local"]}';
+  Object.defineProperty(picker, 'files', { value: [new File([content], 'partitions.json')] });
+  picker.value = 'partitions.json';
+  picker.change();
+  assert.equal(button.disabled, true);
+  assert.equal(picker.value, '');
+  await until(() => f.requests.at(-1)?.method === 'partitions:importPrismJson');
+  f.assertRequest('partitions:importPrismJson', { content });
+  const imported: ProjectPartitionsState = {
+    partitions: [{ id: 'Local', name: 'Local', collapsed: false }],
+    projectToPartition: {},
+    expandedProjects: [],
+  };
+  f.reply({ state: imported, importedPartitions: 1, importedProjects: 0 });
+  await until(() => !button.disabled);
+  assert.match(f.root().innerText, /已导入 1 个分区、0 个项目/);
+  assert.equal(button.disabled, false);
+  f.reply(
+    { status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null },
+    statusRequest,
+  );
+  await flush();
+  assert.match(f.root().innerText, /未找到 Prism 分区文件/);
 });
 
 test('loads runtime and launcher status and wires launcher management and reset', async (t) => {

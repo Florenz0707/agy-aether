@@ -266,3 +266,267 @@ test('uses a cancellable timer when requestAnimationFrame is unavailable', (t) =
   assert.equal(late.data, 'Search');
   assert.ok(dom.observers.every((observer) => !observer.active));
 });
+
+test('preserves conversation and project titles while localizing separate sidebar actions', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const titles = [
+    ['div', 'data-testid', 'conversation-row-sidebar'],
+    ['button', 'data-testid', 'conversation-row-history'],
+    ['nav', 'href', '/c/current'],
+    ['aside', 'href', '/c/history'],
+    ['div', 'data-project-label', ''],
+  ] as const;
+  const titleNodes = titles.map(([tag, attribute, value]) => {
+    const outer = doc.createElement(tag);
+    const wrapper = attribute === 'href' ? doc.createElement('a') : outer;
+    wrapper.setAttribute(attribute, value);
+    const title = doc.createElement('span');
+    title.setAttribute('title', 'New Conversation');
+    title.setAttribute('aria-label', 'Projects');
+    title.append(doc.createTextNode('New Conversation'));
+    wrapper.append(title);
+    if (wrapper !== outer) outer.append(wrapper);
+    doc.body.append(outer);
+    return { title, wrapper };
+  });
+  const actions = doc.createElement('div');
+  actions.setAttribute('role', 'menuitem');
+  actions.append(doc.createTextNode('Move Up'));
+  titleNodes[0]?.wrapper.append(actions);
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(localized({ 'New Conversation': '新的对话' }));
+  dom.flushFrame();
+  for (const { title } of titleNodes) {
+    assert.equal(title.innerText, 'New Conversation');
+    assert.equal(title.getAttribute('title'), 'New Conversation');
+    assert.equal(title.getAttribute('aria-label'), 'Projects');
+  }
+  assert.equal(actions.innerText, '上移');
+
+  const asideLink = titleNodes[3]?.wrapper;
+  assert.ok(asideLink);
+  asideLink.setAttribute('href', '/settings');
+  dom.mutation({ type: 'attributes', target: asideLink, attributeName: 'href' });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(asideLink.innerText, '新的对话');
+  asideLink.setAttribute('href', '/c/history');
+  dom.mutation({ type: 'attributes', target: asideLink, attributeName: 'href' });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(asideLink.innerText, 'New Conversation');
+  engine.unmount();
+});
+
+test('scopes ambiguous text and attributes to menus or controls and restores them on scope changes', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const groups = [
+    {
+      terms: [
+        'Project',
+        'file',
+        'Repo',
+        'Hide',
+        'MOVE UP',
+        'Move Down',
+        'Resolve',
+        'Keep Open',
+        'Subtitle',
+      ],
+      role: 'menu',
+    },
+    {
+      terms: [
+        'Narrow',
+        'Wide',
+        'Fill',
+        'Find',
+        'Skip',
+        'Create',
+        'Ready',
+        'Unknown',
+        'Preview',
+        'Send',
+        'Fork',
+        'Folders',
+        'Download',
+        'Dismiss',
+        'Decline',
+        'Comment',
+        'Comments',
+        'Connectors',
+        'Voices',
+        'SHOW LESS',
+        'Uncommitted',
+        'Branch',
+        'Inbox',
+        'Resolved',
+        'Standalone',
+        'Themes',
+      ],
+      role: 'tab',
+    },
+  ];
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+  for (const { terms, role } of groups) {
+    const parent = doc.createElement('div');
+    const children = terms.map((term) => {
+      const child = doc.createElement('span');
+      child.setAttribute('aria-label', term);
+      child.append(doc.createTextNode(term));
+      parent.append(child);
+      return child;
+    });
+    doc.body.append(parent);
+    dom.mutation({ type: 'childList', target: doc.body, addedNodes: [parent] });
+    dom.deliver();
+    dom.flushFrame();
+    assert.deepEqual(
+      children.map((child) => child.innerText),
+      terms,
+    );
+    assert.deepEqual(
+      children.map((child) => child.getAttribute('aria-label')),
+      terms,
+    );
+
+    for (const nextRole of ['button', role, 'presentation']) {
+      parent.setAttribute('role', nextRole);
+      dom.mutation({ type: 'attributes', target: parent, attributeName: 'role' });
+      dom.deliver();
+      dom.flushFrame();
+      for (const [index, child] of children.entries()) {
+        const translates = nextRole === role || (role === 'tab' && nextRole === 'button');
+        assert.equal(child.getAttribute('aria-label'), child.innerText);
+        assert.equal(child.innerText !== terms[index], translates, terms[index]);
+      }
+    }
+  }
+  engine.unmount();
+});
+
+test('localizes native settings and multi-clause steps while preserving titles and conversation prose', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const labels = {
+    'See less': '收起',
+    'Explored files, ran commands, edited file': '已探索文件、已运行命令、已编辑文件',
+    'This computer': '本机',
+    Advanced: '高级',
+    'Input Box': '输入框',
+    Queue: '排队',
+    'Not Set': '未设置',
+    Change: '更改',
+    'System Default': '系统默认',
+    'Notification settings': '通知设置',
+    Version: '版本',
+    Contrast: '对比度',
+  };
+  const nodes = Object.entries(labels).map(([label, translation]) => {
+    const node = doc.createElement('span');
+    node.append(doc.createTextNode(label));
+    node.setAttribute('title', label);
+    doc.body.append(node);
+    return { node, translation };
+  });
+  const row = doc.createElement('a');
+  row.setAttribute('href', '/c/6f17935b-d1e2-4990-bf93-3d78c2d36263');
+  const title = doc.createTextNode('Advanced');
+  row.append(title);
+  const more = doc.createElement('button');
+  more.setAttribute('aria-label', 'MORE ACTIONS');
+  const nested = doc.createElement('span');
+  nested.append(doc.createTextNode('More actions'));
+  more.append(nested);
+  const archive = doc.createElement('span');
+  archive.setAttribute('role', 'button');
+  archive.setAttribute('title', 'Archive');
+  archive.append(doc.createTextNode('Archive'));
+  row.append(more, archive);
+  const response = doc.createElement('div');
+  response.setAttribute('data-markdown-root', '');
+  response.append(doc.createTextNode('Explored files, ran commands, edited file'));
+  doc.body.append(row, response);
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+  for (const { node, translation } of nodes) {
+    assert.equal(node.innerText, translation);
+    assert.equal(node.getAttribute('title'), translation);
+  }
+  assert.equal(title.data, 'Advanced');
+  assert.equal(nested.innerText, '更多操作');
+  assert.equal(more.getAttribute('aria-label'), '更多操作');
+  assert.equal(archive.innerText, '归档');
+  assert.equal(archive.getAttribute('title'), '归档');
+  assert.equal(response.innerText, 'Explored files, ran commands, edited file');
+  engine.unmount();
+});
+
+test('localizes split empty-state and delete labels, retaining each native text node for restoration', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const empty = doc.createElement('div');
+  empty.setAttribute('data-testid', 'sidecar-list-empty');
+  const label = doc.createElement('p');
+  const start = doc.createTextNode(' No ');
+  const end = doc.createTextNode('automations yet ');
+  label.append(start, end);
+  empty.append(label);
+  doc.body.append(empty);
+
+  const deleteButton = doc.createElement('button');
+  deleteButton.setAttribute('data-testid', 'delete-project-button');
+  const icon = doc.createElement('svg');
+  const deleteVerb = doc.createTextNode('Delete ');
+  const deleteNoun = doc.createTextNode('Project');
+  deleteButton.append(icon, deleteVerb, deleteNoun);
+  doc.body.append(deleteButton);
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+  assert.equal(label.innerText, ' 暂无自动化任务 ');
+  assert.equal(deleteButton.innerText, '删除项目');
+  assert.deepEqual(label.children, [start, end]);
+  assert.deepEqual(deleteButton.children, [icon, deleteVerb, deleteNoun]);
+
+  end.data = 'scheduled jobs ';
+  dom.mutation({ type: 'characterData', target: end });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.innerText, ' No scheduled jobs ');
+  end.data = 'automations yet ';
+  dom.mutation({ type: 'characterData', target: end });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.innerText, ' 暂无自动化任务 ');
+
+  const firstParagraph = doc.createElement('p');
+  empty.insertBefore(firstParagraph, label);
+  dom.mutation({ type: 'childList', target: empty, addedNodes: [firstParagraph] });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(start.data, ' No ');
+  assert.equal(end.data, 'automations yet ');
+
+  engine.update({ ...original, config: { ...original.config, locale: 'native' } });
+  assert.equal(deleteVerb.data, 'Delete ');
+  assert.equal(deleteNoun.data, 'Project');
+  firstParagraph.remove();
+  engine.update(localized({ 'No automations yet': '无任务', 'Delete Project': '移除项目' }));
+  dom.flushFrame();
+  assert.equal(label.innerText, ' 无任务 ');
+  assert.equal(deleteButton.innerText, '移除项目');
+  engine.unmount();
+  assert.equal(start.data, ' No ');
+  assert.equal(end.data, 'automations yet ');
+  assert.equal(deleteVerb.data, 'Delete ');
+  assert.equal(deleteNoun.data, 'Project');
+});

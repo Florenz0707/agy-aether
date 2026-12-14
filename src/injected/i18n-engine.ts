@@ -1,6 +1,13 @@
 import { translateI18n } from './i18n-dict.ts';
 import type { RendererModule, RendererState } from './index.ts';
-import { changesI18nClassProtection, i18nProtectedRoots } from './selectors.ts';
+import {
+  changesI18nClassProtection,
+  i18nProtectedRoots,
+  i18nSplitLabel,
+  isI18nConversationTitle,
+  isI18nLabelInScope,
+  isI18nSplitLabelBranch,
+} from './selectors.ts';
 
 const attributes = ['aria-label', 'title', 'placeholder'] as const;
 type Attribute = (typeof attributes)[number];
@@ -10,7 +17,11 @@ const protectionAttributes = [
   'contenteditable',
   'data-markdown-root',
   'data-testid',
+  'data-project-label',
   'data-aether-ui',
+  'href',
+  'role',
+  'aria-haspopup',
 ];
 const observation: MutationObserverInit = {
   subtree: true,
@@ -28,6 +39,14 @@ interface Translation {
 
 function isElement(node: Node): node is Element {
   return node.nodeType === 1;
+}
+
+function isText(node: Node): node is Text {
+  return node.nodeType === 3;
+}
+
+function hostValue(current: string, record?: Translation) {
+  return record?.applied === current ? record.original : current;
 }
 
 export function createI18nEngine(doc: Document) {
@@ -61,46 +80,75 @@ export function createI18nEngine(doc: Document) {
     trackedElements.delete(element);
   }
 
-  function translateValue(value: string | null, prior?: Translation): Translation | undefined {
-    if (value === null) return undefined;
-    if (prior?.applied === value) return prior;
-    const applied = translateI18n(value, overrides);
-    return applied === value ? undefined : { original: value, applied };
+  function localize(element: Element, value: string) {
+    if (!isI18nLabelInScope(element, value) || isI18nConversationTitle(element)) return value;
+    return translateI18n(value, overrides);
   }
 
-  function translateNode(node: Node) {
-    if (node.nodeType === 3) {
-      const text = node as Text;
-      const record = translateValue(text.data, textCache.get(text));
-      if (record) {
-        if (text.data !== record.applied) text.data = record.applied;
-        textCache.set(text, record);
-        trackedText.add(text);
-      } else {
-        textCache.delete(text);
-        trackedText.delete(text);
+  function applyText(node: Text, original: string, applied: string) {
+    if (node.data !== applied) node.data = applied;
+    if (applied === original) {
+      textCache.delete(node);
+      trackedText.delete(node);
+    } else {
+      textCache.set(node, { original, applied });
+      trackedText.add(node);
+    }
+  }
+
+  function translateText(node: Text, parent: Element, seenSplitLabels: Set<Element>) {
+    const label = i18nSplitLabel(parent);
+    if (!label) {
+      const original = hostValue(node.data, textCache.get(node));
+      applyText(node, original, localize(parent, original));
+      return;
+    }
+    if (seenSplitLabels.has(parent)) return;
+    seenSplitLabels.add(parent);
+    const parts = Array.from(parent.childNodes)
+      .filter(isText)
+      .map((part) => ({ part, original: hostValue(part.data, textCache.get(part)) }));
+    const whole = parts.map(({ original }) => original).join('');
+    const applied = whole.trim() === label ? localize(parent, whole) : undefined;
+    for (const [index, { part, original }] of parts.entries()) {
+      let value = original;
+      if (applied === undefined) value = localize(parent, original);
+      else if (applied !== whole) value = index === 0 ? applied : '';
+      applyText(part, original, value);
+    }
+  }
+
+  function translateAttributes(element: Element) {
+    let records = attributeCache.get(element);
+    for (const name of attributes) {
+      const current = element.getAttribute(name);
+      if (current === null) {
+        records?.delete(name);
+        continue;
       }
-    } else if (isElement(node)) {
-      let records = attributeCache.get(node);
-      for (const name of attributes) {
-        const value = node.getAttribute(name);
-        const record = translateValue(value, records?.get(name));
-        if (record) {
-          if (value !== record.applied) node.setAttribute(name, record.applied);
-          records ??= new Map();
-          records.set(name, record);
-        } else {
-          records?.delete(name);
-        }
-      }
-      if (records?.size) {
-        attributeCache.set(node, records);
-        trackedElements.add(node);
+      const original = hostValue(current, records?.get(name));
+      const applied = localize(element, original);
+      if (current !== applied) element.setAttribute(name, applied);
+      if (applied !== original) {
+        records ??= new Map();
+        records.set(name, { original, applied });
       } else {
-        attributeCache.delete(node);
-        trackedElements.delete(node);
+        records?.delete(name);
       }
     }
+    if (records?.size) {
+      attributeCache.set(element, records);
+      trackedElements.add(element);
+    } else {
+      attributeCache.delete(element);
+      trackedElements.delete(element);
+    }
+  }
+
+  function translateNode(node: Node, seenSplitLabels: Set<Element>) {
+    if (isText(node) && node.parentElement)
+      translateText(node, node.parentElement, seenSplitLabels);
+    else if (isElement(node)) translateAttributes(node);
   }
 
   function canTranslate(node: Node) {
@@ -110,11 +158,11 @@ export function createI18nEngine(doc: Document) {
     );
   }
 
-  function walk(root: Node) {
+  function walk(root: Node, seenSplitLabels: Set<Element>) {
     const pending = [root];
     for (let node = pending.pop(); node; node = pending.pop()) {
       if (isElement(node) && node.matches(i18nProtectedRoots)) continue;
-      translateNode(node);
+      translateNode(node, seenSplitLabels);
       for (let child = node.lastChild; child; child = child.previousSibling) pending.push(child);
     }
   }
@@ -122,7 +170,9 @@ export function createI18nEngine(doc: Document) {
   function collect(records: readonly MutationRecord[]) {
     for (const record of records) {
       if (record.type === 'childList') {
-        for (const node of record.addedNodes) branches.add(node);
+        if (isElement(record.target) && isI18nSplitLabelBranch(record.target))
+          branches.add(record.target);
+        else for (const node of record.addedNodes) branches.add(node);
         prune ||= record.removedNodes.length > 0;
       } else if (
         record.type === 'attributes' &&
@@ -160,11 +210,12 @@ export function createI18nEngine(doc: Document) {
       for (const node of trackedText) if (!canTranslate(node)) restoreText(node);
       for (const node of trackedElements) if (!canTranslate(node)) restoreAttributes(node);
     }
+    const seenSplitLabels = new Set<Element>();
     for (const root of branches) {
-      if (!coveredByBranch(root.parentNode) && canTranslate(root)) walk(root);
+      if (!coveredByBranch(root.parentNode) && canTranslate(root)) walk(root, seenSplitLabels);
     }
     for (const node of changed) {
-      if (!coveredByBranch(node) && canTranslate(node)) translateNode(node);
+      if (!coveredByBranch(node) && canTranslate(node)) translateNode(node, seenSplitLabels);
     }
     branches.clear();
     changed.clear();

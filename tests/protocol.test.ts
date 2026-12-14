@@ -1,7 +1,74 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { decodeRequest, dispatchExpression, type RpcRequest } from '../src/shared/protocol.ts';
+import {
+  decodePushEvent,
+  decodeRequest,
+  decodeRpcResponse,
+  dispatchExpression,
+  isRpcResult,
+  type PushEvent,
+  type RpcRequest,
+} from '../src/shared/protocol.ts';
+import {
+  EMPTY_PARTITIONS,
+  EMPTY_QUOTA,
+  formatDuration,
+  formatPercent,
+  formatResetCountdown,
+  formatTokens,
+  MAX_PRISM_JSON_BYTES,
+  type ProjectPartitionsState,
+  type QuotaSnapshot,
+  type TelemetrySnapshot,
+} from '../src/shared/telemetry.ts';
+
+const partitions: ProjectPartitionsState = {
+  partitions: [{ id: 'triminfo', name: 'Triminfo', collapsed: false }],
+  projectToPartition: { '/work/triminfo': 'triminfo' },
+  expandedProjects: ['/work/triminfo'],
+};
+const quota: QuotaSnapshot = {
+  groups: [
+    {
+      id: 'codex',
+      label: 'Codex',
+      buckets: [{ window: '5h', remainingFraction: 0.5, resetAt: 1_800_000_000_000 }],
+    },
+  ],
+  updatedAt: 1_799_999_000_000,
+  stale: false,
+  offline: false,
+};
+const telemetry: TelemetrySnapshot = {
+  conversationId: 'conversation_5',
+  model: 'gemini',
+  contextUsedTokens: 8,
+  contextMaxTokens: 100,
+  contextPercent: 8,
+  contextCategories: [{ kind: 'history', tokens: 8 }],
+  compactions: 1,
+  inputTokens: 2,
+  cacheReadTokens: 6,
+  outputTokens: 4,
+  totalTokens: 12,
+  cacheHitRate: 0.75,
+  speedTokensPerSec: 2,
+  latestTtftMs: 250,
+  turns: [
+    {
+      stepIndex: 2,
+      inputTokens: 2,
+      cacheReadTokens: 6,
+      outputTokens: 4,
+      totalTokens: 12,
+      durationMs: 2000,
+      cacheHitRate: 0.75,
+      toolCalls: 1,
+      subagentTokens: 3,
+    },
+  ],
+};
 
 test('all declared RPC requests survive JSON transport', () => {
   const calls: RpcRequest[] = [
@@ -15,8 +82,187 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'launcher:status', id: 6 },
     { method: 'launcher:create', id: 7 },
     { method: 'launcher:remove', id: 8 },
+    { method: 'telemetry:get', id: 9 },
+    { method: 'telemetry:setActive', id: 10, params: { conversationId: 'conv_1-A' } },
+    { method: 'telemetry:setActive', id: 11, params: { conversationId: null } },
+    { method: 'quota:get', id: 12 },
+    { method: 'quota:refresh', id: 13 },
+    { method: 'quota:report', id: 'report', params: quota },
+    { method: 'partitions:get', id: 14 },
+    { method: 'partitions:save', id: 15, params: partitions },
+    { method: 'partitions:prismStatus', id: 16 },
+    { method: 'partitions:migratePrism', id: 17 },
+    { method: 'partitions:importPrismJson', id: 18, params: { content: '{"groups":[]}' } },
   ];
   for (const call of calls) assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
+});
+
+test('Prism import RPC strictly bounds UTF-8 content and validates migration replies', () => {
+  const decode = (params: unknown) =>
+    decodeRequest(JSON.stringify({ id: 19, method: 'partitions:importPrismJson', params }));
+  assert.ok(decode({ content: '{}'.padEnd(MAX_PRISM_JSON_BYTES) }));
+  const multibyte = '界'.repeat(Math.floor(MAX_PRISM_JSON_BYTES / 3));
+  assert.ok(decode({ content: multibyte }));
+  for (const params of [
+    { content: multibyte + '界' },
+    { content: ' '.repeat(MAX_PRISM_JSON_BYTES + 1) },
+    { content: {} },
+    { content: '{}', path: '/external.json' },
+    null,
+  ])
+    assert.equal(decode(params), null);
+  const result = { state: partitions, importedPartitions: 1, importedProjects: 1 };
+  assert.equal(isRpcResult('partitions:importPrismJson', result), true);
+  assert.equal(
+    isRpcResult('partitions:importPrismJson', { ...result, importedProjects: -1 }),
+    false,
+  );
+});
+
+test('rejects traversal IDs and structurally invalid partition saves', () => {
+  for (const conversationId of ['', '../a', '/a', 'a/b', 'a\\b', 'a\n', 'a%2Fb', 5, {}]) {
+    assert.equal(
+      decodeRequest(
+        JSON.stringify({
+          id: 1,
+          method: 'telemetry:setActive',
+          params: { conversationId },
+        }),
+      ),
+      null,
+    );
+  }
+  for (const params of [
+    { ...partitions, unexpected: true },
+    { ...partitions, partitions: [...partitions.partitions, ...partitions.partitions] },
+    { ...partitions, projectToPartition: { project: 'missing' } },
+    { ...partitions, projectToPartition: JSON.parse('{"__proto__":"triminfo"}') },
+    { ...partitions, projectToPartition: { constructor: 'triminfo' } },
+    { ...partitions, expandedProjects: ['prototype'] },
+  ]) {
+    assert.equal(decodeRequest(JSON.stringify({ id: 1, method: 'partitions:save', params })), null);
+  }
+  assert.equal(decodeRequest('{"id":1,"method":"telemetry:setActive","params":{}}'), null);
+  assert.equal(decodeRequest('{"id":1,"method":"quota:refresh","params":null}'), null);
+  for (const params of [EMPTY_QUOTA, { ...quota, extra: true }, { ...quota, stale: 0 }, null]) {
+    assert.equal(decodeRequest(JSON.stringify({ id: 1, method: 'quota:report', params })), null);
+    assert.equal(isRpcResult('quota:report', params), false);
+  }
+});
+
+test('validates M2 results and push variants through their nested payloads', () => {
+  assert.equal(isRpcResult('telemetry:get', null), true);
+  assert.equal(isRpcResult('telemetry:get', telemetry), true);
+  assert.equal(isRpcResult('telemetry:setActive', { ...telemetry, contextPercent: 101 }), false);
+  assert.equal(isRpcResult('telemetry:get', { ...telemetry, latestTtftMs: Infinity }), false);
+  assert.equal(
+    isRpcResult('telemetry:get', {
+      ...telemetry,
+      turns: [{ ...telemetry.turns[0], toolCalls: -1 }],
+    }),
+    false,
+  );
+  assert.equal(isRpcResult('quota:get', EMPTY_QUOTA), true);
+  assert.equal(isRpcResult('quota:refresh', quota), true);
+  assert.equal(isRpcResult('quota:report', quota), true);
+  assert.equal(isRpcResult('quota:get', { ...quota, stale: 'false' }), false);
+  assert.equal(
+    isRpcResult('quota:get', {
+      ...quota,
+      groups: [
+        { id: 'x', label: 'X', buckets: [{ window: '5h', remainingFraction: 2, resetAt: null }] },
+      ],
+    }),
+    false,
+  );
+  assert.equal(isRpcResult('partitions:get', EMPTY_PARTITIONS), true);
+  assert.equal(isRpcResult('partitions:save', partitions), true);
+  assert.equal(
+    isRpcResult('partitions:prismStatus', {
+      status: 'available',
+      partitionCount: 1,
+      projectCount: 1,
+      sourcePath: '/data/obsidian-prism-sidebar.json',
+    }),
+    true,
+  );
+  assert.equal(
+    isRpcResult('partitions:prismStatus', {
+      status: 'available',
+      partitionCount: 1,
+      projectCount: -1,
+      sourcePath: '/data/obsidian-prism-sidebar.json',
+    }),
+    false,
+  );
+  assert.equal(
+    isRpcResult('partitions:prismStatus', {
+      status: 'missing',
+      partitionCount: 0,
+      projectCount: 0,
+    }),
+    false,
+  );
+  assert.equal(
+    isRpcResult('partitions:prismStatus', {
+      status: 'missing',
+      partitionCount: 0,
+      projectCount: 0,
+      sourcePath: null,
+    }),
+    true,
+  );
+  assert.equal(
+    isRpcResult('partitions:migratePrism', {
+      state: partitions,
+      importedPartitions: 1,
+      importedProjects: 1,
+    }),
+    true,
+  );
+  assert.equal(
+    isRpcResult('partitions:migratePrism', {
+      state: partitions,
+      importedPartitions: 1,
+      importedProjects: '1',
+    }),
+    false,
+  );
+
+  const events: PushEvent[] = [
+    { event: 'telemetry:updated', data: telemetry },
+    { event: 'telemetry:updated', data: null },
+    { event: 'quota:updated', data: quota },
+    { event: 'partitions:updated', data: partitions },
+  ];
+  for (const event of events)
+    assert.deepEqual(decodePushEvent(JSON.parse(JSON.stringify(event))), event);
+  assert.equal(
+    decodePushEvent({ event: 'quota:updated', data: { ...quota, offline: null } }),
+    null,
+  );
+  assert.equal(decodePushEvent({ event: 'telemetry:updated' }), null);
+  assert.equal(decodePushEvent({ ...events[0], id: 1 }), null);
+  assert.equal(decodePushEvent({ event: '__proto__', data: {} }), null);
+  assert.equal(decodeRpcResponse({ id: 1, ok: true }), null);
+  assert.equal(decodeRpcResponse({ id: 1, ok: false, error: 42 }), null);
+  assert.deepEqual(decodeRpcResponse({ id: 1, ok: true, result: quota }), {
+    id: 1,
+    ok: true,
+    result: quota,
+  });
+});
+
+test('formats metrics and quota countdowns without a renderer', () => {
+  assert.equal(formatTokens(24_250), '24,250');
+  assert.equal(formatPercent(0.751), '75.1%');
+  assert.equal(formatDuration(null), '—');
+  assert.equal(formatDuration(745), '745 ms');
+  assert.equal(formatDuration(2_500), '2.5 s');
+  assert.equal(formatDuration(65_000), '1 分 5 秒');
+  assert.equal(formatResetCountdown(null, 300), '—');
+  assert.equal(formatResetCountdown(200, 300), '已到重置时间');
+  assert.equal(formatResetCountdown(62 * 60_000, 0), '1 小时 2 分钟');
 });
 test('rejects malformed, unknown and unsafe RPC inputs', () => {
   for (const payload of [

@@ -1,14 +1,30 @@
 import type { AetherConfig } from '../shared/config.ts';
-import { VERSION, type Assets, type Downstream } from '../shared/protocol.ts';
+import { VERSION, type Assets } from '../shared/protocol.ts';
+import {
+  EMPTY_QUOTA,
+  type ProjectPartitionsState,
+  type QuotaSnapshot,
+  type TelemetrySnapshot,
+} from '../shared/telemetry.ts';
 import { createBridge } from './bridge.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
+import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
+import { createPartitionsUi } from './partitions-ui.ts';
 import { createSettingsModal } from './settings-modal.ts';
 import { createStyleEngine } from './style-engine.ts';
+import { createTelemetryUi } from './telemetry-ui.ts';
+
+const QUOTA_REFRESH_MS = 60_000;
+const QUOTA_RETRY_MS = 2000;
 
 export interface RendererState {
   config: AetherConfig;
   assets: Partial<Assets>;
+  telemetry?: TelemetrySnapshot | null;
+  telemetryRevision?: number;
+  quota?: QuotaSnapshot;
+  partitions?: ProjectPartitionsState;
 }
 
 export interface RendererContext {
@@ -16,6 +32,7 @@ export interface RendererContext {
   bridge: ReturnType<typeof createBridge>;
   listFonts: ReturnType<typeof createFontEnumerator>;
   refreshAssets(): Promise<void>;
+  refreshQuota(force?: boolean): Promise<QuotaSnapshot>;
 }
 
 export interface RendererModule {
@@ -26,7 +43,7 @@ export interface RendererModule {
 
 interface RendererRuntime {
   version: string;
-  dispatch(message: Downstream): void;
+  dispatch(message: unknown): void;
   teardown(): void;
 }
 
@@ -40,25 +57,35 @@ function startRenderer(host: Window) {
   host.__aether?.teardown();
 
   const bridge = createBridge(host);
-  const context = {
+  const context: RendererContext = {
     document: host.document,
     bridge,
     listFonts: createFontEnumerator(host, bridge),
     refreshAssets,
+    refreshQuota,
   };
   const modules: RendererModule[] = [
     createStyleEngine(context.document),
     createI18nEngine(context.document),
     createSettingsModal(context.document),
+    createTelemetryUi(context.document),
+    createPartitionsUi(context.document),
   ];
 
   let config: AetherConfig | undefined;
   let assets: Partial<Assets> = {};
+  const m2: Pick<RendererState, 'telemetry' | 'telemetryRevision' | 'quota' | 'partitions'> = {};
   let assetRequest = 0;
+  let quotaPolling: AbortController | undefined;
+  let quotaRequest:
+    { force: boolean; promise: Promise<QuotaSnapshot>; controller: AbortController } | undefined;
+  let partitionsRequested = false;
   let mounted = false;
   let disposed = false;
 
   function unmount() {
+    stopQuotaPolling();
+    quotaRequest?.controller.abort();
     if (!mounted) return;
     mounted = false;
     for (const module of modules) module.unmount();
@@ -70,12 +97,101 @@ function startRenderer(host: Window) {
       unmount();
       return;
     }
-    const state = { config, assets };
+    const state = { config, assets, ...m2 };
     for (const module of modules) {
       if (mounted) module.update(state);
       else module.mount(state, context);
     }
     mounted = true;
+
+    if (config.telemetry.enabled && config.telemetry.showQuotaRing) startQuotaPolling();
+    else stopQuotaPolling();
+    if (!partitionsRequested && !m2.partitions && config.workflow.projectPartitions) {
+      partitionsRequested = true;
+      void bridge
+        .call('partitions:get')
+        .then((snapshot) => {
+          if (disposed || m2.partitions) return;
+          m2.partitions = snapshot;
+          render();
+        })
+        .catch(() => {
+          partitionsRequested = false;
+        });
+    }
+  }
+
+  function refreshQuota(force = false): Promise<QuotaSnapshot> {
+    if (quotaRequest && !quotaRequest.controller.signal.aborted) {
+      const { promise, force: alreadyForced } = quotaRequest;
+      if (!force || alreadyForced) return promise;
+      return promise.catch(() => undefined).then(() => refreshQuota(true));
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const promise = (async () => {
+      if (disposed || !config?.enabled) return m2.quota ?? EMPTY_QUOTA;
+      const native = await readHostQuota(context.document, { forceRefresh: force, signal }).catch(
+        () => null,
+      );
+      if (signal.aborted || disposed || !config?.enabled) return m2.quota ?? EMPTY_QUOTA;
+      const snapshot = native
+        ? await bridge.call('quota:report', native).catch(() => native)
+        : await bridge.call('quota:refresh');
+      if (!signal.aborted && !disposed && config?.enabled) {
+        m2.quota = snapshot;
+        render();
+      }
+      return snapshot;
+    })().finally(() => {
+      if (quotaRequest?.controller === controller) quotaRequest = undefined;
+    });
+    quotaRequest = { force, promise, controller };
+    return promise;
+  }
+
+  function stopQuotaPolling() {
+    quotaPolling?.abort();
+    quotaPolling = undefined;
+  }
+
+  function startQuotaPolling() {
+    if (quotaPolling) return;
+    const doc = context.document;
+    const { signal } = (quotaPolling = new AbortController());
+    let initial = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    function poll() {
+      if (doc.hidden || signal.aborted) return;
+      const shouldRetry = initial;
+      initial = false;
+      void refreshQuota()
+        .catch(() => EMPTY_QUOTA)
+        .then((snapshot) => {
+          if (
+            shouldRetry &&
+            !signal.aborted &&
+            (snapshot.offline || snapshot.stale || !snapshot.groups.length)
+          ) {
+            retry = setTimeout(poll, QUOTA_RETRY_MS);
+          }
+        });
+    }
+    function visible() {
+      const quota = m2.quota;
+      if (!quota || quota.stale || Date.now() - (quota.updatedAt ?? 0) >= QUOTA_REFRESH_MS) poll();
+    }
+    doc.addEventListener('visibilitychange', visible, { signal });
+    const interval = setInterval(poll, QUOTA_REFRESH_MS);
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearInterval(interval);
+        clearTimeout(retry);
+      },
+      { once: true },
+    );
+    poll();
   }
 
   async function refreshAssets() {
@@ -129,6 +245,16 @@ function startRenderer(host: Window) {
         break;
       case 'assets:i18nUpdated':
         assets = { ...assets, customI18n: message.data };
+        break;
+      case 'telemetry:updated':
+        m2.telemetry = message.data;
+        m2.telemetryRevision = (m2.telemetryRevision ?? 0) + 1;
+        break;
+      case 'quota:updated':
+        m2.quota = message.data;
+        break;
+      case 'partitions:updated':
+        m2.partitions = message.data;
         break;
       case 'runtime:teardown':
         runtime.teardown();

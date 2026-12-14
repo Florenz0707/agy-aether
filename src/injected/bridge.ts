@@ -1,6 +1,8 @@
 import {
   BINDING,
-  type Downstream,
+  decodePushEvent,
+  decodeRpcResponse,
+  isRpcResult,
   type PushEvent,
   type RpcRequest,
   type RpcResponse,
@@ -23,7 +25,7 @@ type Listener = (event: PushEvent) => void;
 
 interface PendingCall {
   timer: ReturnType<typeof setTimeout>;
-  respond(response: RpcResponse): void;
+  resolve(result: unknown): void;
   reject(reason: unknown): void;
 }
 
@@ -43,7 +45,9 @@ export function createBridge(host: Pick<Window, typeof BINDING | 'crypto'>, time
     return request;
   }
 
-  function call<T extends CallArgs>(...[method, params]: T): Promise<RpcResults[T[0]]> {
+  function call<T extends CallArgs>(...args: T): Promise<RpcResults[T[0]]> {
+    const method: T[0] = args[0];
+    const params = args[1];
     return new Promise((resolve, reject) => {
       if (disposed) throw new Error('Aether bridge disposed');
       if (typeof host[BINDING] !== 'function') throw new Error('Aether binding unavailable');
@@ -58,11 +62,9 @@ export function createBridge(host: Pick<Window, typeof BINDING | 'crypto'>, time
       pending.set(id, {
         timer,
         reject,
-        respond(response) {
-          // The wire response carries only the ID; the pending call determines its result type.
-          const reply = response as RpcResponse<T[0]>;
-          if (reply.ok) resolve(reply.result);
-          else reject(new Error(reply.error));
+        resolve(result) {
+          if (isRpcResult<T[0]>(method, result)) resolve(result);
+          else reject(new Error(`Invalid Aether RPC result: ${method}`));
         },
       });
       try {
@@ -79,13 +81,18 @@ export function createBridge(host: Pick<Window, typeof BINDING | 'crypto'>, time
       if (!disposed) listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    handleDownstream(message: Downstream) {
+    handleDownstream(message: unknown) {
       if (disposed) return;
-      if ('event' in message) {
-        for (const listener of listeners) listener(message);
-      } else {
-        take(message.id)?.respond(message);
+      const event = decodePushEvent(message);
+      if (event) {
+        for (const listener of listeners) listener(event);
+        return;
       }
+      const reply = decodeRpcResponse(message);
+      if (!reply) return;
+      const request = take(reply.id);
+      if (reply.ok) request?.resolve(reply.result);
+      else request?.reject(new Error(reply.error));
     },
     dispose() {
       if (disposed) return;
