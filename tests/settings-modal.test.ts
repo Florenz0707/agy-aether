@@ -621,6 +621,7 @@ test('external subagent settings discover targets and manage credentials without
   f.click('外部子智能体');
   const list = f.requests.find((request) => request.method === 'subagents:listProviders');
   const detect = f.requests.find((request) => request.method === 'subagents:detectBackends');
+  const wakeup = f.requests.find((request) => request.method === 'subagents:wakeupStatus');
   const provider = {
     id: 'gateway',
     name: 'Gateway',
@@ -632,6 +633,16 @@ test('external subagent settings discover targets and manage credentials without
     hasApiKey: true,
   };
   f.reply([provider], list);
+  f.reply(
+    {
+      enabled: true,
+      nativePushAvailable: true,
+      via: 'sidecar',
+      sidecarAvailable: true,
+      preToolHookConfigured: true,
+    },
+    wakeup,
+  );
   f.reply(
     {
       codex: {
@@ -656,6 +667,7 @@ test('external subagent settings discover targets and manage credentials without
   await flush();
   assert.match(f.root().innerText, /Codex CLI · 可用 · 1\.2\.3 · 默认模型 Codex-Case/);
   assert.match(f.root().innerText, /Claude CLI · 不可用/);
+  assert.match(f.root().innerText, /原生唤醒 · 可用（Sidecar） · Hook 已配置/);
   assert.match(f.root().innerText, /密钥已保存/);
   const target = f.root().querySelector('[aria-label="已知外部模型"]');
   assert.ok(target);
@@ -728,6 +740,11 @@ test('external subagent settings discover targets and manage credentials without
   f.reply([]);
   await flush();
   assert.match(f.root().innerText, /尚未配置供应商/);
-  f.click('刷新 CLI 状态');
-  f.assertRequest('subagents:detectBackends');
+  f.click('刷新本机状态');
+  assert.equal(f.requests.at(-2)?.method, 'subagents:detectBackends');
+  f.assertRequest('subagents:wakeupStatus');
+  f.fail();
+  await flush();
+  assert.match(f.root().innerText, /原生唤醒 · 无法读取状态/);
+  assert.match(f.root().innerText, /Codex CLI · 可用/);
 });

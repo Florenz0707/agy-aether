@@ -18,6 +18,13 @@ const targets = [
     format: 'esm',
     target: 'node22',
   },
+  ...['server', 'wakeup-hook'].map((name) => ({
+    entryPoints: [`src/mcp/${name}.ts`],
+    outfile: `dist/mcp/${name}.mjs`,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+  })),
   {
     entryPoints: ['src/injected/index.ts'],
     outfile: 'dist/injected/bundle.js',

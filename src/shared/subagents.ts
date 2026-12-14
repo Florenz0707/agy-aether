@@ -61,6 +61,9 @@ export interface SubagentUsage {
 }
 export interface WorkerSummary {
   id: string;
+  runId?: string;
+  batchId?: string;
+  role?: string;
   kind: SubagentBackendKind;
   target: string;
   status: WorkerStatus;
@@ -79,8 +82,15 @@ export interface WorkerRunRecord extends WorkerSummary {
 }
 export interface WakeupCapability {
   wakeArmed: boolean;
-  wakeMode: 'native' | 'schedule_fallback';
+  wakeMode: 'native' | 'push' | 'schedule_fallback';
   wakeFallbackReason?: string;
+}
+export interface WakeupStatus {
+  enabled: boolean;
+  nativePushAvailable: boolean;
+  via: 'sidecar' | 'local-agentapi' | 'none';
+  sidecarAvailable: boolean;
+  preToolHookConfigured: boolean;
 }
 export interface BatchWaitResult extends WakeupCapability {
   workers: WorkerSummary[];
@@ -113,7 +123,7 @@ export function isSafeModel(model: unknown): model is string {
 }
 
 export function parseTarget(target: string): ParsedTarget | null {
-  if (!target) return { kind: 'auto' };
+  if (!target || target === 'auto') return { kind: 'auto' };
   const [backend, model, extra] = target.split('::');
   if (extra !== undefined || model === undefined) return null;
   if (backend === 'codex' || backend === 'claude')

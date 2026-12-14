@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "aether": {
+      "command": "node",
+      "args": ["./dist/mcp/server.mjs"],
+      "env": { "NODE_USE_ENV_PROXY": "0" }
+    }
+  }
+}

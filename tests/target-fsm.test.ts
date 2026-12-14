@@ -150,6 +150,7 @@ test('sidecar dispatch, bundle watcher, master disable and shutdown in a tempora
   const file = join(paths.dataDir, 'bundle.js');
   const code = readFileSync(new URL('../dist/injected/bundle.js', import.meta.url), 'utf8');
   atomicWrite(file, code);
+  atomicWrite(paths.hooks, readFileSync(new URL('../hooks.json', import.meta.url), 'utf8'));
   atomicWrite(paths.relaunch, JSON.stringify({ lastRelaunch: Date.now(), consecutiveFailures: 2 }));
   const socket = new MockTransport();
   const stop = startSidecar(
@@ -175,6 +176,8 @@ test('sidecar dispatch, bundle watcher, master disable and shutdown in a tempora
   assert.ok(existsSync(join(paths.dataDir, 'custom.css')));
   socket.request({ method: 'runtime:status', id: 2 });
   await until(() => socket.evaluations.some((e) => e.includes('connected')));
+  socket.request({ method: 'subagents:wakeupStatus', id: 'wakeup' });
+  await until(() => socket.evaluations.some((e) => e.includes('preToolHookConfigured\\":true')));
   atomicWrite(file, code + '\n// changed');
   await until(() => socket.evaluations.some((e) => e.endsWith('// changed')));
   socket.request({ method: 'config:patch', id: 3, params: { enabled: false } });

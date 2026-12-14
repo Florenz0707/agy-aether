@@ -35,14 +35,24 @@ export interface CliRunResult {
   permission: SubagentPermission;
 }
 
+const PROXY_VARS = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+] as const;
+const NETWORK_VARS = ['SSL_CERT_FILE', ...PROXY_VARS, 'NO_PROXY', 'no_proxy'];
+
 const CLI_VARS = {
-  codex: ['CODEX_HOME', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'SSL_CERT_FILE'],
+  codex: ['CODEX_HOME', 'OPENAI_API_KEY', 'CODEX_API_KEY', ...NETWORK_VARS],
   claude: [
     'CLAUDE_CONFIG_DIR',
     'ANTHROPIC_API_KEY',
     'ANTHROPIC_AUTH_TOKEN',
     'CLAUDE_CODE_OAUTH_TOKEN',
-    'SSL_CERT_FILE',
+    ...NETWORK_VARS,
   ],
 };
 
@@ -55,11 +65,34 @@ export function cliEnvironment(kind: CliBackendStatus['kind'], options: CliBacke
   return env;
 }
 
-function redactCli(text: string, env: NodeJS.ProcessEnv) {
+export function sensitiveCliEnvironment(env: NodeJS.ProcessEnv) {
   const secrets = Object.entries(env)
-    .filter(([key]) => /(?:KEY|TOKEN)$/.test(key))
+    .filter(([key]) => /(?:KEY|TOKEN|SECRET|PASSWORD)$/i.test(key))
     .map(([, value]) => value ?? '');
-  return redactSensitiveText(text, secrets);
+  for (const name of PROXY_VARS) {
+    const value = env[name];
+    if (!value) continue;
+    const match = /^(?:[a-z][a-z\d+.-]*:\/\/)?([^/?#]+)@[^/?#]+/i.exec(value);
+    const userinfo = match?.[1];
+    if (!userinfo) continue;
+    secrets.push(value, userinfo);
+    const separator = userinfo.indexOf(':');
+    if (separator < 0) continue;
+    const password = userinfo.slice(separator + 1);
+    if (password) {
+      secrets.push(password);
+      try {
+        secrets.push(decodeURIComponent(password));
+      } catch {
+        // An invalid escape sequence can still be redacted in its original form.
+      }
+    }
+  }
+  return secrets;
+}
+
+function redactCli(text: string, env: NodeJS.ProcessEnv) {
+  return redactSensitiveText(text, sensitiveCliEnvironment(env));
 }
 
 export async function detectCli(

@@ -20,7 +20,9 @@ function fixture(t: TestContext, kind: 'codex' | 'claude') {
       'const args = process.argv.slice(2);',
       "if (args[0] === '--version') { console.log(kind + ' 1.2.3'); process.exit(); }",
       "const prompt = fs.readFileSync(0, 'utf8');",
-      "fs.writeFileSync('invocation.json', JSON.stringify({ args, prompt, extra: process.env.UNLISTED_VALUE }));",
+      'const proxies = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(https?|all|no)_proxy$/i.test(name)));',
+      "fs.writeFileSync('invocation.json', JSON.stringify({ args, prompt, extra: process.env.UNLISTED_VALUE, proxies: Object.keys(proxies).length ? proxies : undefined }));",
+      "const text = prompt === 'proxies' ? 'proxy ' + process.env.HTTPS_PROXY + ' returned my@secret' : kind === 'codex' ? 'Codex reply' : 'Claude reply';",
       "if (prompt === 'idle' || prompt === 'hard') {",
       "  const child = cp.spawn(process.execPath, ['-e', " +
         JSON.stringify(
@@ -32,10 +34,10 @@ function fixture(t: TestContext, kind: 'codex' | 'claude') {
       "  setInterval(() => { if (prompt === 'hard') console.log('activity'); }, 25);",
       '} else if (kind === "codex") {',
       "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-thread' }));",
-      "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Codex reply' } }));",
+      "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));",
       '} else {',
       "  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-thread' }));",
-      "  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'Claude reply', session_id: 'claude-thread' }));",
+      "  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: text, session_id: 'claude-thread' }));",
       '}',
     ].join('\n');
   writeFileSync(command, executable, { mode: 0o700 });
@@ -44,6 +46,7 @@ function fixture(t: TestContext, kind: 'codex' | 'claude') {
       args: string[];
       prompt: string;
       extra?: string;
+      proxies?: NodeJS.ProcessEnv;
     };
   return { command, home, cwd: home, env: { PATH: home, UNLISTED_VALUE: 'private' }, invocation };
 }
@@ -144,6 +147,28 @@ test('Claude maps read-only, writes and explicit full-access, and downgrades imp
     permissionCeiling: 'full-access',
   });
   assert.ok(mock.invocation().args.includes('--dangerously-skip-permissions'));
+});
+
+test('CLI backends preserve uppercase and lowercase proxies and redact proxy passwords', async (t) => {
+  const proxies = {
+    HTTP_PROXY: 'http://proxy.example:8080',
+    HTTPS_PROXY: 'https://proxy-user:my%40secret@proxy.example:8443',
+    ALL_PROXY: 'socks5://proxy.example:1080',
+    NO_PROXY: 'localhost,127.0.0.1',
+    http_proxy: 'http://proxy.example:8180',
+    https_proxy: 'https://proxy.example:8444',
+    all_proxy: 'socks5://proxy.example:1081',
+    no_proxy: 'example.internal',
+  };
+  for (const [kind, invoke] of [
+    ['codex', runCodexAsk],
+    ['claude', runClaudeAsk],
+  ] as const) {
+    const mock = fixture(t, kind);
+    const result = await invoke({ ...mock, prompt: 'proxies', env: { ...mock.env, ...proxies } });
+    assert.deepEqual(mock.invocation().proxies, proxies);
+    assert.equal(result.text, 'proxy [redacted] returned [redacted]');
+  }
 });
 
 for (const [kind, invoke, prompt] of [

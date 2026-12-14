@@ -25,13 +25,14 @@ pre-commit run --all-files
 
 插件的运行期状态与用户自定义资产独立存放在 `~/.gemini/antigravity/sidecar_data/agy-aether/`，与插件代码目录解耦，覆盖升级或重新安装不会丢失个人配置。
 
-| 文件路径（相对数据目录）  | 用途                                                            | 热重载 |
-| :------------------------ | :-------------------------------------------------------------- | :----- |
-| `config.json`             | 插件主配置（对应 `src/shared/config.ts` 中 `AetherConfig`）     | 是     |
-| `custom.css`              | 用户自定义样式表                                                | 是     |
-| `custom-i18n.json`        | 简体中文界面汉化自定义覆盖词典                                  | 是     |
-| `project-partitions.json` | 侧栏项目分区结构（支持一键从 `obsidian-prism` 迁移导入）        | 是     |
-| `providers.json`          | 外部子智能体后端与供应商配置（敏感密钥优先存入 macOS Keychain） | 是     |
+| 文件路径（相对数据目录）  | 用途                                                                                        | 热重载 |
+| :------------------------ | :------------------------------------------------------------------------------------------ | :----- |
+| `config.json`             | 插件主配置（对应 `src/shared/config.ts` 中 `AetherConfig`）                                 | 是     |
+| `custom.css`              | 用户自定义样式表                                                                            | 是     |
+| `custom-i18n.json`        | 简体中文界面汉化自定义覆盖词典                                                              | 是     |
+| `project-partitions.json` | 侧栏项目分区结构（支持一键从 `obsidian-prism` 迁移导入）                                    | 是     |
+| `providers.json`          | 外部子智能体后端与供应商配置（敏感密钥优先存入 macOS Keychain）                             | 是     |
+| `workers/`、`wakeup/`     | 外部子智能体运行记录、`PreToolUse` 所有权认领与 Sidecar 唤醒中继发现文件（`0600` 私有权限） | —      |
 
 ### 可选环境变量（用于开发调试与隔离验收）
 
@@ -73,12 +74,12 @@ node dist/sidecar/main.mjs
 
 以下命令已随 **M1** 落地（`uninstall:local` 将在 M4 补充），用于一键部署到本机 Antigravity 插件目录（`~/.gemini/config/plugins/agy-aether`）：
 
-| 命令                       | 状态         | 用途                                                                                   |
-| :------------------------- | :----------- | :------------------------------------------------------------------------------------- |
-| `pnpm run install:local`   | 已就绪（M1） | 构建并将插件清单与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether`            |
-| `pnpm run dev`             | 已就绪（M1） | 先执行首次构建并将插件目录软链至本仓库，随后开启 `esbuild --watch`，保存即触发热重注入 |
-| `pnpm run doctor`          | 已就绪（M1） | 检查 Node 版本、CDP 调试端口连通性、数据目录与冲突插件状态                             |
-| `pnpm run uninstall:local` | 计划（M4）   | 从 `~/.gemini/config/plugins/agy-aether` 卸载插件（默认保留个人数据目录）              |
+| 命令                       | 状态            | 用途                                                                                                                                                     |
+| :------------------------- | :-------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm run install:local`   | 已就绪（M1/M3） | 构建并将插件清单（`plugin.json`、`mcp_config.json`、解析绝对路径的 `hooks.json`）、`skills/` 与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether` |
+| `pnpm run dev`             | 已就绪（M1）    | 先执行首次构建并将插件目录软链至本仓库，随后开启 `esbuild --watch`，保存即触发热重注入                                                                   |
+| `pnpm run doctor`          | 已就绪（M1/M3） | 检查 Node 版本、MCP/Hook 产物、供应商与 Keychain、Codex/Claude CLI、CDP 调试端口连通性、数据目录与冲突插件状态                                           |
+| `pnpm run uninstall:local` | 计划（M4）      | 从 `~/.gemini/config/plugins/agy-aether` 卸载插件（默认保留个人数据目录）                                                                                |
 
 ---
 

@@ -1,0 +1,17 @@
+{
+  "agy-aether/external-wakeup": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "^(call_mcp_tool|mcp_tool|(.*[_:/. -])?aether_(worker_run|wait_workers))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/mcp/wakeup-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -59,10 +59,11 @@ export function createSubagentSettings({
   );
 
   function syncSelector() {
+    const target = targetInput.value === 'auto' ? '' : targetInput.value;
     const selected = [...selector.querySelectorAll('option')].some(
-      (option) => option.value === targetInput.value,
+      (option) => option.value === target,
     );
-    selector.value = selected ? targetInput.value : ':custom';
+    selector.value = selected ? target : ':custom';
   }
 
   function renderTargets() {
@@ -92,8 +93,10 @@ export function createSubagentSettings({
   const cliCard = element('div', '', 'aether-settings-details');
   const codexStatus = element('p', 'Codex CLI · 等待检测', 'aether-settings-meta');
   const claudeStatus = element('p', 'Claude CLI · 等待检测', 'aether-settings-meta');
-  const refresh = action('刷新 CLI 状态', detect);
-  cliCard.append(element('h3', '本机 CLI'), codexStatus, claudeStatus, refresh);
+  const wakeupStatus = element('p', '原生唤醒 · 等待检测', 'aether-settings-meta');
+  wakeupStatus.setAttribute('aria-live', 'polite');
+  const refresh = action('刷新本机状态', refreshStatus);
+  cliCard.append(element('h3', '本机状态'), codexStatus, claudeStatus, wakeupStatus, refresh);
 
   function backendText(label: string, value: CliBackendStatus) {
     return (
@@ -104,11 +107,18 @@ export function createSubagentSettings({
     );
   }
 
-  function detect() {
+  function refreshStatus() {
     if (detecting || signal.aborted) return;
     detecting = true;
     refresh.disabled = true;
-    void bridge
+    void Promise.all([detect(), loadWakeupStatus()]).finally(() => {
+      detecting = false;
+      refresh.disabled = false;
+    });
+  }
+
+  function detect() {
+    return bridge
       .call('subagents:detectBackends')
       .then((result) => {
         if (signal.aborted) return;
@@ -117,10 +127,26 @@ export function createSubagentSettings({
         claudeStatus.textContent = backendText('Claude CLI', result.claude);
         renderTargets();
       })
-      .catch(() => report('无法检测本机 CLI。'))
-      .finally(() => {
-        detecting = false;
-        refresh.disabled = false;
+      .catch(() => report('无法检测本机 CLI。'));
+  }
+
+  function loadWakeupStatus() {
+    return bridge
+      .call('subagents:wakeupStatus')
+      .then(({ enabled, nativePushAvailable, via, preToolHookConfigured }) => {
+        if (signal.aborted) return;
+        const status = !enabled
+          ? '已关闭'
+          : nativePushAvailable
+            ? via === 'sidecar'
+              ? '可用（Sidecar）'
+              : '可用（本机 agentapi）'
+            : '不可用';
+        wakeupStatus.textContent =
+          '原生唤醒 · ' + status + ' · ' + (preToolHookConfigured ? 'Hook 已配置' : 'Hook 未配置');
+      })
+      .catch(() => {
+        if (!signal.aborted) wakeupStatus.textContent = '原生唤醒 · 无法读取状态';
       });
   }
 
@@ -360,7 +386,7 @@ export function createSubagentSettings({
       if (loaded) return;
       loaded = true;
       loadProviders();
-      detect();
+      refreshStatus();
     },
   };
 }

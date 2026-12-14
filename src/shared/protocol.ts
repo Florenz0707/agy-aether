@@ -8,6 +8,7 @@ import {
   type ProviderTestResult,
   type SaveDirectApiProviderInput,
   type SubagentBackendsSnapshot,
+  type WakeupStatus,
 } from './subagents.ts';
 import { sanitizeConfig, type AetherConfig } from './config.ts';
 import {
@@ -108,6 +109,7 @@ export interface RpcResults {
   'subagents:deleteProvider': DirectApiProvider[];
   'subagents:testProvider': ProviderTestResult;
   'subagents:detectBackends': SubagentBackendsSnapshot;
+  'subagents:wakeupStatus': WakeupStatus;
 }
 
 type Params = {
@@ -478,6 +480,7 @@ export function decodeRequest(payload: string): RpcRequest | null {
       return null;
     case 'subagents:listProviders':
     case 'subagents:detectBackends':
+    case 'subagents:wakeupStatus':
     case 'config:get':
     case 'config:reset':
     case 'assets:get':
@@ -587,6 +590,14 @@ const resultChecks = {
     fields<SubagentBackendsSnapshot>(value, {
       codex: (entry) => isCli(entry, 'codex'),
       claude: (entry) => isCli(entry, 'claude'),
+    }),
+  'subagents:wakeupStatus': (value) =>
+    fields<WakeupStatus>(value, {
+      enabled: isBoolean,
+      nativePushAvailable: isBoolean,
+      via: (entry) => entry === 'sidecar' || entry === 'local-agentapi' || entry === 'none',
+      sidecarAvailable: isBoolean,
+      preToolHookConfigured: isBoolean,
     }),
 } satisfies Record<Method, Check>;
 

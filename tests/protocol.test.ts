@@ -353,7 +353,11 @@ test('subagent RPC requests and responses enforce exact public and private field
   const saved = { ...provider, hasApiKey: true };
   const request = (method: RpcRequest['method'], params?: unknown) =>
     decodeRequest(JSON.stringify({ method, id: 1, params }));
-  for (const method of ['subagents:listProviders', 'subagents:detectBackends'] as const) {
+  for (const method of [
+    'subagents:listProviders',
+    'subagents:detectBackends',
+    'subagents:wakeupStatus',
+  ] as const) {
     assert.deepEqual(request(method), { method, id: 1 });
     assert.equal(request(method, {}), null);
   }
@@ -402,11 +406,28 @@ test('subagent RPC requests and responses enforce exact public and private field
   };
   assert.equal(isRpcResult('subagents:detectBackends', { codex, claude }), true);
   assert.equal(isRpcResult('subagents:detectBackends', { codex: claude, claude }), false);
+
+  const wakeup = {
+    enabled: true,
+    nativePushAvailable: true,
+    via: 'sidecar',
+    sidecarAvailable: true,
+    preToolHookConfigured: true,
+  };
+  assert.equal(isRpcResult('subagents:wakeupStatus', wakeup), true);
+  for (const invalid of [
+    { ...wakeup, via: 'relay' },
+    { ...wakeup, token: 'private' },
+    { ...wakeup, nativePushAvailable: 1 },
+    { ...wakeup, preToolHookConfigured: undefined },
+  ])
+    assert.equal(isRpcResult('subagents:wakeupStatus', invalid), false);
 });
 
 test('target parsing preserves model IDs and clamps permissions consistently', async () => {
   const { clampPermission, parseTarget } = await import('../src/shared/subagents.ts');
   assert.deepEqual(parseTarget(''), { kind: 'auto' });
+  assert.deepEqual(parseTarget('auto'), { kind: 'auto' });
   assert.deepEqual(parseTarget('codex::Model-A'), { kind: 'codex', model: 'Model-A' });
   assert.deepEqual(parseTarget('Example::Vendor/Model'), {
     kind: 'direct-api',

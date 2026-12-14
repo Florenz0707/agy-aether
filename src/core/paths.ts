@@ -20,9 +20,11 @@ export function resolvePaths(env = process.env, home = homedir(), platform = pro
     'project-partitions.json',
   );
   const prismPartitions = resolve(env.AGY_AETHER_PRISM_PARTITIONS_FILE || prismPluginFile);
+  const pluginDir = join(home, '.gemini', 'config', 'plugins', 'agy-aether');
   return {
     dataDir,
-    pluginDir: join(home, '.gemini', 'config', 'plugins', 'agy-aether'),
+    pluginDir,
+    hooks: join(pluginDir, 'hooks.json'),
     portFile: resolve(
       env.AGY_AETHER_DEVTOOLS_PORT_FILE || join(support, 'Antigravity', 'DevToolsActivePort'),
     ),

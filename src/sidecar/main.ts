@@ -14,6 +14,7 @@ import { createProvidersStore } from '../core/providers-store.ts';
 import { detectClaudeBackend } from '../mcp/providers/claude.ts';
 import { detectCodexBackend } from '../mcp/providers/codex.ts';
 import { testDirectApiProvider } from '../mcp/providers/direct-api.ts';
+import { createWakeupRelayServer, probeWakeupCapability } from '../mcp/wakeup.ts';
 import { resolvePaths } from '../core/paths.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
@@ -102,6 +103,7 @@ export function startSidecar(
   const targets = new Map<string, AttachedTarget>();
   const stops: (() => void)[] = [];
   let stopped = false;
+  let relay: Promise<Awaited<ReturnType<typeof createWakeupRelayServer>> | void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let hadPort = false;
 
@@ -118,6 +120,7 @@ export function startSidecar(
     try {
       await detach();
     } finally {
+      await relay?.then((server) => server?.close()).catch(report('Wakeup relay shutdown'));
       log('info', 'Sidecar stopped');
       release();
     }
@@ -273,6 +276,10 @@ export function startSidecar(
           const [codex, claude] = await Promise.all([detectCodexBackend(), detectClaudeBackend()]);
           return { codex, claude };
         }
+        case 'subagents:wakeupStatus': {
+          const { enabled, nativeWakeup } = config.get().subagents;
+          return probeWakeupCapability(paths, enabled && nativeWakeup);
+        }
       }
     }
 
@@ -398,6 +405,7 @@ export function startSidecar(
         if (!stopped) timer = setTimeout(poll, 1500);
       }
     }
+    relay = createWakeupRelayServer(paths).catch(report('Wakeup relay startup'));
     log('info', `Starting agy-aether v${VERSION} (${mode})`);
     void poll();
     return stop;

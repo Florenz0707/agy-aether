@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { atomicWrite } from '../src/core/atomic-fs.ts';
+import { resolvePaths } from '../src/core/paths.ts';
+import { createMcpServer } from '../src/mcp/server.ts';
+import type { AetherConfig } from '../src/shared/config.ts';
+import { tempDir, until } from './helpers.ts';
+
+const client = {
+  protocolVersion: '2024-11-05',
+  capabilities: {},
+  clientInfo: { name: 'mcp-test', version: '1.0.0' },
+};
+
+function rpc(id: number | string, method: string, params?: unknown) {
+  return { jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) };
+}
+
+function call(name: string, args?: object) {
+  return { name, ...(args === undefined ? {} : { arguments: args }) };
+}
+
+test('MCP request handling validates tool arguments before invocation', async () => {
+  let calls = 0;
+  let shutdowns = 0;
+  const mcp = createMcpServer({
+    listWorkers() {
+      return { active: [], recent: [] };
+    },
+    ask(input) {
+      calls++;
+      return { text: input.prompt };
+    },
+    runWorker() {
+      throw new Error('API key=private-test-value');
+    },
+    waitWorkers(input) {
+      calls++;
+      return { pendingIds: input.sessionIds };
+    },
+    async shutdown() {
+      shutdowns++;
+    },
+  });
+
+  for (const [message, code] of [
+    [null, -32600],
+    [rpc(1, 'initialize', { protocolVersion: true }), -32602],
+    [rpc(2, 'unknown'), -32601],
+    [rpc(3, 'tools/call', call('external_worker_run')), -32602],
+    [rpc(4, 'tools/call', call('aether_ask', { prompt: '  ' })), -32602],
+    [rpc(5, 'tools/call', call('aether_ask', { prompt: 'ok', unknown: true })), -32602],
+    [rpc(6, 'tools/call', call('aether_ask', { prompt: 'ok', reasoningEffort: 'ultra' })), -32602],
+    [rpc(7, 'tools/call', call('aether_worker_run', { prompt: 'ok', waitOnly: true })), -32602],
+    [rpc(8, 'tools/call', call('aether_worker_run')), -32602],
+    [rpc(9, 'tools/call', call('aether_wait_workers', { sessionIds: ['../escape'] })), -32602],
+    [rpc(10, 'tools/call', call('aether_wait_workers', { sessionIds: [] })), -32602],
+    [rpc(11, 'tools/call', call('aether_wait_workers', { batchId: 'batch', waitMs: 0.5 })), -32602],
+    [rpc(14, 'tools/call', call('aether_worker_run', { prompt: 'ok', maxSteps: 51 })), -32602],
+  ] as const) {
+    const response = await mcp.handle(message);
+    assert.ok(response && 'error' in response);
+    assert.equal(response.error.code, code);
+  }
+
+  assert.equal(
+    await mcp.handle({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    undefined,
+  );
+  assert.equal(calls, 0);
+  assert.deepEqual(
+    await mcp.handle(rpc('ask', 'tools/call', call('aether_ask', { prompt: 'Hello' }))),
+    {
+      jsonrpc: '2.0',
+      id: 'ask',
+      result: { content: [{ type: 'text', text: '{"text":"Hello"}' }] },
+    },
+  );
+  const failed = await mcp.handle(
+    rpc(12, 'tools/call', call('aether_worker_run', { prompt: 'ok' })),
+  );
+  assert.deepEqual(failed, {
+    jsonrpc: '2.0',
+    id: 12,
+    result: { content: [{ type: 'text', text: 'API key=[redacted]' }], isError: true },
+  });
+  await Promise.all([mcp.shutdown(), mcp.shutdown()]);
+  assert.equal(shutdowns, 1);
+});
+
+interface WireReply {
+  jsonrpc: string;
+  id: number | null;
+  error?: { code: number; message: string };
+  result?: unknown;
+}
+
+function startStdio(t: TestContext, subagents: Partial<AetherConfig['subagents']> = {}) {
+  const home = tempDir(t);
+  const env = {
+    HOME: home,
+    USERPROFILE: home,
+    PATH: home,
+    AGY_AETHER_DATA_DIR: join(home, 'data'),
+  };
+  const paths = resolvePaths(env, home);
+  atomicWrite(paths.config, JSON.stringify({ subagents }));
+  const bin = join(home, 'codex');
+  writeFileSync(
+    bin,
+    '#!' +
+      process.execPath +
+      '\n' +
+      [
+        "const fs = require('node:fs');",
+        'const args = process.argv.slice(2);',
+        "if (args[0] === '--version') { console.log('codex 1.2.3'); process.exit(); }",
+        "const prompt = fs.readFileSync(0, 'utf8');",
+        "if (prompt === 'hold') {",
+        "  process.on('SIGTERM', () => {});",
+        "  fs.writeFileSync('active-codex', String(process.pid));",
+        '  setInterval(() => {}, 1000);',
+        '  setTimeout(() => process.exit(2), 8000).unref();',
+        '} else {',
+        "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'mcp-test-thread' }));",
+        "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ prompt, args }) } }));",
+        '}',
+      ].join('\n'),
+    { mode: 0o700 },
+  );
+
+  const bundle = fileURLToPath(new URL('../dist/mcp/server.mjs', import.meta.url));
+  const child = spawn(process.execPath, [bundle], { cwd: home, env, stdio: 'pipe' });
+  const closed = once(child, 'close');
+  const frames: string[] = [];
+  const stdout = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  stdout.on('line', (line) => frames.push(line));
+  let diagnostics = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => (diagnostics += chunk));
+  t.after(() => {
+    if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
+  });
+
+  const sent = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
+  let nextId = 1;
+  async function receive(id: number | null): Promise<WireReply> {
+    let reply: WireReply | undefined;
+    await until(() => {
+      reply = frames
+        .map((frame) => JSON.parse(frame) as WireReply)
+        .find((frame) => frame.id === id);
+      return reply !== undefined;
+    });
+    assert.ok(reply);
+    assert.equal(reply.jsonrpc, '2.0');
+    return reply;
+  }
+
+  function request(method: string, params?: unknown) {
+    const id = nextId++;
+    sent(rpc(id, method, params));
+    return receive(id);
+  }
+
+  return { home, child, closed, frames, request, receive, sent, diagnostics: () => diagnostics };
+}
+
+function toolPayload<T>(reply: WireReply): T {
+  assert.equal(reply.error, undefined);
+  const result = reply.result as { content: [{ type: string; text: string }]; isError?: boolean };
+  assert.equal(result.isError, undefined, result.content[0].text);
+  assert.equal(result.content[0].type, 'text');
+  return JSON.parse(result.content[0].text) as T;
+}
+
+test('bundled stdio MCP negotiates, lists exactly four tools and enforces locked defaults and permission ceiling', async (t) => {
+  const mcp = startStdio(t, {
+    enabled: true,
+    defaultTarget: 'codex::Locked-Model',
+    defaultEffort: 'low',
+    lockDefaultTarget: true,
+    permissionCeiling: 'read-only',
+    nativeWakeup: false,
+  });
+
+  const initialize = await mcp.request('initialize', client);
+  assert.deepEqual(initialize.result, {
+    protocolVersion: client.protocolVersion,
+    capabilities: { tools: {} },
+    serverInfo: { name: 'aether', version: '0.1.0' },
+  });
+  mcp.sent({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.deepEqual((await mcp.request('ping')).result, {});
+  mcp.child.stdin.write('{bad json\n');
+  assert.equal((await mcp.receive(null)).error?.code, -32700);
+
+  const list = (await mcp.request('tools/list')).result as {
+    tools: { name: string; inputSchema: { type: string; additionalProperties: boolean } }[];
+  };
+  assert.deepEqual(
+    list.tools.map(({ name }) => name),
+    ['aether_list_workers', 'aether_ask', 'aether_worker_run', 'aether_wait_workers'],
+  );
+  for (const { inputSchema } of list.tools) {
+    assert.equal(inputSchema.type, 'object');
+    assert.equal(inputSchema.additionalProperties, false);
+  }
+
+  const listed = toolPayload<Record<string, unknown>>(
+    await mcp.request('tools/call', call('aether_list_workers')),
+  );
+  assert.ok('wakeupStatus' in listed);
+
+  const ask = toolPayload<{ text: string }>(
+    await mcp.request(
+      'tools/call',
+      call('aether_ask', { prompt: 'review', target: 'claude::Ignored', reasoningEffort: 'max' }),
+    ),
+  );
+  const askInvocation = JSON.parse(ask.text) as { prompt: string; args: string[] };
+  assert.equal(askInvocation.prompt, 'review');
+  assert.ok(askInvocation.args.includes('Locked-Model'));
+  assert.ok(askInvocation.args.includes('model_reasoning_effort="low"'));
+  assert.ok(askInvocation.args.includes('read-only'));
+
+  const worker = toolPayload<{
+    sessionId: string;
+    permission: string;
+    status: string;
+    output: string;
+  }>(
+    await mcp.request(
+      'tools/call',
+      call('aether_worker_run', {
+        prompt: 'worker',
+        batchId: 'mcp-roundtrip',
+        permission: 'full-access',
+        target: 'claude::Ignored',
+        waitMs: 5000,
+      }),
+    ),
+  );
+  assert.equal(worker.status, 'completed');
+  assert.equal(worker.permission, 'read-only');
+  const workerInvocation = JSON.parse(worker.output) as { args: string[] };
+  assert.ok(workerInvocation.args.includes('read-only'));
+  assert.ok(workerInvocation.args.includes('Locked-Model'));
+  assert.ok(!workerInvocation.args.includes('danger-full-access'));
+  assert.ok(worker.sessionId);
+
+  const waited = toolPayload<{
+    workers: { sessionId: string; status: string }[];
+    pendingIds: string[];
+  }>(
+    await mcp.request(
+      'tools/call',
+      call('aether_wait_workers', { batchId: 'mcp-roundtrip', waitMs: 0 }),
+    ),
+  );
+  assert.deepEqual(waited.pendingIds, []);
+  assert.deepEqual(
+    waited.workers.map(({ sessionId, status }) => [sessionId, status]),
+    [[worker.sessionId, 'completed']],
+  );
+
+  const resumed = toolPayload<{ sessionId: string; status: string; output: string }>(
+    await mcp.request(
+      'tools/call',
+      call('aether_worker_run', { sessionId: worker.sessionId, waitMs: 5000 }),
+    ),
+  );
+  assert.equal(resumed.sessionId, worker.sessionId);
+  assert.equal(resumed.status, 'completed');
+  const resumeInvocation = JSON.parse(resumed.output) as { prompt: string; args: string[] };
+  assert.ok(resumeInvocation.prompt);
+  assert.ok(resumeInvocation.args.includes('resume'));
+  assert.ok(resumeInvocation.args.includes('mcp-test-thread'));
+
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.closed, [0, null]);
+  assert.equal(mcp.diagnostics(), '');
+});
+
+test('bundled stdio MCP rejects disabled backend operations and exits after stdin closes', async (t) => {
+  const mcp = startStdio(t, { enabled: false });
+  for (const name of ['aether_ask', 'aether_worker_run']) {
+    const response = await mcp.request('tools/call', call(name, { prompt: 'disabled' }));
+    assert.equal(response.error, undefined);
+    assert.match(JSON.stringify(response.result), /disabled/i);
+    assert.equal((response.result as { isError?: boolean }).isError, true);
+  }
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.closed, [0, null]);
+  assert.equal(mcp.diagnostics(), '');
+});
+
+for (const shutdown of ['SIGINT', 'SIGTERM', 'stdin close'] as const) {
+  test('bundled stdio MCP cleans up pending workers on ' + shutdown, async (t) => {
+    const mcp = startStdio(t, { enabled: true, nativeWakeup: false });
+    mcp.sent(rpc(0, 'tools/call', call('aether_worker_run', { prompt: 'hold', waitMs: 150_000 })));
+    const started = join(mcp.home, 'active-codex');
+    await until(() => existsSync(started));
+    const pid = Number(readFileSync(started, 'utf8'));
+    assert.ok(pid > 0);
+    // A long worker wait must leave the server responsive to unrelated requests.
+    assert.deepEqual((await mcp.request('ping')).result, {});
+    if (shutdown === 'stdin close') mcp.child.stdin.end();
+    else mcp.child.kill(shutdown);
+    assert.deepEqual(await mcp.closed, [0, null]);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.equal(mcp.diagnostics(), '');
+  });
+}
