@@ -1,0 +1,365 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createActivitySignal } from '../src/injected/activity-signal.ts';
+import type { RendererContext, RendererState } from '../src/injected/index.ts';
+import { createWorkingGlow } from '../src/injected/working-glow.ts';
+import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import {
+  APPROVAL_GLOW_PALETTE,
+  COMPOSER_GLOW_THEMES,
+  SIDEBAR_GLOW_STYLES,
+} from '../src/shared/effects.ts';
+import type { TelemetrySnapshot } from '../src/shared/telemetry.ts';
+import { rendererDom } from './renderer-dom-stub.ts';
+
+const state: RendererState = { config: DEFAULT_CONFIG, assets: {} };
+
+function fixture() {
+  const dom = rendererDom();
+  Object.assign(dom.window, { getComputedStyle: () => ({ position: 'static' }) });
+  dom.window.history.replaceState({}, '', '/c/one');
+  const conversation = dom.doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  const card = dom.doc.createElement('section');
+  card.className = 'surface-composer-card';
+  const composer = dom.doc.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-box');
+  const cancel = dom.doc.createElement('button');
+  cancel.setAttribute('data-testid', 'input-cancel-button');
+  composer.append(cancel);
+  card.append(composer);
+  conversation.append(card);
+  dom.doc.body.append(conversation);
+
+  function row(id: string, type: 'sidebar' | 'history') {
+    const node = dom.doc.createElement('a');
+    node.setAttribute('data-testid', `conversation-row-${type}`);
+    node.setAttribute('href', `/c/${id}`);
+    node.setAttribute('data-status', 'running');
+    dom.doc.body.append(node);
+    return node;
+  }
+  const running = row('one', 'sidebar');
+  const background = row('two', 'history');
+  const activity = createActivitySignal(dom.document);
+  const glow = createWorkingGlow(dom.document, activity);
+  glow.mount(state, { document: dom.document } as RendererContext);
+  return {
+    ...dom,
+    conversation,
+    card,
+    composer,
+    cancel,
+    running,
+    background,
+    activity,
+    glow,
+    sheet: () => dom.doc.querySelector('[data-aether-ui="working-glow"]'),
+    close() {
+      glow.unmount();
+      activity.dispose();
+    },
+  };
+}
+
+test('uses the rounded 2.35.1 composer shell and draws above its card', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const shell = f.doc.createElement('div');
+  shell.id = 'antigravity.agentSidePanelInputBox';
+  shell.className = 'surface-composer relative flex flex-col p-px rounded-2xl bg-card-border';
+  f.card.className = 'surface-composer-card relative z-[1] bg-card';
+  f.conversation.append(f.composer);
+  f.composer.append(shell);
+  shell.append(f.card);
+  f.card.append(f.cancel);
+  f.window.dispatchEvent(new Event('popstate'));
+
+  assert.equal(f.activity.getSnapshot().composer, shell);
+  assert.equal(shell.getAttribute('data-aether-composer-glow'), 'aurora');
+  assert.equal(f.composer.getAttribute('data-aether-composer-glow'), null);
+  assert.equal(f.card.getAttribute('data-aether-composer-glow'), null);
+  const css = f.sheet()?.textContent ?? '';
+  assert.match(
+    css,
+    /\[data-aether-composer-glow\]::before \{[^}]*inset:-2px;[^}]*z-index:0;[^}]*0 0 18px[^}]*48%/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-composer-glow\]::after \{[^}]*inset:-1px;[^}]*z-index:2;[^}]*padding:2px/,
+  );
+  assert.match(css, /mask-clip:content-box, border-box;/);
+  assert.match(css, /-webkit-mask-composite:xor;/);
+  assert.match(css, /mask-composite:exclude;/);
+  assert.match(css, /\[data-aether-sidebar-glow\]::after \{[^}]*z-index:2;/);
+  assert.match(
+    css,
+    /\[data-aether-sidebar-style="sweep"\]::after \{[^}]*inset:auto 8% 0;[^}]*height:2px;/,
+  );
+
+  shell.remove();
+  f.composer.append(f.card);
+  f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(f.activity.getSnapshot().composer, f.card);
+});
+
+test('recognizes 2.35.1 sidebar indicators and the active conversation phase', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const row = (id: string) => {
+    const node = f.doc.createElement('div');
+    node.setAttribute('data-testid', 'conversation-row-sidebar');
+    node.setAttribute('data-cascade-id', id);
+    f.doc.body.append(node);
+    return node;
+  };
+  const spinner = f.doc.createElement('span');
+  spinner.setAttribute('data-testid', 'status-loading-spinner');
+  spinner.setAttribute('aria-hidden', 'true');
+  const dot = f.doc.createElement('span');
+  dot.setAttribute('data-agent-state-dot', '');
+  spinner.append(dot);
+  const stop = (label: string) => {
+    const button = f.doc.createElement('button');
+    button.setAttribute('aria-label', label);
+    return button;
+  };
+  const current = row('one');
+  current.setAttribute('data-selected', 'true');
+  current.append(spinner, stop('Stop execution'));
+  const spinnerOnly = row('spinner');
+  spinnerOnly.append(spinner.cloneNode());
+  const dotOnly = row('dot');
+  dot.setAttribute('aria-hidden', 'true');
+  dotOnly.append(dot.cloneNode());
+  const english = row('english');
+  english.append(stop('sToP ExEcUtIoN'));
+  const chinese = row('chinese');
+  chinese.append(stop('停止执行'));
+  const disabled = row('disabled');
+  const disabledStop = stop('Stop execution');
+  disabledStop.setAttribute('disabled', '');
+  const ariaDisabledStop = stop('停止执行');
+  ariaDisabledStop.setAttribute('aria-disabled', 'true');
+  disabled.append(disabledStop, ariaDisabledStop);
+  const hidden = row('hidden');
+  const hiddenSpinner = spinner.cloneNode();
+  hiddenSpinner.setAttribute('hidden', '');
+  const inert = f.doc.createElement('div');
+  inert.setAttribute('inert', '');
+  inert.append(dot.cloneNode());
+  const hiddenClass = f.doc.createElement('div');
+  hiddenClass.className = 'hidden';
+  hiddenClass.append(stop('Stop execution'));
+  hidden.append(hiddenSpinner, inert, hiddenClass);
+
+  f.window.dispatchEvent(new Event('popstate'));
+  const sidebar = () => f.activity.getSnapshot().sidebarStates;
+  for (const visible of [current, spinnerOnly, dotOnly, english, chinese])
+    assert.equal(sidebar().get(visible as unknown as Element), 'running');
+  for (const inactive of [disabled, hidden])
+    assert.equal(sidebar().has(inactive as unknown as Element), false);
+
+  current.replaceChildren();
+  current.removeAttribute('data-selected');
+  f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(current.getAttribute('data-aether-sidebar-glow'), 'running');
+
+  f.window.history.pushState({}, '', '/workspace');
+  f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(sidebar().has(current as unknown as Element), false);
+  current.setAttribute('data-selected', 'true');
+  f.mutation({ type: 'attributes', target: current, attributeName: 'data-selected' });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(sidebar().get(current as unknown as Element), 'running');
+  for (const phase of ['tool_running', 'streaming', 'waiting_approval'] as const) {
+    f.conversation.setAttribute('data-status', phase);
+    f.window.dispatchEvent(new Event('popstate'));
+    assert.equal(f.activity.getSnapshot().phase, phase);
+    assert.equal(
+      sidebar().get(current as unknown as Element),
+      phase === 'waiting_approval' ? 'approval' : 'running',
+    );
+  }
+});
+
+test('composer and active sidebar row breathe amber only for scoped approval and fade for 600 ms', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const sheet = f.sheet();
+  assert.ok(sheet);
+  for (const theme of Object.keys(COMPOSER_GLOW_THEMES))
+    assert.match(sheet.textContent, new RegExp(`"${theme}"`));
+  for (const style of SIDEBAR_GLOW_STYLES)
+    assert.match(sheet.textContent, new RegExp(`"${style}"`));
+  for (const amber of APPROVAL_GLOW_PALETTE) assert.ok(sheet.textContent.includes(amber));
+  assert.match(sheet.textContent, /pointer-events:none/);
+  assert.equal(f.card.getAttribute('data-aether-composer-glow'), 'aurora');
+  assert.equal(f.card.getAttribute('data-aether-glow-state'), 'running');
+  assert.equal(f.running.getAttribute('data-aether-sidebar-glow'), 'running');
+
+  const run = f.doc.createElement('button');
+  run.textContent = 'Run';
+  f.conversation.append(run);
+  f.mutation({ type: 'childList', target: f.conversation, addedNodes: [run] });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(f.activity.getSnapshot().phase, 'thinking');
+
+  const prompt = f.doc.createElement('div');
+  prompt.setAttribute('data-testid', 'approval-toolbar');
+  prompt.append(run);
+  f.conversation.append(prompt);
+  f.mutation({ type: 'childList', target: f.conversation, addedNodes: [prompt] });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(f.activity.getSnapshot().phase, 'waiting_approval');
+  assert.equal(f.card.getAttribute('data-aether-glow-state'), 'approval');
+  assert.equal(f.running.getAttribute('data-aether-sidebar-glow'), 'approval');
+  assert.equal(f.background.getAttribute('data-aether-sidebar-glow'), 'running');
+
+  prompt.remove();
+  f.cancel.remove();
+  f.running.removeAttribute('data-status');
+  f.background.removeAttribute('data-status');
+  f.mutation({ type: 'childList', target: f.conversation, removedNodes: [prompt, f.cancel] });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(f.activity.getSnapshot().phase, 'idle');
+  assert.equal(f.card.getAttribute('data-aether-glow-state'), 'fading');
+  assert.equal(f.running.getAttribute('data-aether-glow-state'), 'fading');
+  t.mock.timers.tick(599);
+  assert.equal(f.card.getAttribute('data-aether-glow-state'), 'fading');
+  t.mock.timers.tick(1);
+  assert.equal(f.card.attributes.size, 0);
+  assert.equal(f.running.getAttribute('data-aether-sidebar-glow'), null);
+  assert.equal(f.background.getAttribute('data-aether-sidebar-glow'), null);
+});
+
+test('suspension, style changes, individual toggles and teardown clean owned glow state', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const style = f.sheet();
+  f.glow.update({
+    ...state,
+    config: {
+      ...state.config,
+      effects: {
+        ...state.config.effects,
+        composerGlowStyle: 'cobalt',
+        composerGlowSpeed: 2,
+        sidebarGlowStyle: 'outer-pulse',
+      },
+    },
+  });
+  assert.equal(f.sheet(), style);
+  assert.equal(f.card.getAttribute('data-aether-composer-glow'), 'cobalt');
+  assert.equal(f.running.getAttribute('data-aether-sidebar-style'), 'outer-pulse');
+  assert.match(style?.textContent ?? '', /aether-composer-flow 1\.8s/);
+  f.setReducedMotion(true);
+  assert.doesNotMatch(style?.textContent ?? '', /animation:/);
+  assert.equal(f.card.getAttribute('data-aether-glow-state'), 'running');
+  f.setFocus(false);
+  assert.equal(f.sheet(), null);
+  assert.equal(f.card.attributes.size, 0);
+  f.setFocus(true);
+  assert.ok(f.sheet());
+
+  f.glow.update({
+    ...state,
+    config: {
+      ...state.config,
+      effects: { ...state.config.effects, sidebarGlow: false },
+    },
+  });
+  assert.equal(f.running.getAttribute('data-aether-sidebar-glow'), null);
+  assert.ok(f.card.getAttribute('data-aether-composer-glow'));
+  f.glow.unmount();
+  assert.equal(f.sheet(), null);
+  assert.equal(f.card.attributes.size, 0);
+  assert.equal(f.running.getAttribute('data-aether-glow-anchor'), null);
+});
+
+test('activity ignores injected-only records and uses same-conversation telemetry revisions', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const junk = f.doc.createElement('div');
+  junk.setAttribute('data-aether-ui', 'other-module');
+  f.conversation.append(junk);
+  f.cancel.remove();
+  f.mutation({ type: 'childList', target: f.conversation, addedNodes: [junk] });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(f.activity.getSnapshot().phase, 'thinking');
+
+  f.conversation.setAttribute('data-status', 'generating');
+  f.mutation({ type: 'attributes', target: f.conversation, attributeName: 'data-status' });
+  f.deliver();
+  const baseline: TelemetrySnapshot = {
+    conversationId: 'one',
+    model: null,
+    contextUsedTokens: 0,
+    contextMaxTokens: 0,
+    contextPercent: 0,
+    contextCategories: [],
+    compactions: 0,
+    inputTokens: 1,
+    cacheReadTokens: 0,
+    outputTokens: 2,
+    totalTokens: 3,
+    cacheHitRate: 0,
+    speedTokensPerSec: null,
+    latestTtftMs: null,
+    turns: [],
+  };
+  f.activity.notifyTelemetry(baseline, 1);
+  f.activity.notifyTelemetry({ ...baseline, outputTokens: 3 }, 2);
+  assert.equal(f.activity.getSnapshot().phase, 'streaming');
+  f.activity.notifyTelemetry({ ...baseline, outputTokens: 500 }, 1);
+  f.activity.notifyTelemetry({ ...baseline, conversationId: 'elsewhere', outputTokens: 500 }, 3);
+  t.mock.timers.tick(1000);
+  assert.equal(f.activity.getSnapshot().phase, 'thinking');
+
+  f.activity.notifyTelemetry(baseline, 4);
+  f.activity.notifyTelemetry(
+    {
+      ...baseline,
+      turns: [
+        {
+          stepIndex: 2,
+          inputTokens: 1,
+          cacheReadTokens: 0,
+          outputTokens: 2,
+          totalTokens: 3,
+          durationMs: 500,
+          cacheHitRate: 0,
+          toolCalls: 0,
+          subagentTokens: 0,
+        },
+      ],
+    },
+    5,
+  );
+  f.conversation.removeAttribute('data-status');
+  // A mixed batch must retain the host record beside the injected insert.
+  f.mutation({ type: 'childList', target: f.conversation, addedNodes: [junk] });
+  f.mutation({ type: 'attributes', target: f.conversation, attributeName: 'data-status' });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(f.activity.getSnapshot().phase, 'completed');
+  t.mock.timers.tick(3000);
+  assert.equal(f.activity.getSnapshot().phase, 'idle');
+  t.mock.timers.tick(45000);
+  assert.equal(f.activity.getSnapshot().phase, 'sleeping');
+  f.close();
+  assert.equal(
+    f.observers.some(({ active }) => active),
+    false,
+  );
+});

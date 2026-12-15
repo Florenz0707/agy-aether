@@ -7,6 +7,35 @@ class DomNode extends EventTarget {
   data = '';
   textContent = '';
   value = '';
+  min = '';
+  max = '';
+  step = '';
+  width = 0;
+  height = 0;
+  rect = { left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 };
+  canvasContext = {
+    clears: 0,
+    marks: 0,
+    ratio: 1,
+    globalAlpha: 1,
+    fillStyle: '',
+    font: '',
+    textAlign: '',
+    textBaseline: '',
+    glyphs: [] as { glyph: string; alpha: number }[],
+    clearRect() {
+      this.clears++;
+    },
+    fillRect() {
+      this.marks++;
+    },
+    fillText(glyph: string) {
+      this.glyphs.push({ glyph, alpha: this.globalAlpha });
+    },
+    setTransform(ratio: number) {
+      this.ratio = ratio;
+    },
+  };
   checked = false;
   disabled = false;
   draggable = false;
@@ -17,6 +46,8 @@ class DomNode extends EventTarget {
   title = '';
   style = {
     cssText: '',
+    background: '',
+    opacity: '',
     order: '',
     position: '',
     transform: '',
@@ -100,6 +131,18 @@ class DomNode extends EventTarget {
     for (const child of children) this.appendChild(child);
   }
 
+  prepend(...children: DomNode[]) {
+    for (const child of children.reverse()) this.insertBefore(child, this.children[0] ?? null);
+  }
+
+  getBoundingClientRect() {
+    return this.rect;
+  }
+
+  getContext(kind: string) {
+    return this.tag === 'canvas' && kind === '2d' ? this.canvasContext : null;
+  }
+
   replaceChildren(...children: DomNode[]) {
     for (const child of [...this.children]) child.remove();
     this.append(...children);
@@ -152,7 +195,7 @@ class DomNode extends EventTarget {
       if (className && !this.className.split(' ').includes(className)) return false;
       if (id && this.id !== id && this.getAttribute('id') !== id) return false;
       if (main === ':disabled') return this.disabled;
-      if (main === '[hidden]') return this.hidden;
+      if (main === '[hidden]') return this.hidden || this.attributes.has('hidden');
       for (const [, attribute, op, wanted, caseFlag] of main.matchAll(
         /\[([\w-]+)(?:(\*=|=)['"]([^'"]*)['"]( i)?)?\]/g,
       )) {
@@ -210,6 +253,11 @@ class DomDocument extends EventTarget {
   root = new DomNode('#document', 9);
   activeElement: DomNode | null = this.body;
   hidden = false;
+  focused = true;
+
+  hasFocus() {
+    return this.focused;
+  }
 
   readonly shadow: boolean;
   readonly nativeDialog: boolean;
@@ -294,6 +342,24 @@ export function rendererDom({
   const doc = new DomDocument(shadow, nativeDialog);
   const queue = new Map<number, FrameRequestCallback>();
   const observers: Observer[] = [];
+  const resizeObservers: ResizeObserverStub[] = [];
+  const motion = Object.assign(new EventTarget(), { matches: false });
+  let now = 0;
+
+  class ResizeObserverStub {
+    target: Node | null = null;
+    readonly callback: () => void;
+    constructor(callback: () => void) {
+      this.callback = callback;
+      resizeObservers.push(this);
+    }
+    observe(target: Node) {
+      this.target = target;
+    }
+    disconnect() {
+      this.target = null;
+    }
+  }
   let nextFrame = 0;
 
   class Observer {
@@ -341,6 +407,12 @@ export function rendererDom({
   const window = Object.assign(new EventTarget(), {
     history: { pushState: setUrl, replaceState: setUrl },
     MutationObserver: Observer,
+    ResizeObserver: ResizeObserverStub,
+    matchMedia: () => motion,
+    devicePixelRatio: 3,
+    innerWidth: 1200,
+    innerHeight: 800,
+    performance: { now: () => now },
     navigator: { platform },
     ...(frames
       ? {
@@ -362,11 +434,41 @@ export function rendererDom({
     doc,
     window,
     observers,
+    resizeObservers,
     frames: queue,
-    flushFrame() {
+    flushFrame(timestamp = 0) {
+      now = timestamp;
       const batch = [...queue.values()];
       queue.clear();
-      for (const callback of batch) callback(0);
+      for (const callback of batch) callback(now);
+    },
+    setTime(timestamp: number) {
+      now = timestamp;
+    },
+    pointer(target: DomNode, type: 'pointermove' | 'pointerdown', clientX = 100, clientY = 110) {
+      const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        clientX,
+        clientY,
+      });
+      // Node's EventTarget has no DOM ancestry, so forward the event with its original target.
+      Object.defineProperty(event, 'target', { value: target });
+      for (let node: DomNode | null = target; node && !event.cancelBubble; node = node.parentNode) {
+        node.dispatchEvent(event);
+      }
+      if (!event.cancelBubble) doc.dispatchEvent(event);
+      return event;
+    },
+    setHidden(hidden: boolean) {
+      doc.hidden = hidden;
+      doc.dispatchEvent(new Event('visibilitychange'));
+    },
+    setFocus(focused: boolean) {
+      doc.focused = focused;
+      window.dispatchEvent(new Event(focused ? 'focus' : 'blur'));
+    },
+    setReducedMotion(matches: boolean) {
+      motion.matches = matches;
+      motion.dispatchEvent(new Event('change'));
     },
     mutation(change: Change) {
       for (const observer of observers) observer.add(change);

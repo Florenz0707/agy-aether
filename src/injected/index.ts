@@ -6,6 +6,9 @@ import {
   type QuotaSnapshot,
   type TelemetrySnapshot,
 } from '../shared/telemetry.ts';
+import { createActivitySignal, type ActivitySignal } from './activity-signal.ts';
+import { createAmbientBackdrop } from './ambient-backdrop.ts';
+import { createWorkingGlow } from './working-glow.ts';
 import { createBridge } from './bridge.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
@@ -76,6 +79,8 @@ function startRenderer(host: Window) {
     sessionActions,
   ];
 
+  let activity: ActivitySignal | undefined;
+  let effectsModules: RendererModule[] = [];
   let config: AetherConfig | undefined;
   let assets: Partial<Assets> = {};
   const m2: Pick<RendererState, 'telemetry' | 'telemetryRevision' | 'quota' | 'partitions'> = {};
@@ -92,6 +97,10 @@ function startRenderer(host: Window) {
     quotaRequest?.controller.abort();
     if (!mounted) return;
     mounted = false;
+    for (const module of effectsModules) module.unmount();
+    effectsModules = [];
+    activity?.dispose();
+    activity = undefined;
     for (const module of modules) module.unmount();
   }
 
@@ -102,7 +111,17 @@ function startRenderer(host: Window) {
       return;
     }
     const state = { config, assets, ...m2 };
-    for (const module of modules) {
+    if (!activity) {
+      activity = createActivitySignal(context.document);
+      effectsModules = [
+        createAmbientBackdrop(context.document, activity),
+        createWorkingGlow(context.document, activity),
+      ];
+    }
+    if (state.telemetryRevision !== undefined) {
+      activity.notifyTelemetry(state.telemetry ?? null, state.telemetryRevision);
+    }
+    for (const module of [...modules, ...effectsModules]) {
       if (mounted) module.update(state);
       else module.mount(state, context);
     }

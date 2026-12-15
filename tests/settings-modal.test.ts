@@ -216,7 +216,7 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   f.key({ key: '<', code: 'Comma', shiftKey: true, ctrlKey: true });
   assert.equal(f.root(), f.host());
   assert.equal(f.root().querySelector('dialog')?.getAttribute('aria-modal'), 'true');
-  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 7);
+  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 8);
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), '关闭设置');
   assert.equal(f.key({ key: 'Tab', shiftKey: true }).defaultPrevented, true);
   assert.equal(f.doc.activeElement?.textContent, '在 Finder 中显示');
@@ -242,6 +242,7 @@ test('shows sections through M2 and connects language, fonts, styling, and both 
       '工作流与分区',
       '系统与启动',
       '外部子智能体',
+      '光影与动效',
     ],
   );
   assert.equal(nav?.children[0]?.getAttribute('aria-current'), 'true');
@@ -747,4 +748,76 @@ test('external subagent settings discover targets and manage credentials without
   await flush();
   assert.match(f.root().innerText, /原生唤醒 · 无法读取状态/);
   assert.match(f.root().innerText, /Codex CLI · 可用/);
+});
+
+test('edits all visual effects through the eighth tab and previews both range values', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  const tab = f.click('光影与动效');
+  assert.equal(tab.getAttribute('aria-current'), 'true');
+  assert.equal(f.root().querySelector('#aether-settings-effects')?.hidden, false);
+  const requests = f.requests.length;
+
+  const intensity = f.control('背景微光强度');
+  const speed = f.control('流光速度');
+  assert.deepEqual(
+    [intensity.min, intensity.max, intensity.step, intensity.value],
+    ['0', '100', '1', '70'],
+  );
+  assert.deepEqual([speed.min, speed.max, speed.step, speed.value], ['0.25', '2', '0.05', '1']);
+  const readouts = () =>
+    f
+      .root()
+      .querySelectorAll('output')
+      .map(({ textContent }) => textContent);
+  assert.deepEqual(readouts(), ['70', '1.00x']);
+  intensity.value = '100';
+  intensity.dispatchEvent(new Event('input'));
+  speed.value = '0.25';
+  speed.dispatchEvent(new Event('input'));
+  assert.deepEqual(readouts(), ['100', '0.25x']);
+  assert.equal(f.requests.length, requests);
+  intensity.change();
+  f.assertRequest('config:patch', { effects: { ambientIntensity: 100 } });
+  speed.change();
+  f.assertRequest('config:patch', { effects: { composerGlowSpeed: 0.25 } });
+
+  for (const [label, key] of [
+    ['主页背景微光', 'homeGlow'],
+    ['主页字符波纹', 'homeRipple'],
+    ['工作输入框流光', 'composerGlow'],
+    ['侧栏进行中流光', 'sidebarGlow'],
+  ]) {
+    assert.ok(label && key);
+    const control = f.control(label);
+    assert.equal(control.checked, true);
+    control.checked = false;
+    control.change();
+    f.assertRequest('config:patch', { effects: { [key]: false } });
+  }
+  for (const [label, key, value, labels] of [
+    ['对话页字符波纹', 'convRipple', 'medium', ['关闭', '轻微', '适中']],
+    ['流光配色', 'composerGlowStyle', 'mono', ['极光', '钴蓝', '翡翠', '琥珀', '玫瑰', '单色']],
+    ['侧栏流光样式', 'sidebarGlowStyle', 'outer-pulse', ['底部扫光', '内发光脉冲', '外光晕脉冲']],
+  ] as const) {
+    const control = f.control(label, 'select');
+    assert.deepEqual(
+      control.children.map(({ textContent }) => textContent),
+      labels,
+    );
+    control.value = value;
+    control.change();
+    f.assertRequest('config:patch', { effects: { [key]: value } });
+  }
+  f.modal.update({
+    ...state,
+    config: {
+      ...state.config,
+      effects: { ...state.config.effects, ambientIntensity: 0, composerGlowSpeed: 2 },
+    },
+  });
+  await flush();
+  assert.deepEqual(readouts(), ['0', '2.00x']);
 });

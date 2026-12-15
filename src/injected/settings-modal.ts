@@ -25,6 +25,7 @@ const pages = [
   ['workflow', '工作流与分区'],
   ['system', '系统与启动'],
   ['subagents', '外部子智能体'],
+  ['effects', '光影与动效'],
 ] as const;
 type Page = (typeof pages)[number][0];
 
@@ -862,6 +863,112 @@ export function createSettingsModal(doc: Document): RendererModule {
       ),
       subagentSettings.cliCard,
       subagentSettings.providerCard,
+    );
+
+    function effectToggle(
+      key: 'homeGlow' | 'homeRipple' | 'composerGlow' | 'sidebarGlow',
+      label: string,
+    ) {
+      return toggle(
+        label,
+        (config) => config.effects[key],
+        (value) => ({ effects: { [key]: value } }),
+      );
+    }
+
+    function effectRange(
+      key: 'ambientIntensity' | 'composerGlowSpeed',
+      label: string,
+      min: number,
+      max: number,
+      step: number,
+      format: (value: number) => string,
+    ) {
+      const input = element('input');
+      input.type = 'range';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      const output = element('output');
+      const line = row(label, input, output);
+      output.setAttribute('for', input.id);
+      function read() {
+        return Number(input.value);
+      }
+      function updateReadout(value: number) {
+        output.textContent = format(value);
+        input.setAttribute('aria-valuetext', format(value));
+      }
+      input.addEventListener('input', () => updateReadout(read()), { signal });
+      bind(
+        input,
+        (config) => config.effects[key],
+        read,
+        (value) => {
+          input.value = String(value);
+          updateReadout(value);
+        },
+        (value) => ({ effects: { [key]: value } }),
+      );
+      return line;
+    }
+
+    function effectSelect<K extends 'convRipple' | 'composerGlowStyle' | 'sidebarGlowStyle'>(
+      key: K,
+      label: string,
+      choices: readonly (readonly [AetherConfig['effects'][K], string])[],
+    ) {
+      const select = element('select');
+      for (const [value, name] of choices) {
+        const option = element('option', name);
+        option.value = value;
+        select.append(option);
+      }
+      const line = row(label, select);
+      bind(
+        select,
+        (config) => config.effects[key],
+        () => choices.find(([value]) => value === select.value)?.[0] ?? state.config.effects[key],
+        (value) => {
+          select.value = value;
+        },
+        (value) => ({ effects: { [key]: value } }),
+      );
+      return line;
+    }
+
+    sections.get('effects')?.panel.append(
+      effectToggle('homeGlow', '主页背景微光'),
+      effectRange('ambientIntensity', '背景微光强度', 0, 100, 1, (value) => String(value)),
+      effectToggle('homeRipple', '主页字符波纹'),
+      effectSelect('convRipple', '对话页字符波纹', [
+        ['off', '关闭'],
+        ['subtle', '轻微'],
+        ['medium', '适中'],
+      ]),
+      effectToggle('composerGlow', '工作输入框流光'),
+      effectSelect('composerGlowStyle', '流光配色', [
+        ['aurora', '极光'],
+        ['cobalt', '钴蓝'],
+        ['emerald', '翡翠'],
+        ['amber', '琥珀'],
+        ['rose', '玫瑰'],
+        ['mono', '单色'],
+      ]),
+      effectRange(
+        'composerGlowSpeed',
+        '流光速度',
+        0.25,
+        2,
+        0.05,
+        (value) => `${value.toFixed(2)}x`,
+      ),
+      effectToggle('sidebarGlow', '侧栏进行中流光'),
+      effectSelect('sidebarGlowStyle', '侧栏流光样式', [
+        ['sweep', '底部扫光'],
+        ['inner-pulse', '内发光脉冲'],
+        ['outer-pulse', '外光晕脉冲'],
+      ]),
     );
 
     dialog.append(header, body, status);

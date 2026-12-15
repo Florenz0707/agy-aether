@@ -30,6 +30,11 @@
   - 新增 `src/mcp/wakeup-state.ts`、`src/mcp/wakeup.ts` 与 `src/mcp/wakeup-hook.ts`（`dist/mcp/wakeup-hook.mjs`），实现仅匹配 `aether_(worker_run|wait_workers)` 且 fail-open 的 `PreToolUse` 所有权认领、按 `batchId` 合并的单次 `<SYSTEM_MESSAGE>` 唤醒、`127.0.0.1` 临时端口 + `0600` 随机 bearer token 的 Sidecar 唤醒中继（`src/sidecar/main.ts`）与优雅 `schedule_fallback` 降级；
   - 新增 `src/mcp/worker-manager.ts` 与零第三方依赖 stdio JSON-RPC 2.0 `src/mcp/server.ts`（`dist/mcp/server.mjs`），提供 `aether_list_workers` / `aether_ask` / `aether_worker_run` / `aether_wait_workers` 四工具、150 秒安全等待上限、会话续跑、批量等待（`all`/`any`）与退出子进程组清理；
   - 新增根目录 `mcp_config.json`、`hooks.json` 与 `skills/external-subagent/SKILL.md`，更新 `scripts/build.mjs`、`scripts/install.mjs`（自动生成指向本机 Antigravity Helper 或 Node 的绝对路径 `hooks.json`）与 `scripts/doctor.mjs`（新增 MCP/Hook/Keychain/CLI 诊断），单元测试扩展至 225 项，M3 全部代码切片交付完毕。
+- 完成 **M4.1** 共享运行态信号、背景微光与字符波纹、工作输入框/侧栏流光及「光影与动效」设置页：
+  - 新增纯契约 `src/shared/effects.ts`（`ActivityPhase` 状态机、`waiting_approval`/`tool_running`/`streaming`/`thinking`/`completed`/`error`/`sleeping` 优先级与 45s 休眠推导、波纹指数衰减与 0-FPS 判定、6 套明/暗流光色板、3 种侧栏样式与 M4.2 桌宠位置纯函数）；
+  - 扩展 `src/injected/selectors.ts` 并新增 `src/injected/activity-signal.ts`，统一收口主页/对话视图判定、运行与审批信号、侧栏运行/审批会话行状态、`visibilitychange`/`focus`/`blur`/`prefers-reduced-motion` 可见性调度及防死循环 `MutationObserver`；
+  - 新增 `src/injected/ambient-backdrop.ts`（主页 CSS 径向微光 + 主页/对话页轻量 Canvas 2D 字符点阵波纹，衰减归零或失焦/隐藏即自动停止 `rAF` 归零 0 FPS）与 `src/injected/working-glow.ts`（1.75px 流动渐变细边框 + 柔和外光晕 6 套配色与速度调节、侧栏 3 种流光样式、等待审批双处同步琥珀呼吸态、空闲 600ms 平滑淡出并零残留清理）；
+  - 在 `src/injected/index.ts` 接入共享信号与光影模块生命周期，并在 `src/injected/settings-modal.ts` 新增第 8 页「光影与动效」（零 `innerHTML`），完整对齐 Antigravity 2.35.1 宿主 DOM（`overview-panel-host`、`.surface-composer` 圆角外壳、`aria-hidden` 装饰性状态点/加载指示器与等宽字符波纹），单元测试扩展至 237 项。
 
 ### 变更
 

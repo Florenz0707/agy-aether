@@ -1,3 +1,4 @@
+import type { ActivityPhase } from '../shared/effects.ts';
 import { isRecord } from '../shared/protocol.ts';
 import { isConversationId, isSafePartitionKey } from '../shared/telemetry.ts';
 
@@ -974,4 +975,270 @@ export function getSidebarProjectLabel(item: Element) {
     item.getAttribute('data-project-label')?.trim() ||
     item.querySelector('[data-project-label]')?.getAttribute('data-project-label')?.trim()
   );
+}
+
+const homeSurfaces = [
+  "[data-testid='home-view']",
+  "[data-testid='home-page']",
+  "[data-view='home']",
+  '.surface-home',
+];
+const mainSurfaces = [
+  "[data-testid='overview-panel-host']",
+  "[data-testid='main-content']",
+  'main',
+  "[role='main']",
+  '.surface-main',
+];
+const composerShell = '.surface-composer';
+const conversationSurfaces = [
+  chat.conversation,
+  "[data-testid='active-conversation']",
+  '.surface-conversation',
+];
+const inactiveEffectRoots = [
+  '[data-aether-ui]',
+  '[hidden]',
+  '[inert]',
+  '.hidden',
+  chat.markdown,
+  chat.userBubble,
+  chat.userMessageContent,
+  "[data-testid='planner-response-text']",
+  'pre',
+  'code',
+  '.xterm',
+  '.monaco-editor',
+].join(', ');
+const agentStateDot = '[data-agent-state-dot]';
+const decorativeActivity = `${chat.statusLoadingSpinner}, ${agentStateDot}`;
+const approvalStates = [
+  "[data-status='waiting_approval']",
+  "[data-status='waiting-approval']",
+  "[data-approval-required='true']",
+  "[data-testid='waiting-approval-indicator']",
+  "[aria-label='Waiting for approval' i]",
+  "[aria-label='等待审批']",
+].join(', ');
+const approvalPrompts = [
+  "[data-testid*='approval-toolbar']",
+  "[data-testid*='approval-dialog']",
+  "[data-testid*='approval-prompt']",
+  "[data-testid*='permission-prompt']",
+  chat.systemToolbar,
+  "[role='alertdialog'][aria-label*='approval' i]",
+  "[role='alertdialog'][aria-label*='permission' i]",
+  "[role='alertdialog'][aria-label*='审批']",
+  "[role='dialog'][aria-label*='approval' i]",
+  "[role='dialog'][aria-label*='permission' i]",
+  "[role='dialog'][aria-label*='审批']",
+  "[role='toolbar'][aria-label*='approval' i]",
+].join(', ');
+const approvalLabel =
+  /^(?:(?:allow|approve|accept|run|confirm)(?:\s+(?:once|always|command|this time))?|允许|始终允许|仅此一次|批准|接受|运行|运行命令|确认)$/i;
+const activityBusy = [
+  chat.inputCancelButton,
+  chat.statusLoadingSpinner,
+  "[data-status='thinking']",
+  "[data-status='generating']",
+  "[data-testid='generating-indicator']",
+  `${chat.conversation}[aria-busy='true']`,
+].join(', ');
+const activityTool = [
+  "[data-tool-running='true']",
+  "[data-testid='tool-running-indicator']",
+  "[data-testid='tool-status-running']",
+  "[data-status='tool_running']",
+].join(', ');
+const activityStream = [
+  "[data-streaming='true']",
+  "[data-status='streaming']",
+  "[data-testid='streaming-indicator']",
+  `${chat.response}[aria-busy='true']`,
+].join(', ');
+const activityError = [
+  "[data-testid='conversation-error']",
+  "[data-testid='agent-error-banner']",
+  "[data-testid='error-banner']",
+  "[role='alert'][data-status='error']",
+  "[data-testid='agent-response'][data-status='error']",
+].join(', ');
+const sidebarRunning = [
+  activityBusy,
+  activityTool,
+  activityStream,
+  agentStateDot,
+  "button[aria-label='Stop execution' i]",
+  "button[aria-label='停止执行']",
+  "[data-status='running']",
+  "[aria-busy='true']",
+  "[data-testid='conversation-running-indicator']",
+  "[data-testid='conversation-loading-indicator']",
+  "[role='progressbar']",
+  "[aria-label='Running' i]",
+  "[aria-label='进行中']",
+].join(', ');
+
+export const effectActivityAttributes = [
+  ...new Set([
+    ...sessionAnchorAttributes,
+    'data-approval-required',
+    'data-agent-state-dot',
+    'data-selected',
+    'data-view',
+    'href',
+    'role',
+    'aria-label',
+    'disabled',
+    'aria-disabled',
+    'inert',
+    'class',
+  ]),
+];
+
+function visibleEffectAnchor(element: Element) {
+  return (
+    !element.closest(inactiveEffectRoots) &&
+    (element.matches(decorativeActivity) || !element.closest("[aria-hidden='true']"))
+  );
+}
+
+function effectAnchors(root: ParentNode, selector: string): Element[] {
+  const elements = Array.from(root.querySelectorAll(selector));
+  if ('matches' in root && (root as Element).matches(selector)) elements.unshift(root as Element);
+  return elements.filter(visibleEffectAnchor);
+}
+
+function firstEffectAnchor(root: ParentNode, selectors: readonly string[]) {
+  for (const selector of selectors) {
+    const anchor = effectAnchors(root, selector)[0];
+    if (anchor) return anchor;
+  }
+  return null;
+}
+
+function effectRoute(root: Document) {
+  const url = root.defaultView?.location;
+  const path = url?.hash.startsWith('#/') ? url.hash.slice(1).split('?')[0] : url?.pathname;
+  return { path, id: conversationPath.exec(path ?? '')?.[2] ?? null };
+}
+
+export function findEffectSurface(root: Document) {
+  const { path, id } = effectRoute(root);
+  const conversation = firstEffectAnchor(root, conversationSurfaces);
+  const home = firstEffectAnchor(root, homeSurfaces);
+  const main = firstEffectAnchor(root, mainSurfaces);
+  const homeRoute = !path || /^\/(?:home\/?)?$/.test(path);
+  const viewId = conversationId(conversation);
+  const hasTurns = conversation?.querySelector(`${chat.response}, ${chat.userStep}`);
+  if (id || (!home && conversation && (!homeRoute || viewId || hasTurns))) {
+    return {
+      element: conversation ?? (home && main?.contains(home) ? null : main),
+      isHome: false,
+      conversationId: id ?? viewId,
+    };
+  }
+  const composer = findEffectComposer(root);
+  const composerMain = composer?.closest(mainSurfaces.join(', '));
+  const element = home ?? (homeRoute ? (composerMain ?? main ?? conversation) : null);
+  return { element, isHome: !!element, conversationId: null };
+}
+
+export function findEffectComposer(root: ParentNode) {
+  const input = firstEffectAnchor(root, [chat.composer]);
+  if (!input) return firstEffectAnchor(root, [composerShell, composerCard]);
+  return (
+    firstEffectAnchor(input, [composerShell, composerCard]) ??
+    input.closest(`${composerShell}, ${composerCard}`) ??
+    input.closest(
+      "[data-testid='composer-card'], [data-testid='composer-container'], [data-testid='composer']",
+    ) ??
+    (input.matches("textarea, input, [contenteditable='true']") ? input.parentElement : input)
+  );
+}
+
+function hasApprovalPrompt(root: ParentNode, excludeSidebar = false) {
+  const inScope = (element: Element) => !excludeSidebar || !element.closest(conversationRows);
+  if (effectAnchors(root, approvalStates).some(inScope)) return true;
+  return effectAnchors(root, approvalPrompts)
+    .filter(inScope)
+    .some((prompt) =>
+      effectAnchors(prompt, "button, [role='button']").some(
+        (button) =>
+          !button.matches("[disabled], [aria-disabled='true']") &&
+          approvalLabel.test(
+            (button.getAttribute('aria-label') || button.textContent || '').trim(),
+          ),
+      ),
+    );
+}
+
+export function readEffectActivity(root: Document, surface: Element | null) {
+  if (!surface) return {};
+  const scopes: ParentNode[] = [surface];
+  const composer = findEffectComposer(surface) ?? findEffectComposer(root);
+  if (composer && !surface.contains(composer)) scopes.push(composer);
+  const has = (selector: string) =>
+    scopes.some((scope) =>
+      effectAnchors(scope, selector).some((node) => !node.closest(conversationRows)),
+    );
+  // Permission prompts can be mounted in a dialog portal outside the conversation.
+  const portalApproval = effectAnchors(root, approvalPrompts).some(
+    (prompt) =>
+      prompt.matches("[role='alertdialog'], [role='dialog']") && hasApprovalPrompt(prompt, true),
+  );
+  return {
+    waitingApproval: scopes.some((scope) => hasApprovalPrompt(scope, true)) || portalApproval,
+    toolRunning: has(activityTool),
+    streaming: has(activityStream),
+    thinking: has(activityBusy),
+    error: has(activityError),
+    completed: surface.matches("[data-status='completed']"),
+  };
+}
+
+export function readSidebarActivity(
+  root: Document,
+  activeId: string | null,
+  activePhase: ActivityPhase,
+) {
+  const result = new Map<Element, 'running' | 'approval'>();
+  const running =
+    activePhase === 'thinking' || activePhase === 'tool_running' || activePhase === 'streaming';
+  const selected = "[aria-current='page'], [aria-current='true'], [aria-selected='true']";
+  for (const row of effectAnchors(root, conversationRows)) {
+    const link = row.closest('a[href]') ?? row.querySelector('a[href]');
+    const href = link?.getAttribute('href') ?? '';
+    const rowId = conversationId(row) ?? conversationPath.exec(href)?.[2];
+    const active =
+      row.matches("[data-selected='true']") ||
+      (activeId !== null &&
+        (rowId ? rowId === activeId : row.matches(selected) || link?.matches(selected)));
+    if ((active && activePhase === 'waiting_approval') || hasApprovalPrompt(row)) {
+      result.set(row, 'approval');
+    } else if (
+      (active && running) ||
+      effectAnchors(row, sidebarRunning).some(
+        (indicator) => !indicator.matches(":disabled, [disabled], [aria-disabled='true']"),
+      )
+    ) {
+      result.set(row, 'running');
+    }
+  }
+  return result;
+}
+
+export function changesEffectStream(record: MutationRecord) {
+  if (record.type === 'attributes') return false;
+  const element =
+    record.target.nodeType === 1 ? (record.target as Element) : record.target.parentElement;
+  return (
+    !!element?.closest(chat.response) &&
+    !!element.closest(`${chat.markdown}, [data-testid='planner-response-text']`) &&
+    !element.closest('[data-aether-ui], pre, code, .xterm')
+  );
+}
+
+export function changesEffectApprovalLabel(record: MutationRecord) {
+  return record.type === 'characterData' && !!record.target.parentElement?.closest(approvalPrompts);
 }
