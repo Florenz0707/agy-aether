@@ -1,4 +1,4 @@
-# agy-aether
+# Aether for Antigravity
 
 面向 Antigravity 的轻量、高质感单一增强插件（独立干净重写，MIT 协议）。
 设计灵感源自 `agy-powertools` 与 `obsidian-prism`，只保留高频核心能力并在保留宿主原生明/暗色主题底座的前提下统一重构，彻底消除多插件并行注入带来的冲突与冗余开销。
