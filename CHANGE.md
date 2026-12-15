@@ -59,3 +59,4 @@
 - 修复用户消息气泡着色在 Antigravity 原生样式下未生效的问题：为根元素切换 `data-aether-user-bubble` 属性并提升选择器权重与 `!important` 背景/边框混色规则（带 CSS 变量回退，停用或卸载时零残留清理）。
 - 修复 Direct-API 工作区工具 `run_command` 在真实 macOS `sandbox-exec` 环境下因缺少 `file-map-executable`、`file-read-metadata`、`/` 与 `/private/var/db/dyld` 只读规则导致子进程触发 `SIGABRT` 的问题。
 - 修复外部子智能体 Codex CLI 与 Claude Code CLI 适配器未解析 `token_usage` 的问题：`src/mcp/providers/codex.ts` 累加 `turn.completed` 事件 `usage`、`src/mcp/providers/claude.ts` 解析 `result.usage`（含缓存读取与创建 Token），并由 `src/mcp/worker-manager.ts` 在 `aether_ask` 与 `aether_worker_run` 中完整回传。
+- 修复 `src/mcp/providers/codex.ts` 在非 Git 仓库目录（例如 `aether_ask` 省略 `cwd` 时）触发 `Not inside a trusted directory and --skip-git-repo-check was not specified.` 的问题：为 `codex exec` 与 `codex exec resume` 统一补加 `--skip-git-repo-check` 参数并补充单元测试。

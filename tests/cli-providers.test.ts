@@ -98,6 +98,7 @@ test('Codex reads model catalog verbatim and handles ask, worker and explicit re
     args: [
       'exec',
       '--json',
+      '--skip-git-repo-check',
       '-s',
       'read-only',
       '-c',
@@ -117,7 +118,7 @@ test('Codex reads model catalog verbatim and handles ask, worker and explicit re
     permissionCeiling: 'workspace-write',
   });
   const resumed = mock.invocation().args;
-  assert.ok(resumed.includes('resume'));
+  assert.deepEqual(resumed.slice(0, 4), ['exec', '--json', 'resume', '--skip-git-repo-check']);
   assert.ok(resumed.includes('codex-thread'));
   assert.ok(resumed.includes('sandbox_mode="workspace-write"'));
   await runCodexWorker({
@@ -126,7 +127,13 @@ test('Codex reads model catalog verbatim and handles ask, worker and explicit re
     permission: 'full-access',
     permissionCeiling: 'full-access',
   });
-  assert.ok(mock.invocation().args.includes('danger-full-access'));
+  assert.deepEqual(mock.invocation().args.slice(0, 5), [
+    'exec',
+    '--json',
+    '--skip-git-repo-check',
+    '-s',
+    'danger-full-access',
+  ]);
 });
 
 test('Claude maps read-only, writes and explicit full-access, and downgrades implicit resume', async (t) => {

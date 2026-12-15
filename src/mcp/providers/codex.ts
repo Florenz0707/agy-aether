@@ -97,9 +97,9 @@ function run(options: CliRunOptions, worker: boolean) {
   const args = ['exec', '--json'];
   if (options.sessionId) {
     // exec resume accepts the TOML override, while the top-level exec takes -s.
-    args.push('resume', '-c', 'sandbox_mode="' + sandbox + '"');
+    args.push('resume', '--skip-git-repo-check', '-c', 'sandbox_mode="' + sandbox + '"');
   } else {
-    args.push('-s', sandbox);
+    args.push('--skip-git-repo-check', '-s', sandbox);
   }
   args.push('-c', 'approval_policy="never"');
   if (options.model) args.push('-m', options.model);
