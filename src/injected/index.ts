@@ -8,6 +8,7 @@ import {
 } from '../shared/telemetry.ts';
 import { createActivitySignal, type ActivitySignal } from './activity-signal.ts';
 import { createAmbientBackdrop } from './ambient-backdrop.ts';
+import { createMascotRig } from './mascot-rig.ts';
 import { createWorkingGlow } from './working-glow.ts';
 import { createBridge } from './bridge.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
@@ -116,6 +117,7 @@ function startRenderer(host: Window) {
       effectsModules = [
         createAmbientBackdrop(context.document, activity),
         createWorkingGlow(context.document, activity),
+        createMascotRig(context.document, activity),
       ];
     }
     if (state.telemetryRevision !== undefined) {

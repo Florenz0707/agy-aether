@@ -35,9 +35,17 @@ function fixture(t: TestContext, kind: 'codex' | 'claude') {
       '} else if (kind === "codex") {',
       "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-thread' }));",
       "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));",
+      "  if (prompt === 'usage') {",
+      "    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 14, cached_input_tokens: 6, output_tokens: 4, total_tokens: 20 } }));",
+      "    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 11, output_tokens: 3 } }));",
+      "    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: '8', cached_input_tokens: -1, output_tokens: 1.5 } }));",
+      "    console.log(JSON.stringify({ type: 'turn.completed' }));",
+      "    console.log(JSON.stringify({ type: 'turn.started', usage: { input_tokens: 500 } }));",
+      '  }',
       '} else {',
       "  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-thread' }));",
-      "  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: text, session_id: 'claude-thread' }));",
+      "  const usage = prompt === 'usage' ? { input_tokens: 13, cache_read_input_tokens: 7, cache_creation_input_tokens: 4, output_tokens: 9 } : undefined;",
+      "  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: text, session_id: 'claude-thread', usage }));",
       '}',
     ].join('\n');
   writeFileSync(command, executable, { mode: 0o700 });
@@ -80,6 +88,12 @@ test('Codex reads model catalog verbatim and handles ask, worker and explicit re
   assert.equal(result.text, 'Codex reply');
   assert.equal(result.sessionId, 'codex-thread');
   assert.equal(result.permission, 'read-only');
+  assert.deepEqual(result.usage, {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    totalTokens: 0,
+  });
   assert.deepEqual(mock.invocation(), {
     args: [
       'exec',
@@ -125,6 +139,12 @@ test('Claude maps read-only, writes and explicit full-access, and downgrades imp
   const ask = await runClaudeAsk({ ...mock, prompt: 'review', model: 'Claude-Model' });
   assert.equal(ask.sessionId, 'claude-thread');
   assert.equal(ask.text, 'Claude reply');
+  assert.deepEqual(ask.usage, {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    totalTokens: 0,
+  });
   assert.ok(mock.invocation().args.includes('dontAsk'));
   assert.ok(mock.invocation().args.includes('Read,Glob,Grep'));
   assert.equal(mock.invocation().extra, undefined);
@@ -147,6 +167,26 @@ test('Claude maps read-only, writes and explicit full-access, and downgrades imp
     permissionCeiling: 'full-access',
   });
   assert.ok(mock.invocation().args.includes('--dangerously-skip-permissions'));
+});
+
+test('Codex sums completed turn usage including explicit and inferred totals', async (t) => {
+  const result = await runCodexAsk({ ...fixture(t, 'codex'), prompt: 'usage' });
+  assert.deepEqual(result.usage, {
+    inputTokens: 25,
+    outputTokens: 7,
+    cachedInputTokens: 6,
+    totalTokens: 34,
+  });
+});
+
+test('Claude includes cache reads and creations in the result input token total', async (t) => {
+  const result = await runClaudeAsk({ ...fixture(t, 'claude'), prompt: 'usage' });
+  assert.deepEqual(result.usage, {
+    inputTokens: 24,
+    outputTokens: 9,
+    cachedInputTokens: 7,
+    totalTokens: 33,
+  });
 });
 
 test('CLI backends preserve uppercase and lowercase proxies and redact proxy passwords', async (t) => {

@@ -32,12 +32,12 @@ agy-aether/
 ├── docs/                     # 核心设计文档（spec / architecture / workflow / roadmap）
 ├── scripts/                  # 构建、安装与开发热重载脚本
 ├── src/
-│   ├── shared/               # 纯类型、配置 Schema 与无副作用工具
-│   ├── core/                 # 本地数据解析、持久化与领域服务（计划中）
-│   ├── cdp/                  # Zero-ASAR CDP 连接、端口探测与注入桥（计划中）
-│   ├── injected/             # 渲染端 UI、样式、动效、桌宠与遥测模块（计划中）
-│   ├── mcp/                  # 外部子智能体 MCP Server 与唤醒 Hook（计划中）
-│   └── sidecar/              # Antigravity Sidecar 常驻进程入口
+│   ├── shared/               # 纯类型、配置 Schema、像素精灵与无副作用工具
+│   ├── core/                 # 本地数据解析、持久化、Keychain 与领域服务
+│   ├── cdp/                  # Zero-ASAR CDP 连接、端口探测、分支 CLI 与注入桥
+│   ├── injected/             # 渲染端 UI、样式、汉化、光影、桌宠、分区与遥测模块
+│   ├── mcp/                  # 外部子智能体 MCP Server、后端适配与唤醒 Hook
+│   └── sidecar/              # Antigravity Sidecar 常驻进程入口与唤醒中继
 ├── tests/                    # Node 内置 node:test 单元测试
 └── .agents/skills/           # 项目级 Agent 协作 Skill（codex-delegation）
 ```
@@ -64,6 +64,11 @@ pnpm test
 
 # 全量质量门禁
 pre-commit run --all-files
+
+# 一键安装、自检与卸载（卸载默认保留个人数据，可按需追加 --purge-data / --purge-launcher）
+./install.sh
+pnpm run doctor
+./uninstall.sh
 ```
 
 ## 文档导航
@@ -74,4 +79,6 @@ pre-commit run --all-files
 - [核心业务流程](docs/workflow.md)
 - [里程碑路线图](docs/roadmap.md)
 - [M1 详细执行计划](docs/m1-plan.md)
+- [M3 详细执行计划](docs/m3-plan.md)
+- [M4 详细执行计划](docs/m4-plan.md)
 - [变更日志](CHANGE.md)

@@ -6,6 +6,7 @@ import {
   type CliBackendStatus,
   type ReasoningEffort,
   type SubagentPermission,
+  type SubagentUsage,
 } from '../../shared/subagents.ts';
 import { allowedEnvironment, findExecutable, runProcess } from './process.ts';
 
@@ -33,6 +34,15 @@ export interface CliRunResult {
   sessionId: string | null;
   durationMs: number;
   permission: SubagentPermission;
+  usage: SubagentUsage;
+}
+
+export function emptyUsage(): SubagentUsage {
+  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0 };
+}
+
+export function readTokenCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 const PROXY_VARS = [
@@ -135,7 +145,7 @@ export async function invokeCli(
   options: CliRunOptions,
   args: string[],
   permission: SubagentPermission,
-  parse: (raw: string) => { text: string; sessionId: string | null },
+  parse: (raw: string) => { text: string; sessionId: string | null; usage?: SubagentUsage },
 ): Promise<CliRunResult> {
   if (options.model !== undefined && !isSafeModel(options.model))
     throw new Error('Invalid CLI model');
@@ -168,6 +178,7 @@ export async function invokeCli(
         : (options.sessionId ?? null),
     durationMs: Date.now() - start,
     permission,
+    usage: parsed.usage ?? emptyUsage(),
   };
 }
 

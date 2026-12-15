@@ -216,7 +216,7 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   f.key({ key: '<', code: 'Comma', shiftKey: true, ctrlKey: true });
   assert.equal(f.root(), f.host());
   assert.equal(f.root().querySelector('dialog')?.getAttribute('aria-modal'), 'true');
-  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 8);
+  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 9);
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), '关闭设置');
   assert.equal(f.key({ key: 'Tab', shiftKey: true }).defaultPrevented, true);
   assert.equal(f.doc.activeElement?.textContent, '在 Finder 中显示');
@@ -226,7 +226,7 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   assert.equal(f.host(), null);
 });
 
-test('shows sections through M2 and connects language, fonts, styling, and both file actions', async (t) => {
+test('shows all settings sections and connects language, fonts, styling, and both file actions', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.mount();
@@ -243,6 +243,7 @@ test('shows sections through M2 and connects language, fonts, styling, and both 
       '系统与启动',
       '外部子智能体',
       '光影与动效',
+      '像素桌宠',
     ],
   );
   assert.equal(nav?.children[0]?.getAttribute('aria-current'), 'true');
@@ -820,4 +821,92 @@ test('edits all visual effects through the eighth tab and previews both range va
   });
   await flush();
   assert.deepEqual(readouts(), ['0', '2.00x']);
+});
+
+test('edits pixel mascot settings through the ninth tab and previews active mascots', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const storageKey = 'agy-aether:mascot-pos';
+  const storage = new Map([
+    [storageKey, '{}'],
+    ['unrelated', 'keep'],
+  ]);
+  Object.assign(f.window, {
+    localStorage: { removeItem: (key: string) => storage.delete(key) },
+  });
+  let resets = 0;
+  f.window.addEventListener('aether:mascot-reset-position', () => {
+    assert.equal(storage.has(storageKey), false);
+    resets++;
+  });
+  f.mount();
+  f.trigger()?.click();
+  const tab = f.click('像素桌宠');
+  assert.equal(tab, f.root().querySelector('nav')?.children[8]);
+  assert.equal(tab.getAttribute('aria-current'), 'true');
+  const panel = f.root().querySelector('#aether-settings-mascot');
+  assert.equal(panel?.hidden, false);
+  const mode = f.control('显示模式', 'select');
+  const primary = f.control('主桌宠', 'select');
+  const secondary = f.control('副桌宠', 'select');
+  const interactive = f.control('点击互动与水平拖拽');
+  const options = (control: typeof primary) =>
+    control.children.map(({ value, textContent }) => [value, textContent]);
+  assert.deepEqual(options(mode), [
+    ['off', '关闭'],
+    ['single', '单宠'],
+    ['dual', '双宠'],
+  ]);
+  for (const picker of [primary, secondary]) {
+    assert.deepEqual(options(picker), [
+      ['crab', '螃蟹'],
+      ['cat', '小猫'],
+      ['whale', '小鲸鱼'],
+      ['dragon', '白龙'],
+    ]);
+  }
+  const preview = () =>
+    panel?.querySelectorAll('canvas').map((canvas) => {
+      assert.ok(canvas.canvasContext.marks > 0);
+      assert.equal(canvas.height, 16);
+      assert.ok(canvas.width >= 16 && canvas.width <= 20);
+      return canvas.getAttribute('aria-label');
+    });
+  assert.equal(mode.value, 'single');
+  assert.equal(secondary.disabled, true);
+  assert.equal(interactive.checked, true);
+  assert.deepEqual(preview(), ['螃蟹']);
+
+  let mascot = { ...state.config.mascot };
+  for (const [control, key, next, expected] of [
+    [mode, 'mode', 'dual', ['螃蟹', '小猫']],
+    [primary, 'primary', 'whale', ['小鲸鱼', '小猫']],
+    [secondary, 'secondary', 'dragon', ['小鲸鱼', '白龙']],
+    [mode, 'mode', 'off', []],
+  ] as const) {
+    control.value = next;
+    control.change();
+    f.assertRequest('config:patch', { mascot: { [key]: next } });
+    assert.deepEqual(preview(), expected);
+    mascot = { ...mascot, [key]: next };
+    assert.equal(secondary.disabled, mascot.mode !== 'dual');
+    f.reply({ ...state.config, mascot });
+    await flush();
+  }
+
+  interactive.checked = false;
+  interactive.change();
+  f.assertRequest('config:patch', { mascot: { interactive: false } });
+  f.reply({ ...state.config, mascot: { ...mascot, interactive: false } });
+  await flush();
+  assert.equal(interactive.checked, false);
+
+  f.modal.update({ ...state, config: { ...state.config, mascot: { ...mascot, mode: 'dual' } } });
+  assert.equal(secondary.disabled, false);
+  assert.deepEqual(preview(), ['小鲸鱼', '白龙']);
+  const requests = f.requests.length;
+  f.click('重置停靠位置');
+  assert.equal(resets, 1);
+  assert.equal(storage.get('unrelated'), 'keep');
+  assert.equal(f.requests.length, requests);
 });

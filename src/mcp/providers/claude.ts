@@ -5,6 +5,7 @@ import {
   cliPermission,
   detectCli,
   invokeCli,
+  readTokenCount,
   type CliBackendOptions,
   type CliRunOptions,
 } from './cli.ts';
@@ -32,9 +33,25 @@ function parseResult(result: Record<string, unknown>) {
     (typeof result.subtype === 'string' && result.subtype !== 'success')
   )
     throw new Error('Claude turn failed');
-  return {
+  const parsed = {
     text: typeof result.result === 'string' ? result.result : '',
     sessionId: typeof result.session_id === 'string' ? result.session_id : null,
+  };
+  if (!isRecord(result.usage)) return parsed;
+  const cachedInputTokens = readTokenCount(result.usage.cache_read_input_tokens) ?? 0;
+  const inputTokens =
+    (readTokenCount(result.usage.input_tokens) ?? 0) +
+    cachedInputTokens +
+    (readTokenCount(result.usage.cache_creation_input_tokens) ?? 0);
+  const outputTokens = readTokenCount(result.usage.output_tokens) ?? 0;
+  return {
+    ...parsed,
+    usage: {
+      inputTokens,
+      cachedInputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+    },
   };
 }
 

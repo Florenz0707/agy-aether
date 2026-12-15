@@ -9,7 +9,9 @@ import {
   cliEvents,
   cliPermission,
   detectCli,
+  emptyUsage,
   invokeCli,
+  readTokenCount,
   type CliBackendOptions,
   type CliRunOptions,
 } from './cli.ts';
@@ -63,11 +65,20 @@ export function detectCodexBackend(options: CliBackendOptions = {}) {
 function parseOutput(raw: string) {
   let sessionId: string | null = null;
   const messages: string[] = [];
+  const usage = emptyUsage();
   for (const event of cliEvents(raw)) {
     if (event.type === 'thread.started' && typeof event.thread_id === 'string')
       sessionId = event.thread_id;
     if (event.type === 'turn.failed' || event.type === 'error')
       throw new Error('Codex turn failed');
+    if (event.type === 'turn.completed' && isRecord(event.usage)) {
+      const inputTokens = readTokenCount(event.usage.input_tokens) ?? 0;
+      const outputTokens = readTokenCount(event.usage.output_tokens) ?? 0;
+      usage.inputTokens += inputTokens;
+      usage.cachedInputTokens += readTokenCount(event.usage.cached_input_tokens) ?? 0;
+      usage.outputTokens += outputTokens;
+      usage.totalTokens += readTokenCount(event.usage.total_tokens) ?? inputTokens + outputTokens;
+    }
     if (
       event.type === 'item.completed' &&
       isRecord(event.item) &&
@@ -76,7 +87,7 @@ function parseOutput(raw: string) {
     )
       messages.push(event.item.text);
   }
-  return { text: messages.join('\n'), sessionId };
+  return { text: messages.join('\n'), sessionId, usage };
 }
 
 function run(options: CliRunOptions, worker: boolean) {

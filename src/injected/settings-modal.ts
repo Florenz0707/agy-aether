@@ -5,7 +5,8 @@ import {
   type SubagentPermission,
 } from '../shared/subagents.ts';
 import { createSubagentSettings } from './subagent-settings.ts';
-import type { AetherConfig } from '../shared/config.ts';
+import type { AetherConfig, MascotId } from '../shared/config.ts';
+import { getMascotSprite, MASCOT_LABELS } from '../shared/mascot-sprites.ts';
 import type { Asset, ConfigPatch, LauncherStatus, RuntimeStatus } from '../shared/protocol.ts';
 import {
   formatPercent,
@@ -15,6 +16,8 @@ import {
   type QuotaSnapshot,
 } from '../shared/telemetry.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
+import { drawMascotFrame } from './mascot-canvas.ts';
+import { resetMascotPositions } from './mascot-position.ts';
 import { findTitlebar, findTitlebarActions } from './selectors.ts';
 
 const pages = [
@@ -26,6 +29,7 @@ const pages = [
   ['system', '系统与启动'],
   ['subagents', '外部子智能体'],
   ['effects', '光影与动效'],
+  ['mascot', '像素桌宠'],
 ] as const;
 type Page = (typeof pages)[number][0];
 
@@ -240,8 +244,10 @@ export function createSettingsModal(doc: Document): RendererModule {
     let systemLoaded = false;
     let quotaLoaded = false;
     let quotaRequest = 0;
+    let activePage: Page = 'general';
 
     function selectPage(page: Page) {
+      activePage = page;
       for (const [name, { panel, tab }] of sections) {
         panel.hidden = name !== page;
         if (name === page) tab.setAttribute('aria-current', 'true');
@@ -280,6 +286,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       }
       if (page === 'workflow') readPrismStatus();
       if (page === 'subagents') subagentSettings.load();
+      if (page === 'mascot') renderMascotPreview();
       if (page === 'system' && !systemLoaded) {
         systemLoaded = true;
         void bridge
@@ -971,6 +978,86 @@ export function createSettingsModal(doc: Document): RendererModule {
       ]),
     );
 
+    const mascotChoices = (Object.keys(MASCOT_LABELS) as MascotId[]).map(
+      (id) => [id, MASCOT_LABELS[id]] as const,
+    );
+    const mascotSelects = {
+      mode: element('select'),
+      primary: element('select'),
+      secondary: element('select'),
+    };
+    const mascotPreview = element('div', '', 'aether-settings-actions');
+    mascotPreview.setAttribute('data-aether-ui', 'mascot-preview');
+
+    function renderMascotPreview() {
+      const { mode, primary, secondary } = mascotSelects;
+      secondary.disabled = mode.value !== 'dual';
+      if (activePage !== 'mascot') return;
+      const selected =
+        mode.value === 'off'
+          ? []
+          : mode.value === 'dual'
+            ? [primary.value, secondary.value]
+            : [primary.value];
+      const canvases = selected.flatMap((value) => {
+        const id = mascotChoices.find(([key]) => key === value)?.[0];
+        if (!id) return [];
+        const canvas = element('canvas');
+        canvas.setAttribute('role', 'img');
+        canvas.setAttribute('aria-label', MASCOT_LABELS[id]);
+        drawMascotFrame(canvas, getMascotSprite(id));
+        return [canvas];
+      });
+      mascotPreview.replaceChildren(...canvases);
+    }
+
+    function mascotSelect<K extends keyof typeof mascotSelects>(
+      key: K,
+      label: string,
+      choices: readonly (readonly [AetherConfig['mascot'][K], string])[],
+    ) {
+      const select = mascotSelects[key];
+      for (const [value, name] of choices) {
+        const option = element('option', name);
+        option.value = value;
+        select.append(option);
+      }
+      const line = row(label, select);
+      bind(
+        select,
+        (config) => config.mascot[key],
+        () => choices.find(([value]) => value === select.value)?.[0] ?? state.config.mascot[key],
+        (value) => {
+          select.value = value;
+          renderMascotPreview();
+        },
+        (value) => ({ mascot: { [key]: value } }),
+      );
+      select.addEventListener('change', renderMascotPreview, { signal });
+      return line;
+    }
+
+    const mascotDock = element('div', '', 'aether-settings-row');
+    mascotDock.append(
+      mascotPreview,
+      action('重置停靠位置', () => resetMascotPositions(doc)),
+    );
+    sections.get('mascot')?.panel.append(
+      mascotSelect('mode', '显示模式', [
+        ['off', '关闭'],
+        ['single', '单宠'],
+        ['dual', '双宠'],
+      ]),
+      mascotSelect('primary', '主桌宠', mascotChoices),
+      mascotSelect('secondary', '副桌宠', mascotChoices),
+      toggle(
+        '点击互动与水平拖拽',
+        (config) => config.mascot.interactive,
+        (interactive) => ({ mascot: { interactive } }),
+      ),
+      mascotDock,
+    );
+
     dialog.append(header, body, status);
     dialog.addEventListener(
       'cancel',
@@ -1001,7 +1088,9 @@ export function createSettingsModal(doc: Document): RendererModule {
       trapTab(event: KeyboardEvent) {
         if (nativeModal) return;
         const controls = Array.from(
-          dialog.querySelectorAll<HTMLElement>('button:not(:disabled), select, input'),
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), select:not(:disabled), input:not(:disabled)',
+          ),
         ).filter((control) => !control.closest('[hidden]'));
         const first = controls[0];
         const last = controls.at(-1);

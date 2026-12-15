@@ -38,6 +38,7 @@ if (prompt === 'watchdog') {
 } else {
   console.log(JSON.stringify({ type: 'thread.started', thread_id: 'native-thread' }));
   console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Codex result ' + process.env.OPENAI_API_KEY } }));
+  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 12, cached_input_tokens: 5, output_tokens: 8 } }));
 }
 `,
     { mode: 0o700 },
@@ -109,6 +110,8 @@ test('auto-selects Codex, applies target/effort lock and ceiling, and resumes th
   const ask = await manager.ask({ prompt: 'review', target: 'claude::Other' });
   assert.equal(ask.target, 'codex::Locked-Model');
   assert.equal(ask.text, 'Codex result [redacted]');
+  const usage = { inputTokens: 12, cachedInputTokens: 5, outputTokens: 8, totalTokens: 20 };
+  assert.deepEqual(ask.usage, usage);
 
   const first = await manager.runWorker({
     prompt: 'first task',
@@ -120,6 +123,7 @@ test('auto-selects Codex, applies target/effort lock and ceiling, and resumes th
   assert.equal(first.permission, 'read-only');
   assert.equal(first.kind, 'codex');
   assert.equal(first.output, 'Codex result [redacted]');
+  assert.deepEqual(first.usage, usage);
   const file = join(paths.workersDir, first.sessionId + '.json');
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.doesNotMatch(readFileSync(file, 'utf8'), new RegExp(SECRET));
@@ -134,6 +138,7 @@ test('auto-selects Codex, applies target/effort lock and ceiling, and resumes th
   assert.equal(resumed.sessionId, first.sessionId);
   assert.notEqual(resumed.runId, first.runId);
   assert.equal(resumed.status, 'completed');
+  assert.deepEqual(resumed.usage, usage);
   const lastInvocation = JSON.parse(readFileSync(join(cwd, 'invocation.json'), 'utf8'));
   assert.ok(lastInvocation.args.includes('resume'));
   assert.ok(lastInvocation.args.includes('native-thread'));
@@ -142,6 +147,41 @@ test('auto-selects Codex, applies target/effort lock and ceiling, and resumes th
     (await reopened.runWorker({ sessionId: first.sessionId, waitOnly: true })).runId,
     resumed.runId,
   );
+});
+
+test('Claude usage reaches both ask and the persisted worker result', async (t) => {
+  const { cwd, create } = setup(t);
+  writeFileSync(
+    join(cwd, 'claude'),
+    '#!' +
+      process.execPath +
+      '\n' +
+      String.raw`
+if (process.argv[2] === '--version') {
+  console.log('claude 1.0.0');
+  process.exit();
+}
+require('node:fs').readFileSync(0, 'utf8');
+console.log(JSON.stringify({
+  type: 'result',
+  subtype: 'success',
+  result: 'Claude result',
+  session_id: 'claude-thread',
+  usage: { input_tokens: 10, cache_read_input_tokens: 7, cache_creation_input_tokens: 5, output_tokens: 4 },
+}));
+`,
+    { mode: 0o700 },
+  );
+  const manager = create();
+  const usage = { inputTokens: 22, cachedInputTokens: 7, outputTokens: 4, totalTokens: 26 };
+  const ask = await manager.ask({ prompt: 'review', target: 'claude::default' });
+  assert.equal(ask.kind, 'claude');
+  assert.deepEqual(ask.usage, usage);
+  const worker = await manager.runWorker({ prompt: 'work', target: 'claude::default' });
+  assert.equal(worker.status, 'completed');
+  assert.deepEqual(worker.usage, usage);
+  const persisted = await manager.runWorker({ sessionId: worker.sessionId, waitOnly: true });
+  assert.deepEqual(persisted.usage, usage);
 });
 
 test('Direct-API uses the first enabled model, preserves safe context, and rejects full access', async (t) => {

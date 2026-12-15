@@ -72,14 +72,14 @@ node dist/sidecar/main.mjs
 
 ### 3.2 插件安装、热重载与运维命令
 
-以下命令已随 **M1** 落地（`uninstall:local` 将在 M4 补充），用于一键部署到本机 Antigravity 插件目录（`~/.gemini/config/plugins/agy-aether`）：
+以下命令已全部就绪，用于一键部署、热重载、诊断与安全卸载本机 Antigravity 插件目录（`~/.gemini/config/plugins/agy-aether`）：
 
-| 命令                       | 状态            | 用途                                                                                                                                                     |
-| :------------------------- | :-------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm run install:local`   | 已就绪（M1/M3） | 构建并将插件清单（`plugin.json`、`mcp_config.json`、解析绝对路径的 `hooks.json`）、`skills/` 与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether` |
-| `pnpm run dev`             | 已就绪（M1）    | 先执行首次构建并将插件目录软链至本仓库，随后开启 `esbuild --watch`，保存即触发热重注入                                                                   |
-| `pnpm run doctor`          | 已就绪（M1/M3） | 检查 Node 版本、MCP/Hook 产物、供应商与 Keychain、Codex/Claude CLI、CDP 调试端口连通性、数据目录与冲突插件状态                                           |
-| `pnpm run uninstall:local` | 计划（M4）      | 从 `~/.gemini/config/plugins/agy-aether` 卸载插件（默认保留个人数据目录）                                                                                |
+| 命令                                          | 状态               | 用途                                                                                                                                                     |
+| :-------------------------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm run install:local` / `./install.sh`     | 已就绪（M1/M3/M4） | 构建并将插件清单（`plugin.json`、`mcp_config.json`、解析绝对路径的 `hooks.json`）、`skills/` 与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether` |
+| `pnpm run dev`                                | 已就绪（M1）       | 先执行首次构建并将插件目录软链至本仓库，随后开启 `esbuild --watch`，保存即触发热重注入                                                                   |
+| `pnpm run doctor`                             | 已就绪（M1/M3）    | 检查 Node 版本、MCP/Hook 产物、供应商与 Keychain、Codex/Claude CLI、CDP 调试端口连通性、数据目录与冲突插件状态                                           |
+| `pnpm run uninstall:local` / `./uninstall.sh` | 已就绪（M4）       | 从 `~/.gemini/config/plugins/agy-aether` 安全卸载插件（默认保留个人数据目录，支持 `--purge-data` 与 `--purge-launcher`，绝不触碰旧插件）                 |
 
 ---
 

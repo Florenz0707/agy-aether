@@ -26,13 +26,12 @@ import {
   type ProviderMetadata,
   type ReasoningEffort,
   type SubagentPermission,
-  type SubagentUsage,
   type WakeupCapability,
   type WorkerRunRecord,
   type WorkerStatus,
 } from '../shared/subagents.ts';
 import { detectClaudeBackend, runClaudeAsk, runClaudeWorker } from './providers/claude.ts';
-import { sensitiveCliEnvironment, type CliBackendOptions } from './providers/cli.ts';
+import { emptyUsage, sensitiveCliEnvironment, type CliBackendOptions } from './providers/cli.ts';
 import { detectCodexBackend, runCodexAsk, runCodexWorker } from './providers/codex.ts';
 import { askDirectApi, runDirectApiWorker } from './providers/direct-api.ts';
 import {
@@ -130,10 +129,6 @@ const MAX_CONTEXT = 8_000;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const MAX_WAIT_MEMBERS = 256;
 const RETAINED_RUNS = 16;
-
-function emptyUsage(): SubagentUsage {
-  return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0 };
-}
 
 function safeWait(value: number | undefined): number {
   if (value === undefined) return DEFAULT_WAIT_MS;
@@ -616,7 +611,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
         return {
           ...returnValue,
           text: scrub(result.text, target).slice(0, MAX_OUTPUT),
-          usage: emptyUsage(),
+          usage: result.usage,
           durationMs: result.durationMs,
         };
       } catch (error) {
@@ -823,6 +818,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
         result = {
           ...result,
           output: clean(answer.text).slice(0, MAX_OUTPUT),
+          usage: answer.usage,
           nativeSessionId:
             answer.sessionId && clean(answer.sessionId) === answer.sessionId
               ? answer.sessionId

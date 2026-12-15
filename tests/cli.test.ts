@@ -2,17 +2,24 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  accessSync,
+  constants,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { atomicWrite } from '../src/core/atomic-fs.ts';
 import { resolvePaths } from '../src/core/paths.ts';
+import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { tempDir, until } from './helpers.ts';
 
 test('local install, dev symlink, offline diagnostics and graceful sidecar exit', async (t) => {
@@ -144,4 +151,191 @@ test('local install, dev symlink, offline diagnostics and graceful sidecar exit'
   assert.deepEqual(await exit, [0, null]);
   assert.ok(!existsSync(paths.pid));
   assert.ok(!existsSync(relay));
+});
+
+function markDirectory(path: string) {
+  mkdirSync(path, { recursive: true });
+  const marker = join(path, 'keep.txt');
+  writeFileSync(marker, 'keep');
+  return marker;
+}
+
+function uninstallFixture(home: string) {
+  mkdirSync(home);
+  const paths = resolvePaths({}, home);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AGY_AETHER_DATA_DIR: paths.dataDir };
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, ['scripts/uninstall.mjs', ...args], { env, encoding: 'utf8' });
+  return { paths, env, run };
+}
+
+test('uninstall preserves data by default and purges data and the launcher independently', (t) => {
+  const { paths, run } = uninstallFixture(join(tempDir(t), 'home'));
+  const plugin = markDirectory(paths.pluginDir);
+  const data = markDirectory(paths.dataDir);
+  const launcher = join(paths.applicationsDir, 'Antigravity (Aether).app');
+  const aetherLauncher = markDirectory(launcher);
+  const originalLauncher = markDirectory(join(paths.applicationsDir, 'Antigravity.app'));
+  const siblingMarkers = ['agy-powertools', 'obsidian-prism'].map((name) =>
+    markDirectory(join(dirname(paths.pluginDir), name)),
+  );
+
+  const help = run('--help');
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--purge-data[\s\S]*--purge-launcher/);
+  const unknown = run('--unknown', '--purge-data', '--purge-launcher');
+  assert.equal(unknown.status, 2, unknown.stderr);
+  assert.equal(readFileSync(plugin, 'utf8'), 'keep');
+  assert.equal(readFileSync(data, 'utf8'), 'keep');
+  assert.equal(readFileSync(aetherLauncher, 'utf8'), 'keep');
+
+  const removed = run();
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.ok(!existsSync(paths.pluginDir));
+  assert.equal(readFileSync(data, 'utf8'), 'keep');
+  assert.equal(readFileSync(aetherLauncher, 'utf8'), 'keep');
+
+  const purged = run('--purge-data');
+  assert.equal(purged.status, 0, purged.stderr);
+  assert.ok(!existsSync(paths.dataDir));
+  assert.equal(readFileSync(aetherLauncher, 'utf8'), 'keep');
+
+  markDirectory(paths.dataDir);
+  const removedLauncher = run('--purge-launcher');
+  assert.equal(removedLauncher.status, 0, removedLauncher.stderr);
+  assert.ok(!existsSync(launcher));
+  for (const marker of [data, originalLauncher, ...siblingMarkers])
+    assert.equal(readFileSync(marker, 'utf8'), 'keep');
+});
+
+test('uninstall removes only the plugin symlink and rejects symlinked ancestor directories', (t) => {
+  const root = tempDir(t);
+  const { paths, run } = uninstallFixture(join(root, 'home'));
+  const plugins = dirname(paths.pluginDir);
+  const neighbor = join(plugins, 'obsidian-prism');
+  const marker = markDirectory(neighbor);
+  symlinkSync(neighbor, paths.pluginDir, 'dir');
+  assert.ok(lstatSync(paths.pluginDir).isSymbolicLink());
+  const removed = run();
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.equal(lstatSync(paths.pluginDir, { throwIfNoEntry: false }), undefined);
+  assert.equal(readFileSync(marker, 'utf8'), 'keep');
+
+  symlinkSync(join(root, 'missing'), paths.pluginDir, 'dir');
+  const removedDangling = run();
+  assert.equal(removedDangling.status, 0, removedDangling.stderr);
+  assert.equal(lstatSync(paths.pluginDir, { throwIfNoEntry: false }), undefined);
+
+  const other = join(root, 'unrelated');
+  const unrelatedLauncher = markDirectory(join(other, 'Antigravity (Aether).app'));
+  symlinkSync(other, paths.applicationsDir, 'dir');
+  const plugin = markDirectory(paths.pluginDir);
+  const rejected = run('--purge-launcher');
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.equal(readFileSync(unrelatedLauncher, 'utf8'), 'keep');
+  assert.equal(readFileSync(plugin, 'utf8'), 'keep');
+
+  const redirected = uninstallFixture(join(root, 'redirected-home'));
+  const targetMarker = markDirectory(join(other, 'agy-aether'));
+  const redirectedPlugins = dirname(redirected.paths.pluginDir);
+  mkdirSync(dirname(redirectedPlugins), { recursive: true });
+  symlinkSync(other, redirectedPlugins, 'dir');
+  const refused = redirected.run();
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.equal(readFileSync(targetMarker, 'utf8'), 'keep');
+});
+
+test('purge honors dedicated Aether data overrides and preserves unrelated directories', (t) => {
+  const root = tempDir(t);
+  const home = join(root, 'home');
+  const { paths, env } = uninstallFixture(home);
+  let dataRoot = root;
+  if (process.platform === 'darwin') {
+    dataRoot = mkdtempSync('/tmp/aether-cli-');
+    t.after(() => rmSync(dataRoot, { recursive: true, force: true }));
+  }
+  const dataDir = resolvePaths(
+    { AGY_AETHER_DATA_DIR: join(dataRoot, 'aether-data') },
+    home,
+  ).dataDir;
+  const defaultMarker = markDirectory(paths.dataDir);
+  const plugin = markDirectory(paths.pluginDir);
+  const neighbor = join(dirname(paths.pluginDir), 'agy-powertools');
+  const neighborMarker = markDirectory(neighbor);
+  const sidecarData = dirname(paths.dataDir);
+  const otherData = markDirectory(join(sidecarData, 'obsidian-prism'));
+  writeFileSync(join(sidecarData, 'config.json'), JSON.stringify(DEFAULT_CONFIG));
+  const unrelated = join(home, 'Documents');
+  const document = markDirectory(unrelated);
+  writeFileSync(join(unrelated, 'config.json'), JSON.stringify(DEFAULT_CONFIG));
+  for (const rejectedPath of [dirname(home), neighbor, sidecarData, unrelated]) {
+    const rejected = spawnSync(process.execPath, ['scripts/uninstall.mjs', '--purge-data'], {
+      env: { ...env, AGY_AETHER_DATA_DIR: rejectedPath },
+      encoding: 'utf8',
+    });
+    assert.equal(rejected.status, 1, rejected.stderr);
+    for (const marker of [defaultMarker, plugin, neighborMarker, otherData, document])
+      assert.equal(readFileSync(marker, 'utf8'), 'keep');
+  }
+
+  mkdirSync(dataDir);
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify(DEFAULT_CONFIG));
+  writeFileSync(join(dataDir, 'custom.css'), '');
+  writeFileSync(join(dataDir, 'export.json'), '{}');
+  const purged = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      "import { uninstall } from './scripts/uninstall.mjs'; uninstall({ purgeData: true });",
+    ],
+    { env: { ...env, AGY_AETHER_DATA_DIR: dataDir }, encoding: 'utf8' },
+  );
+  assert.equal(purged.status, 0, purged.stderr);
+  assert.ok(!existsSync(dataDir));
+  assert.ok(!existsSync(paths.pluginDir));
+  assert.equal(readFileSync(defaultMarker, 'utf8'), 'keep');
+  assert.equal(readFileSync(neighborMarker, 'utf8'), 'keep');
+});
+
+test('shell installers are executable, provide help and delegate from the repository root', (t) => {
+  if (process.platform === 'win32') return;
+  const root = tempDir(t);
+  const { paths, env } = uninstallFixture(join(root, 'home'));
+  const shellEnv = {
+    ...env,
+    PATH: [root, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+    AETHER_TEST_PNPM_CALL: join(root, 'pnpm-call'),
+  };
+  writeFileSync(
+    join(root, 'pnpm'),
+    '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$AETHER_TEST_PNPM_CALL"\n',
+    { mode: 0o755 },
+  );
+  function shell(file: string, ...args: string[]) {
+    return spawnSync(resolve(file), args, { cwd: root, env: shellEnv, encoding: 'utf8' });
+  }
+  for (const file of ['install.sh', 'uninstall.sh']) {
+    accessSync(resolve(file), constants.X_OK);
+    const check = shell(file, '--help');
+    assert.equal(check.status, 0, check.stderr);
+    assert.match(check.stdout, /用法/);
+  }
+  const rejected = shell('install.sh', '--unknown');
+  assert.equal(rejected.status, 2, rejected.stderr);
+  const installed = shell('install.sh');
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(
+    readFileSync(shellEnv.AETHER_TEST_PNPM_CALL, 'utf8'),
+    `${realpathSync(resolve('.'))}\nrun\ninstall:local\n`,
+  );
+  assert.match(installed.stdout, /重启 Antigravity/);
+
+  markDirectory(paths.pluginDir);
+  markDirectory(paths.dataDir);
+  const launcher = join(paths.applicationsDir, 'Antigravity (Aether).app');
+  markDirectory(launcher);
+  const removed = shell('uninstall.sh', '--purge-data', '--purge-launcher');
+  assert.equal(removed.status, 0, removed.stderr);
+  for (const path of [paths.pluginDir, paths.dataDir, launcher]) assert.ok(!existsSync(path));
 });

@@ -35,6 +35,10 @@
   - 扩展 `src/injected/selectors.ts` 并新增 `src/injected/activity-signal.ts`，统一收口主页/对话视图判定、运行与审批信号、侧栏运行/审批会话行状态、`visibilitychange`/`focus`/`blur`/`prefers-reduced-motion` 可见性调度及防死循环 `MutationObserver`；
   - 新增 `src/injected/ambient-backdrop.ts`（主页 CSS 径向微光 + 主页/对话页轻量 Canvas 2D 字符点阵波纹，衰减归零或失焦/隐藏即自动停止 `rAF` 归零 0 FPS）与 `src/injected/working-glow.ts`（1.75px 流动渐变细边框 + 柔和外光晕 6 套配色与速度调节、侧栏 3 种流光样式、等待审批双处同步琥珀呼吸态、空闲 600ms 平滑淡出并零残留清理）；
   - 在 `src/injected/index.ts` 接入共享信号与光影模块生命周期，并在 `src/injected/settings-modal.ts` 新增第 8 页「光影与动效」（零 `innerHTML`），完整对齐 Antigravity 2.35.1 宿主 DOM（`overview-panel-host`、`.surface-composer` 圆角外壳、`aria-hidden` 装饰性状态点/加载指示器与等宽字符波纹），单元测试扩展至 237 项。
+- 完成 **M4.2** 4 角色原创像素桌宠、「像素桌宠」设置页与安装/卸载脚本闭环：
+  - 新增纯像素精灵模块 `src/shared/mascot-sprites.ts`（100% 原创 4 角色 `crab` 螃蟹 / `cat` 小猫 / `whale` 小鲸鱼 / `dragon` 白龙，覆盖全部 8 种运行态多帧动画与中文状态文案）；
+  - 新增 `src/injected/mascot-canvas.ts`、`mascot-position.ts` 与 `mascot-rig.ts`（贴合输入框顶边沿停驻、整数倍像素渲染与窄屏自适应、按状态节拍绘制且隐藏/失焦/减弱动态效果自动 0 FPS 停绘、点击弹跳与 1.8s 纯文本状态微气泡、水平拖拽防重叠与 `localStorage` 记忆、双击与设置复位及零残留卸载），在 `src/injected/index.ts` 接入生命周期并在 `src/injected/settings-modal.ts` 新增第 9 页「像素桌宠」（静态像素预览 + 重置停靠位置，零 `innerHTML`）；
+  - 新增 `scripts/uninstall.mjs`、`package.json` `uninstall:local` 脚本与根目录可执行脚本 `install.sh` / `uninstall.sh`（默认仅卸载插件目录并保留个人数据，支持 `--purge-data` 与 `--purge-launcher` 按需清理且绝不触碰 `agy-powertools` / `obsidian-prism`），单元测试扩展至 253 项，M4 全部代码切片交付完毕。
 
 ### 变更
 
@@ -54,3 +58,4 @@
   - `src/injected/selectors.ts` 与 `src/injected/partitions-ui.ts` 完整适配 Antigravity 2.x 真实虚拟化侧栏（`conversation-list-sidebar`、`project-header-container`、`data-sidebar-section-drop-id`、`data-project-label`、`data-index`），避免误挂载到空 `sidebar-navigation-items` 导致「归组项目」按钮禁用；虚拟列表模式下不移动宿主 DOM 节点，通过 CSS Flex + `order` 将项目标题与其下属会话行整体分组排序与折叠，并保持末尾 `standalone` 独立对话区顺位及卸载零残留还原。单元测试扩展至 152 项。
 - 修复用户消息气泡着色在 Antigravity 原生样式下未生效的问题：为根元素切换 `data-aether-user-bubble` 属性并提升选择器权重与 `!important` 背景/边框混色规则（带 CSS 变量回退，停用或卸载时零残留清理）。
 - 修复 Direct-API 工作区工具 `run_command` 在真实 macOS `sandbox-exec` 环境下因缺少 `file-map-executable`、`file-read-metadata`、`/` 与 `/private/var/db/dyld` 只读规则导致子进程触发 `SIGABRT` 的问题。
+- 修复外部子智能体 Codex CLI 与 Claude Code CLI 适配器未解析 `token_usage` 的问题：`src/mcp/providers/codex.ts` 累加 `turn.completed` 事件 `usage`、`src/mcp/providers/claude.ts` 解析 `result.usage`（含缓存读取与创建 Token），并由 `src/mcp/worker-manager.ts` 在 `aether_ask` 与 `aether_worker_run` 中完整回传。

@@ -16,6 +16,7 @@
     "format:check": "prettier --check .",
     "test": "pnpm run build && node --experimental-strip-types --test tests/*.test.ts",
     "install:local": "pnpm run build && node scripts/install.mjs",
+    "uninstall:local": "node scripts/uninstall.mjs",
     "dev": "node scripts/dev.mjs --watch",
     "doctor": "node --experimental-strip-types scripts/doctor.mjs"
   },
