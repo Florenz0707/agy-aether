@@ -49,7 +49,7 @@ pre-commit run --all-files
 
 > 约定 CLI 退出码：`0` 成功，`1` 运行/连接/执行失败，`2` 参数或配置校验错误。
 
-### 3.1 当前已就绪命令（Day-0 基线）
+### 3.1 开发构建与测试命令
 
 | 命令                         | 用途                                                 |
 | :--------------------------- | :--------------------------------------------------- |
@@ -74,12 +74,12 @@ node dist/sidecar/main.mjs
 
 以下命令已全部就绪，用于一键部署、热重载、诊断与安全卸载本机 Antigravity 插件目录（`~/.gemini/config/plugins/agy-aether`）：
 
-| 命令                                          | 状态               | 用途                                                                                                                                                     |
-| :-------------------------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm run install:local` / `./install.sh`     | 已就绪（M1/M3/M4） | 构建并将插件清单（`plugin.json`、`mcp_config.json`、解析绝对路径的 `hooks.json`）、`skills/` 与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether` |
-| `pnpm run dev`                                | 已就绪（M1）       | 先执行首次构建并将插件目录软链至本仓库，随后开启 `esbuild --watch`，保存即触发热重注入                                                                   |
-| `pnpm run doctor`                             | 已就绪（M1/M3）    | 检查 Node 版本、MCP/Hook 产物、供应商与 Keychain、Codex/Claude CLI、CDP 调试端口连通性、数据目录与冲突插件状态                                           |
-| `pnpm run uninstall:local` / `./uninstall.sh` | 已就绪（M4）       | 从 `~/.gemini/config/plugins/agy-aether` 安全卸载插件（默认保留个人数据目录，支持 `--purge-data` 与 `--purge-launcher`，绝不触碰旧插件）                 |
+| 命令                                          | 状态   | 用途                                                                                                                                                     |
+| :-------------------------------------------- | :----- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm run install:local` / `./install.sh`     | 已就绪 | 构建并将插件清单（`plugin.json`、`mcp_config.json`、解析绝对路径的 `hooks.json`）、`skills/` 与 `dist/` 同步安装到 `~/.gemini/config/plugins/agy-aether` |
+| `pnpm run dev`                                | 已就绪 | 先执行首次构建并将插件目录软链至本仓库，随后开启 `esbuild --watch`，保存即触发热重注入                                                                   |
+| `pnpm run doctor`                             | 已就绪 | 检查 Node 版本、MCP/Hook 产物、供应商与 Keychain、Codex/Claude CLI、CDP 调试端口连通性、数据目录与冲突插件状态                                           |
+| `pnpm run uninstall:local` / `./uninstall.sh` | 已就绪 | 从 `~/.gemini/config/plugins/agy-aether` 安全卸载插件（默认保留个人数据目录，支持 `--purge-data` 与 `--purge-launcher`，绝不触碰旧插件）                 |
 
 ---
 
@@ -87,7 +87,7 @@ node dist/sidecar/main.mjs
 
 ### 4.1 首次启用与替换旧插件
 
-1. 执行本地安装（M1 落地后执行 `pnpm run install:local` 或 `pnpm run dev`）。
+1. 执行本地安装（运行 `./install.sh` 或 `pnpm run install:local`；开发联调可运行 `pnpm run dev`）。
 2. 打开 Antigravity 的 **Customizations / Plugins** 页面：
    - 手动停用旧插件 `agy-powertools` 与 `obsidian-prism`（本插件不主动卸载或修改旧插件文件，便于随时回退）；
    - 确认 `agy-aether` 处于启用状态。
@@ -113,7 +113,7 @@ open -a "/Applications/Antigravity.app" --args --remote-debugging-port=0
 cat "$HOME/Library/Application Support/Antigravity/DevToolsActivePort"
 ```
 
-- **查看 Sidecar 日志**（M1 落地后写入数据目录）：
+- **查看 Sidecar 日志**（写入运行期数据目录）：
 
 ```sh
 tail -f "$HOME/.gemini/antigravity/sidecar_data/agy-aether/sidecar.log"

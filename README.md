@@ -28,9 +28,15 @@
 agy-aether/
 ├── AGENTS.md                 # AI Agent 协作与工程规范
 ├── CHANGE.md                 # 变更日志（未发布区 + 发版归档）
+├── COMPOSE.md                # 使用、启动与部署指南
 ├── plugin.json               # Antigravity 插件清单
-├── docs/                     # 核心设计文档（spec / architecture / workflow / roadmap）
-├── scripts/                  # 构建、安装与开发热重载脚本
+├── mcp_config.json           # 外部子智能体 MCP Server 注册清单
+├── hooks.json                # PreToolUse 响应式唤醒 Hook 配置
+├── install.sh / uninstall.sh # macOS 一键安装与安全卸载入口脚本
+├── sidecars/aether/          # Antigravity Sidecar 启动清单
+├── skills/                   # 插件内置 Skills（branch-session / external-subagent）
+├── docs/                     # 核心设计文档（spec / architecture / workflow / roadmap / m*-plan）
+├── scripts/                  # 构建、安装、卸载、诊断与开发热重载脚本
 ├── src/
 │   ├── shared/               # 纯类型、配置 Schema、像素精灵与无副作用工具
 │   ├── core/                 # 本地数据解析、持久化、Keychain 与领域服务

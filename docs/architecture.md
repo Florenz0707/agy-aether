@@ -49,40 +49,59 @@ flowchart LR
 
 ```text
 src/
-├── shared/          # L0：纯类型、AetherConfig Schema、常量、格式化纯函数（无 Node/DOM 依赖）
+├── shared/          # L0：纯类型、配置 Schema、协议契约、光影/桌宠纯函数（无 Node/DOM 依赖）
+│   ├── config.ts            # AetherConfig Schema、默认值与严格合并校验
+│   ├── protocol.ts          # Sidecar <-> Injected 双向 RPC 协议与类型守卫
+│   ├── telemetry.ts         # 配额快照、上下文拆解与单轮遥测纯类型
+│   ├── subagents.ts         # 外部子智能体后端/供应商契约与脱敏工具
+│   ├── effects.ts           # ActivityPhase 状态机、波纹衰减、流光配色与桌宠定位纯函数
+│   └── mascot-sprites.ts    # 4 角色原创像素精灵矩阵（螃蟹/小猫/小鲸鱼/白龙）与状态文案
 ├── core/            # L1：数据与领域服务（仅依赖 shared + Node 内置模块）
-│   ├── atomic-fs.ts         # 原子写盘、文件监听防抖、路径解析
+│   ├── atomic-fs.ts         # 原子写盘、PID 单实例锁、文件监听防抖、路径解析
 │   ├── config-store.ts      # config.json 读写与校验合并
-│   ├── partitions-store.ts  # 项目分区持久化 + obsidian-prism 迁移导入
+│   ├── partitions-store.ts  # 项目分区持久化 + obsidian-prism 自动/手动迁移导入
 │   ├── assets-store.ts      # custom.css / custom-i18n.json / 本机字体枚举
-│   ├── transcript-parser.ts # 本地 transcript.jsonl 解析、单轮统计、上下文与速度估算
-│   ├── quota-client.ts      # 本地 LS Connect RPC 查询 5h / 周配额快照
-│   ├── branch-service.ts    # 会话截断与分支会话创建逻辑
-│   └── keychain.ts          # macOS Keychain 密钥存取（跨平台降级 0600 文件）
+│   ├── conversation-db.ts   # 基于 node:sqlite + Protobuf 的会话库只读解析
+│   ├── transcript-parser.ts # transcript.jsonl 增量解析与 SQLite 双源上下文/单轮聚合
+│   ├── quota-client.ts      # 宿主配额上报持久化 + 本地 LS Connect RPC 兜底
+│   ├── branch-service.ts    # 会话已完成轮次索引解析与分支步骤映射
+│   ├── keychain.ts          # macOS Keychain 密钥存取（stdin 写入，降级 0600 文件）
+│   └── providers-store.ts   # Direct-API 供应商元数据管理、回滚与脱敏导出
 ├── cdp/             # L2：CDP 传输与宿主接管（依赖 shared + core）
 │   ├── port-discovery.ts    # DevToolsActivePort 探测与健康检查
 │   ├── cdp-client.ts        # 轻量原生 WebSocket CDP 客户端（Node 22+ 内置 WebSocket）
 │   ├── target-fsm.ts        # 窗口 Target 生命周期状态机（Attach / Inject / Reload 恢复）
-│   └── macos-launcher.ts    # macOS 冷启动自动带参重启协调 + 直启 App 生成
+│   ├── macos-launcher.ts    # macOS 冷启动自动带参重启协调 + 直启 App 生成
+│   └── fork-session.ts      # CDP 主窗口分支路由与独立 CLI 入口
 ├── injected/        # L2（Browser）：渲染端模块（仅依赖 shared + Browser API）
 │   ├── bridge.ts            # 与 Sidecar 的 Runtime.addBinding / evaluate 双向 RPC 通道
-│   ├── selectors.ts         # 集中维护的宿主 DOM 锚点与容错探测表
-│   ├── style-engine.ts      # 紧凑排版、中/英/代码三分离字体栈、custom.css 动态挂载
+│   ├── selectors.ts         # 集中维护的宿主 DOM 锚点、React Fiber 与容错探测表
+│   ├── font-css.ts          # @font-face + unicode-range 中英分流与终端排除 CSS 生成
+│   ├── font-enumerator.ts   # queryLocalFonts 优先 + Sidecar 回退系统字体检索
+│   ├── style-engine.ts      # 紧凑排版、用户气泡着色、三分离字体栈、custom.css 挂载
+│   ├── i18n-dict.ts         # 简体中文高频词典、复合步骤正则与本地覆盖词典合并
 │   ├── i18n-engine.ts       # 简体中文 MutationObserver 汉化（严格跳过聊天正文与代码块）
-│   ├── settings-modal.ts    # 原生风格内嵌设置弹窗（统一配置入口）
+│   ├── host-quota.ts        # 宿主 React/Redux 配额采集桥接
+│   ├── subagent-settings.ts # 设置弹窗「外部子智能体」分页（零明文密钥回显）
+│   ├── settings-modal.ts    # 原生 Shadow DOM 内嵌设置弹窗（9 分类统一配置入口）
 │   ├── telemetry-ui.ts      # 输入框旁配额双环/上下文圆环/速度缓存浮窗 + 每轮底栏
-│   ├── partitions-ui.ts     # 侧栏项目分区 DOM 编排、折叠、右键与拖拽
+│   ├── partitions-ui.ts     # 虚拟化侧栏项目分区 DOM 编排、折叠、右键与拖拽
 │   ├── session-actions.ts   # 回复栏「分支会话」按钮 + 用户消息「原位编辑」控制器
-│   ├── ambient-backdrop.ts  # 主页背景微光 + 主页/对话页轻量字符波纹场（Canvas/WebGL2）
+│   ├── activity-signal.ts   # 共享运行态/审批态/可见性统一调度信号
+│   ├── ambient-backdrop.ts  # 主页背景微光 + 主页/对话页轻量字符波纹场（Canvas 2D）
 │   ├── working-glow.ts      # 工作输入框流光 + 侧栏进行中/等待审批流光
+│   ├── mascot-canvas.ts     # 整数倍像素网格 Canvas 渲染器
+│   ├── mascot-position.ts   # 桌宠水平停靠定位与 localStorage 持久化
 │   └── mascot-rig.ts        # 输入框上方像素桌宠引擎（4 角色、单/双宠、状态机、拖拽）
 ├── mcp/             # L2：外部子智能体（依赖 shared + core）
-│   ├── server.ts            # stdio JSON-RPC MCP Server（4 个外部子智能体工具）
-│   ├── worker-manager.ts    # 异步 Worker 生命周期、并发等待与结果汇总
-│   ├── providers/           # Codex CLI / Claude Code CLI / Direct-API 适配器
+│   ├── server.ts            # stdio JSON-RPC 2.0 MCP Server（4 个外部子智能体工具）
+│   ├── worker-manager.ts    # 异步 Worker 生命周期、并发等待、token 用量与结果汇总
+│   ├── providers/           # Codex CLI / Claude Code CLI / Direct-API 适配器与工具沙箱
+│   ├── wakeup-state.ts      # PreToolUse 所有权认领与 Sidecar 唤醒发现状态
+│   ├── wakeup.ts            # 按 batchId 合并的原生唤醒中继客户端
 │   └── wakeup-hook.ts       # PreToolUse 响应式唤醒 Hook 脚本
 └── sidecar/         # L3：Sidecar 常驻进程装配入口（仅单向编排上述模块）
-    └── main.ts              # 启动加载配置 -> 启动 CDP 守护 -> 注册桥接 RPC -> 优雅退出
+    └── main.ts              # 启动加载配置 -> CDP 守护 -> 桥接 RPC -> 唤醒中继 -> 优雅退出
 ```
 
 ---
@@ -114,13 +133,14 @@ src/
 
 ---
 
-## 4. 构建产物与插件清单规划
+## 4. 构建产物与插件清单
 
-随着里程碑推进，`scripts/build.mjs` 将输出以下零依赖产物，并由 `scripts/install.mjs` 同步到 `~/.gemini/config/plugins/agy-aether/`：
+`scripts/build.mjs` 输出以下零运行时依赖产物，并由 `scripts/install.mjs`（或 `./install.sh`）同步到 `~/.gemini/config/plugins/agy-aether/`，同时提供 `scripts/uninstall.mjs`（或 `./uninstall.sh`）执行安全卸载：
 
 - `plugin.json`：Antigravity 插件元数据清单
 - `sidecars/aether/sidecar.json` + `dist/sidecar/main.mjs`：常驻 Sidecar
 - `dist/injected/bundle.js`：浏览器注入单文件产物（由 Sidecar 按版本哈希注入）
+- `dist/cli/fork-session.mjs`：供 `branch-session` Skill 调用的独立分支会话 CLI
 - `mcp_config.json` + `dist/mcp/server.mjs`：外部子智能体 MCP Server
 - `hooks.json` + `dist/mcp/wakeup-hook.mjs`：响应式唤醒 Hook
 - `skills/branch-session/SKILL.md` 与 `skills/external-subagent/SKILL.md`
