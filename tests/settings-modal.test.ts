@@ -9,6 +9,7 @@ import {
   decodeRequest,
   type RpcRequest,
   type RpcResults,
+  VERSION,
 } from '../src/shared/protocol.ts';
 import {
   EMPTY_QUOTA,
@@ -67,24 +68,42 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     assert.ok(mounted);
     return mounted.shadowRoot ?? mounted;
   }
-  function click(label: string, tag = 'button') {
-    const control = root()
-      .querySelectorAll(tag)
-      .find((node) => node.textContent === label);
-    assert.ok(control, `Missing control: ${label}`);
-    control.click();
-    return control;
+  function click(label: string) {
+    const button = root()
+      .querySelectorAll('button')
+      .find((node) => node.innerText === label || node.getAttribute('aria-label') === label);
+    assert.ok(button, `Missing button: ${label}`);
+    button.click();
+    return button;
   }
-  function control(label: string, tag = 'input') {
-    const name = root()
-      .querySelectorAll('label')
-      .find((node) => node.textContent === label);
-    assert.ok(name);
-    const input = root()
-      .querySelectorAll(tag)
-      .find((node) => node.id === name.htmlFor);
-    assert.ok(input);
-    return input;
+  function control(label: string, selector = 'button, input') {
+    const node = root()
+      .querySelectorAll(selector)
+      .find((candidate) => candidate.getAttribute('aria-label') === label);
+    assert.ok(node, `Missing control: ${label}`);
+    return node;
+  }
+  function choices(label: string) {
+    const group = root()
+      .querySelectorAll('[role="radiogroup"]')
+      .find((candidate) => candidate.getAttribute('aria-label') === label);
+    if (group) return group.querySelectorAll('[role="radio"]');
+    const anchor = control(label, '[role="combobox"]');
+    const list = root().querySelector('#' + anchor.getAttribute('aria-controls'));
+    assert.ok(list, `Missing listbox: ${label}`);
+    return list.querySelectorAll('[role="option"]');
+  }
+  function choose(label: string, value: string) {
+    const options = choices(label);
+    const choice = options.find((candidate) => candidate.textContent === value);
+    assert.ok(choice, `Missing choice: ${label} / ${value}`);
+    if (choice.getAttribute('role') === 'option') {
+      const anchor = control(label, '[role="combobox"]');
+      anchor.focus();
+      anchor.click();
+      assert.equal(anchor.getAttribute('aria-expanded'), 'true');
+    }
+    choice.click();
   }
   function assertRequest(method: RpcRequest['method'], params?: unknown) {
     const last = requests.at(-1);
@@ -99,6 +118,8 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     root,
     click,
     control,
+    choices,
+    choose,
     requests,
     assertRequest,
     fontReads: () => fontReads,
@@ -113,12 +134,19 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
       assert.ok(request);
       bridge.handleDownstream({ id: request.id, ok: true, result });
     },
-    fail() {
-      const request = requests.at(-1);
+    fail(request = requests.at(-1)) {
       assert.ok(request);
       bridge.handleDownstream({ id: request.id, ok: false, error: 'Request failed' });
     },
   };
+}
+
+function checked(control: ReturnType<ReturnType<typeof fixture>['control']>) {
+  return control.getAttribute('aria-checked') === 'true';
+}
+
+function loading(button: ReturnType<ReturnType<typeof fixture>['click']>) {
+  return button.getAttribute('data-loading');
 }
 
 const flush = async () => {
@@ -132,8 +160,16 @@ test('reuses one titlebar trigger, follows late anchors, and removes all event a
   f.mount();
   const trigger = f.trigger();
   assert.ok(trigger);
+  const crest = trigger.querySelector('svg');
+  assert.equal(crest?.getAttribute('width'), '19');
+  assert.equal(crest?.getAttribute('height'), '19');
+  assert.ok(crest?.querySelector('circle')?.getAttribute('class') === 'aether-crest-core');
+  assert.doesNotMatch(trigger.innerText, /⚙/);
+  assert.equal(trigger.getAttribute('data-variant'), 'ghost');
+  assert.equal(trigger.getAttribute('data-size'), 'icon');
   assert.equal(trigger.parentNode, f.doc.body);
   assert.match(trigger.style.cssText, /position:fixed/);
+  assert.equal(trigger.style.insetInlineEnd, '12px');
 
   const titlebar = f.doc.createElement('header');
   titlebar.setAttribute('role', 'banner');
@@ -150,7 +186,7 @@ test('reuses one titlebar trigger, follows late anchors, and removes all event a
   f.mutation({ type: 'childList', target: titlebar, addedNodes: [actions] });
   f.deliver();
   assert.equal(trigger.parentNode, actions);
-  assert.doesNotMatch(trigger.style.cssText, /position:fixed/);
+  assert.equal(trigger.style.cssText, 'flex:none;');
 
   actions.setAttribute('aria-label', '窗口操作');
   f.mutation({ type: 'attributes', target: actions, attributeName: 'aria-label' });
@@ -205,6 +241,75 @@ test('reuses one titlebar trigger, follows late anchors, and removes all event a
   assert.notEqual(f.trigger(), trigger);
 });
 
+test('mounts first in the nearest horizontal titlebar actions group when it has no semantic anchor', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const row = f.doc.createElement('div');
+  const actions = f.doc.createElement('div');
+  const column = f.doc.createElement('div');
+  const native = f.doc.createElement('button');
+  row.rect = { left: 0, top: 0, right: 1200, bottom: 50, width: 1200, height: 50 };
+  actions.rect = { left: 1040, top: 4, right: 1190, bottom: 42, width: 150, height: 38 };
+  column.rect = native.rect = {
+    left: 1150,
+    top: 8,
+    right: 1182,
+    bottom: 40,
+    width: 32,
+    height: 32,
+  };
+  column.append(native);
+  actions.append(column);
+  row.append(actions);
+  f.doc.body.append(row);
+  Object.assign(f.window, {
+    getComputedStyle: (node: typeof row) => ({
+      display: node === native ? 'block' : 'flex',
+      flexDirection: node === column ? 'column' : 'row',
+    }),
+  });
+
+  f.mount();
+  const trigger = f.trigger();
+  assert.ok(trigger);
+  assert.equal(trigger.parentNode, actions);
+  assert.equal(actions.firstElementChild, trigger);
+  assert.equal(trigger.nextSibling, column);
+  assert.equal(trigger.style.cssText, 'flex:none;');
+});
+
+test('fixed trigger clears visible host buttons and recomputes the inset after resize', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const left = f.doc.createElement('button');
+  const right = f.doc.createElement('div');
+  right.setAttribute('role', 'button');
+  left.rect = { left: 1060.5, top: 8, right: 1092.5, bottom: 40, width: 32, height: 32 };
+  right.rect = { left: 1140, top: 10, right: 1172, bottom: 42, width: 32, height: 32 };
+  const hidden = f.doc.createElement('button');
+  hidden.hidden = true;
+  hidden.rect = { left: 940, top: 10, right: 972, bottom: 42, width: 32, height: 32 };
+  const injected = f.doc.createElement('div');
+  injected.setAttribute('data-aether-ui', 'other-feature');
+  const injectedButton = f.doc.createElement('button');
+  injectedButton.rect = { left: 900, top: 10, right: 932, bottom: 42, width: 32, height: 32 };
+  injected.append(injectedButton);
+  f.doc.body.append(left, right, hidden, injected);
+  f.mount();
+  const trigger = f.trigger();
+  assert.ok(trigger);
+  assert.equal(trigger.parentNode, f.doc.body);
+  assert.equal(trigger.style.insetInlineEnd, '148px');
+
+  trigger.rect = left.rect;
+  left.hidden = true;
+  f.window.dispatchEvent(new Event('resize'));
+  assert.equal(trigger.style.insetInlineEnd, '68px');
+  right.rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  f.window.dispatchEvent(new Event('resize'));
+  assert.equal(trigger.style.insetInlineEnd, '12px');
+});
+
 test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallback', (t) => {
   const f = fixture({ platform: 'Linux x86_64', shadow: false, nativeDialog: false });
   t.after(f.close);
@@ -216,13 +321,17 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   f.key({ key: '<', code: 'Comma', shiftKey: true, ctrlKey: true });
   assert.equal(f.root(), f.host());
   assert.equal(f.root().querySelector('dialog')?.getAttribute('aria-modal'), 'true');
-  assert.equal(f.root().querySelectorAll('nav')[0]?.children.length, 9);
+  const nav = f.root().querySelector('nav');
+  const first = nav?.querySelector('button');
+  assert.ok(first);
+  assert.equal(nav?.querySelectorAll('button').length, 9);
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), '关闭设置');
+  first.focus();
   assert.equal(f.key({ key: 'Tab', shiftKey: true }).defaultPrevented, true);
-  assert.equal(f.doc.activeElement?.textContent, '在 Finder 中显示');
+  assert.equal(f.doc.activeElement?.innerText, '在 Finder 中显示');
   assert.equal(f.key({ key: 'Tab' }).defaultPrevented, true);
-  assert.equal(f.doc.activeElement?.getAttribute('aria-label'), '关闭设置');
-  f.click('×');
+  assert.equal(f.doc.activeElement, first);
+  f.click('关闭设置');
   assert.equal(f.host(), null);
 });
 
@@ -232,21 +341,52 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   f.mount();
   f.trigger()?.click();
   const nav = f.root().querySelector('nav');
+  const tabs = nav?.querySelectorAll('button') ?? [];
   assert.deepEqual(
-    nav?.children.map((node) => node.textContent),
+    nav?.querySelectorAll('.aether-settings-nav-title').map((node) => node.textContent),
+    ['界面与外观', '数据与工作流', '动效与桌宠', '扩展与系统'],
+  );
+  assert.deepEqual(
+    tabs.map((node) => node.innerText),
     [
       '常规与汉化',
       '字体与排版',
       '自定义样式',
-      '遥测与指标',
+      '遥测与仪表盘',
       '工作流与分区',
-      '系统与启动',
-      '外部子智能体',
-      '光影与动效',
+      '光影与波纹',
       '像素桌宠',
+      '外部子智能体',
+      '系统与启动',
     ],
   );
-  assert.equal(nav?.children[0]?.getAttribute('aria-current'), 'true');
+  assert.ok(tabs.every((tab) => tab.querySelector('svg')));
+  assert.equal(tabs[0]?.getAttribute('aria-current'), 'true');
+  const brand = f.root().querySelector('.aether-settings-brand');
+  assert.ok(brand?.querySelector('circle')?.getAttribute('class') === 'aether-crest-core');
+  assert.equal(brand?.innerText, `Aetherv${VERSION}`);
+  const dialog = f.root().querySelector('dialog');
+  const cssText = f.root().querySelector('style')?.textContent ?? '';
+  assert.match(cssText, /width: min\(780px, 92vw\)/);
+  assert.match(cssText, /height: min\(560px, 86vh\)/);
+  assert.match(cssText, /grid-template-columns: 184px minmax\(0, 1fr\)/);
+  assert.match(cssText, /\.aether-slider-range\s*\{[^}]*opacity: 0/);
+  for (const page of ['自定义样式', '光影与波纹', '外部子智能体', '常规与汉化']) {
+    f.click(page);
+    assert.equal(f.root().querySelector('dialog'), dialog);
+    assert.equal(f.root().querySelector('#aether-settings-heading')?.textContent, page);
+  }
+  for (const tag of ['select', 'datalist']) assert.equal(f.root().querySelector(tag), null);
+  assert.ok(
+    f
+      .root()
+      .querySelectorAll('input')
+      .every(
+        (input) =>
+          (input as unknown as HTMLInputElement).type !== 'checkbox' &&
+          input.getAttribute('list') === null,
+      ),
+  );
   assert.match(
     f.root().innerText,
     /custom-i18n\.json文件格式无效 · 16 字节\/data\/custom-i18n\.json/,
@@ -254,30 +394,31 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   assert.equal(f.root().querySelector('textarea'), null);
 
   const enabled = f.control('启用 Aether');
-  enabled.checked = false;
-  enabled.change();
+  enabled.click();
   f.assertRequest('config:patch', { enabled: false });
   f.fail();
   await flush();
-  assert.equal(enabled.checked, true);
+  assert.equal(checked(enabled), true);
   assert.match(f.root().innerText, /无法保存设置/);
 
-  const locale = f.control('界面语言', 'select');
-  locale.value = 'native';
-  locale.change();
+  f.choose('界面语言', '宿主原生');
   f.assertRequest('config:patch', { locale: 'native' });
   f.reply({ ...state.config, locale: 'native' });
   const hot = f.control('热重载本地词典');
-  hot.checked = false;
-  hot.change();
+  hot.click();
   f.assertRequest('config:patch', { customI18nHotReload: false });
   f.reply({ ...state.config, locale: 'native', customI18nHotReload: false });
 
-  f.click('在默认编辑器中打开');
+  const openFile = f.click('在默认编辑器中打开');
+  assert.equal(loading(openFile), 'true');
+  const requestCount = f.requests.length;
+  openFile.click();
+  assert.equal(f.requests.length, requestCount);
   f.assertRequest('assets:open', { target: 'customI18n', action: 'open' });
   f.reply(null);
   await flush();
   assert.equal(f.assetReads(), 1);
+  assert.equal(loading(openFile), null);
   f.click('在 Finder 中显示');
   f.assertRequest('assets:open', { target: 'customI18n', action: 'reveal' });
   f.reply(null);
@@ -285,14 +426,33 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   f.click('字体与排版');
   await flush();
   assert.equal(f.fontReads(), 1);
-  const fonts = f.root().querySelector('datalist');
-  assert.deepEqual(
-    fonts?.children.map((node) => node.value),
-    ['Inter', 'PingFang SC'],
-  );
-  assert.match(f.control('中文字体').getAttribute('list') ?? '', /aether-font-families/);
+  for (const label of ['英文字体', '中文字体', '代码字体']) {
+    const font = f.control(label);
+    const count = f.requests.length;
+    if (label === '英文字体') assert.equal(font.value, 'Inter');
+    font.value = 'ping';
+    font.dispatchEvent(new Event('input'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(f.requests.length, count);
+    assert.deepEqual(
+      f.choices(label).map((item) => item.textContent),
+      ['苹方-简 (PingFang SC)'],
+    );
+    const escape = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+    font.focus();
+    assert.equal(f.key({ key: 'Escape' }).defaultPrevented, false);
+    font.dispatchEvent(escape);
+    assert.equal(font.getAttribute('aria-expanded'), 'false');
+    assert.equal(escape.defaultPrevented, true);
+    assert.ok(f.host());
+  }
+  f.choose('中文字体', '苹方-简 (PingFang SC)');
+  await until(() => f.requests.at(-1)?.method === 'config:patch');
+  f.assertRequest('config:patch', { fonts: { cjk: 'PingFang SC' } });
+  f.reply({ ...state.config, fonts: { ...state.config.fonts, cjk: 'PingFang SC' } });
   const latin = f.control('英文字体');
-  assert.equal(latin.value, 'Inter');
+  latin.value = 'Inter';
+  latin.dispatchEvent(new Event('input'));
   latin.value = ' Manual family ';
   f.modal.update({ ...state, config: { ...state.config, userBubbleTint: true } });
   assert.equal(latin.value, ' Manual family ');
@@ -303,22 +463,35 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   assert.equal(latin.value, 'Manual family');
   const clear = f.root().querySelector('[aria-label="清除英文字体"]');
   assert.ok(clear);
+  const beforeClear = f.requests.length;
   clear.click();
+  await until(() => f.requests.length > beforeClear);
   f.assertRequest('config:patch', { fonts: { latin: '' } });
   f.reply({ ...state.config, fonts: { ...state.config.fonts, latin: '' } });
 
-  for (const [label, checked, patch] of [
-    ['代码字体连字', false, { fonts: { codeLigatures: false } }],
-    ['紧凑聊天排版', false, { compactChat: false }],
-    ['用户消息气泡着色', true, { userBubbleTint: true }],
-    ['启用自定义样式', true, { customCssEnabled: true }],
+  for (const [label, initial, patch] of [
+    ['代码字体连字', true, { fonts: { codeLigatures: false } }],
+    ['紧凑聊天排版', true, { compactChat: false }],
+    ['紧凑左侧边栏', false, { compactSidebar: true }],
+    ['用户消息气泡着色', true, { userBubbleTint: false }],
+    ['启用自定义样式', false, { customCssEnabled: true }],
   ] as const) {
     const control = f.control(label);
-    control.checked = checked;
-    control.change();
+    assert.equal(checked(control), initial);
+    control.click();
     f.assertRequest('config:patch', patch);
-    f.reply(state.config);
+    f.reply(
+      'fonts' in patch
+        ? { ...state.config, fonts: { ...state.config.fonts, ...patch.fonts } }
+        : { ...state.config, ...patch },
+    );
+    await flush();
+    assert.equal(checked(control), !initial);
   }
+  f.modal.update({ ...state, config: { ...state.config, compactSidebar: true } });
+  assert.equal(checked(f.control('紧凑左侧边栏')), true);
+  f.modal.update(state);
+  assert.equal(checked(f.control('紧凑左侧边栏')), false);
 
   const cssTab = f.click('自定义样式');
   assert.equal(cssTab.getAttribute('aria-current'), 'true');
@@ -329,7 +502,9 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   assert.ok(css);
   assert.equal(css.hidden, false);
   assert.match(css.innerText, /custom\.css已读取 · 124 字节\/data\/custom\.css/);
-  const [open, reveal] = css.querySelectorAll('button');
+  const [open, reveal] = css
+    .querySelectorAll('button')
+    .filter((node) => node.getAttribute('role') !== 'switch');
   open?.click();
   f.assertRequest('assets:open', { target: 'customCss', action: 'open' });
   f.reply(null);
@@ -351,7 +526,7 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
   t.after(f.close);
   f.mount();
   f.trigger()?.click();
-  assert.equal(f.click('遥测与指标').getAttribute('aria-current'), 'true');
+  assert.equal(f.click('遥测与仪表盘').getAttribute('aria-current'), 'true');
   f.assertRequest('quota:get');
   f.reply(EMPTY_QUOTA);
   await flush();
@@ -359,19 +534,25 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
 
   for (const [label, key] of [
     ['启用遥测', 'enabled'],
-    ['显示配额双环', 'showQuotaRing'],
-    ['显示上下文圆环', 'showContextRing'],
-    ['显示速度与缓存命中率', 'showSpeedAndCache'],
+    ['5 小时配额', 'showQuota5h'],
+    ['一周配额', 'showQuotaWeekly'],
+    ['上下文窗口占用', 'showContext'],
+    ['Token 速率', 'showSpeed'],
+    ['缓存命中率', 'showCacheHit'],
     ['显示每轮回复指标', 'showTurnFooter'],
   ] as const) {
     const control = f.control(label);
-    assert.equal(control.checked, true);
-    control.checked = false;
-    control.change();
+    assert.equal(checked(control), true);
+    control.click();
     f.assertRequest('config:patch', { telemetry: { [key]: false } });
     f.reply({ ...state.config, telemetry: { ...state.config.telemetry, [key]: false } });
     await flush();
-    assert.equal(control.checked, false);
+    assert.equal(checked(control), false);
+  }
+
+  f.modal.update(state);
+  for (const label of ['5 小时配额', '一周配额', 'Token 速率', '缓存命中率', '上下文窗口占用']) {
+    assert.equal(checked(f.control(label)), true);
   }
 
   const snapshot: QuotaSnapshot = {
@@ -387,12 +568,12 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
     offline: false,
   };
   const reload = f.click('刷新配额');
-  assert.equal(reload.disabled, true);
+  assert.equal(loading(reload), 'true');
   assert.deepEqual(f.forcedQuota, [true]);
   f.assertRequest('quota:refresh');
   f.reply(snapshot);
   await flush();
-  assert.equal(reload.disabled, false);
+  assert.equal(loading(reload), null);
   assert.match(f.root().innerText, /配额已更新/);
   assert.match(f.root().innerText, /Gemini · 每周 50%/);
   f.modal.update({ ...state, quota: { ...snapshot, offline: true, stale: true } });
@@ -400,7 +581,7 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
   reload.click();
   f.fail();
   await flush();
-  assert.equal(reload.disabled, false);
+  assert.equal(loading(reload), null);
   assert.match(f.root().innerText, /无法刷新配额/);
 });
 
@@ -409,7 +590,7 @@ test('keeps refreshed quota when the initial status reply arrives late', async (
   t.after(f.close);
   f.mount();
   f.trigger()?.click();
-  f.click('遥测与指标');
+  f.click('遥测与仪表盘');
   const initial = f.requests.at(-1);
   f.click('刷新配额');
   f.reply({ ...EMPTY_QUOTA, offline: false, stale: false, updatedAt: 1_700_000_000_000 });
@@ -429,23 +610,21 @@ test('patches both session action toggles from the workflow page', async (t) => 
   f.reply({ status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null });
   const branch = f.control('启用分支会话');
   const edit = f.control('启用消息原位编辑');
-  assert.equal(branch.checked, true);
-  assert.equal(edit.checked, true);
-  branch.checked = false;
-  branch.change();
+  assert.equal(checked(branch), true);
+  assert.equal(checked(edit), true);
+  branch.click();
   f.assertRequest('config:patch', { workflow: { branchSession: false } });
   const workflow = { ...state.config.workflow, branchSession: false };
   f.reply({ ...state.config, workflow });
   await flush();
-  assert.equal(branch.checked, false);
-  assert.equal(edit.checked, true);
-  edit.checked = false;
-  edit.change();
+  assert.equal(checked(branch), false);
+  assert.equal(checked(edit), true);
+  edit.click();
   f.assertRequest('config:patch', { workflow: { messageEdit: false } });
   f.reply({ ...state.config, workflow: { ...workflow, messageEdit: false } });
   await flush();
-  assert.equal(branch.checked, false);
-  assert.equal(edit.checked, false);
+  assert.equal(checked(branch), false);
+  assert.equal(checked(edit), false);
 });
 
 test('checks Prism availability and imports partitions through the workflow page', async (t) => {
@@ -463,8 +642,7 @@ test('checks Prism availability and imports partitions through the workflow page
   assert.equal(importButton.disabled, true);
 
   const enabled = f.control('启用项目分区');
-  enabled.checked = false;
-  enabled.change();
+  enabled.click();
   f.assertRequest('config:patch', { workflow: { projectPartitions: false } });
   f.reply({ ...state.config, workflow: { ...state.config.workflow, projectPartitions: false } });
 
@@ -483,7 +661,7 @@ test('checks Prism availability and imports partitions through the workflow page
   assert.equal(importButton.disabled, false);
 
   importButton.click();
-  assert.equal(importButton.disabled, true);
+  assert.equal(loading(importButton), 'true');
   f.assertRequest('partitions:migratePrism');
   const imported: ProjectPartitionsState = {
     partitions: [{ id: 'triminfo', name: 'triminfo', collapsed: false }],
@@ -497,6 +675,7 @@ test('checks Prism availability and imports partitions through the workflow page
   f.reply(available);
   await flush();
   assert.equal(importButton.disabled, false);
+  assert.equal(loading(importButton), null);
 });
 
 test('imports a chosen local JSON before Prism file discovery completes', async (t) => {
@@ -520,7 +699,7 @@ test('imports a chosen local JSON before Prism file discovery completes', async 
   Object.defineProperty(picker, 'files', { value: [new File([content], 'partitions.json')] });
   picker.value = 'partitions.json';
   picker.change();
-  assert.equal(button.disabled, true);
+  assert.equal(loading(button), 'true');
   assert.equal(picker.value, '');
   await until(() => f.requests.at(-1)?.method === 'partitions:importPrismJson');
   f.assertRequest('partitions:importPrismJson', { content });
@@ -530,7 +709,7 @@ test('imports a chosen local JSON before Prism file discovery completes', async 
     expandedProjects: [],
   };
   f.reply({ state: imported, importedPartitions: 1, importedProjects: 0 });
-  await until(() => !button.disabled);
+  await until(() => loading(button) === null);
   assert.match(f.root().innerText, /已导入 1 个分区、0 个项目/);
   assert.equal(button.disabled, false);
   f.reply(
@@ -562,28 +741,33 @@ test('loads runtime and launcher status and wires launcher management and reset'
   assert.match(f.root().innerText, /尚未创建\/Applications\/Antigravity \(Aether\)\.app/);
 
   assert.equal(f.click('移除启动器').disabled, true);
-  f.click('创建启动器');
+  const create = f.click('创建启动器');
+  assert.equal(loading(create), 'true');
   f.assertRequest('launcher:create');
   f.reply({ ...launcher, installed: true });
   await flush();
   assert.match(f.root().innerText, /已创建\/Applications/);
+  assert.equal(loading(create), null);
   assert.equal(f.click('创建启动器').disabled, true);
-  f.click('移除启动器');
+  const remove = f.click('移除启动器');
+  assert.equal(loading(remove), 'true');
   f.assertRequest('launcher:remove');
   f.reply(launcher);
 
   const auto = f.control('自动携带调试端口重启');
-  auto.checked = false;
-  auto.change();
+  auto.click();
   f.assertRequest('config:patch', { runtime: { autoRelaunchWithDebugPort: false } });
   f.reply({ ...state.config, runtime: { autoRelaunchWithDebugPort: false } });
   await flush();
-  f.click('恢复默认设置');
+  assert.equal(loading(remove), null);
+  const reset = f.click('恢复默认设置');
+  assert.equal(loading(reset), 'true');
   f.assertRequest('config:reset');
   f.reply(DEFAULT_CONFIG);
   await flush();
-  assert.equal(auto.checked, true);
+  assert.equal(checked(auto), true);
   assert.match(f.root().innerText, /已恢复默认设置/);
+  assert.equal(loading(reset), null);
 
   f.key({ key: 'Escape' });
   f.trigger()?.click();
@@ -671,29 +855,23 @@ test('external subagent settings discover targets and manage credentials without
   assert.match(f.root().innerText, /Claude CLI · 不可用/);
   assert.match(f.root().innerText, /原生唤醒 · 可用（Sidecar） · Hook 已配置/);
   assert.match(f.root().innerText, /密钥已保存/);
-  const target = f.root().querySelector('[aria-label="已知外部模型"]');
-  assert.ok(target);
   assert.ok(
-    target.querySelectorAll('option').some((option) => option.value === 'codex::Codex-Case'),
+    f.choices('已知外部模型').some((option) => option.textContent === 'codex · Codex-Case'),
   );
-  target.value = 'gateway::Vendor/Model';
-  target.change();
-  f.assertRequest('config:patch', { subagents: { defaultTarget: target.value } });
+  const selected = 'gateway::Vendor/Model';
+  f.choose('已知外部模型', 'Gateway · Vendor/Model');
+  f.assertRequest('config:patch', { subagents: { defaultTarget: selected } });
   f.reply({
     ...state.config,
-    subagents: { ...state.config.subagents, defaultTarget: target.value },
+    subagents: { ...state.config.subagents, defaultTarget: selected },
   });
   await flush();
-  assert.equal(f.control('默认目标').value, target.value);
+  assert.equal(f.control('默认目标').value, selected);
 
-  const effort = f.control('默认推理强度', 'select');
-  effort.value = 'xhigh';
-  effort.change();
+  f.choose('默认推理强度', 'xhigh');
   f.assertRequest('config:patch', { subagents: { defaultEffort: 'xhigh' } });
   f.reply({ ...state.config, subagents: { ...state.config.subagents, defaultEffort: 'xhigh' } });
-  const permission = f.control('权限上限', 'select');
-  permission.value = 'read-only';
-  permission.change();
+  f.choose('权限上限', 'read-only');
   f.assertRequest('config:patch', { subagents: { permissionCeiling: 'read-only' } });
   f.reply({
     ...state.config,
@@ -706,16 +884,19 @@ test('external subagent settings discover targets and manage credentials without
   assert.equal(password.value, '');
   const form = f.root().querySelector('form');
   assert.ok(form);
+  const save = form.querySelectorAll('button').find((node) => node.innerText === '保存供应商');
+  assert.ok(save);
   const { hasApiKey: _hasApiKey, ...metadata } = provider;
   form.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(loading(save), 'true');
   f.assertRequest('subagents:saveProvider', metadata);
   f.reply(provider);
   await flush();
+  assert.equal(loading(save), null);
 
   f.click('编辑');
   const clear = f.control('清除已保存的密钥');
-  clear.checked = true;
-  clear.change();
+  clear.click();
   assert.equal(password.disabled, true);
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   f.assertRequest('subagents:saveProvider', { ...metadata, clearApiKey: true });
@@ -732,31 +913,83 @@ test('external subagent settings discover targets and manage credentials without
   f.reply(provider);
   await flush();
   assert.doesNotMatch(f.root().innerText, /new-user-entered-key/);
-  f.click('测试连通性');
+  const testProvider = f.click('测试连通性');
+  assert.equal(loading(testProvider), 'true');
   f.assertRequest('subagents:testProvider', { id: 'gateway' });
   f.reply({ ok: true, latencyMs: 27, model: 'Vendor/Model', message: '连接成功' });
   await flush();
+  assert.equal(loading(testProvider), null);
   assert.match(f.root().innerText, /连接成功 · Vendor\/Model · 27 ms/);
-  f.click('删除');
+
+  const refreshProviders = f.click('刷新供应商');
+  assert.equal(loading(refreshProviders), 'true');
+  f.assertRequest('subagents:listProviders');
+  f.reply([provider]);
+  await flush();
+  assert.equal(loading(refreshProviders), null);
+  const remove = f.click('删除');
+  assert.equal(loading(remove), 'true');
   f.assertRequest('subagents:deleteProvider', { id: 'gateway' });
   f.reply([]);
   await flush();
+  assert.equal(loading(remove), null);
   assert.match(f.root().innerText, /尚未配置供应商/);
-  f.click('刷新本机状态');
-  assert.equal(f.requests.at(-2)?.method, 'subagents:detectBackends');
+
+  const refreshStatus = f.click('刷新本机状态');
+  assert.equal(loading(refreshStatus), 'true');
+  const refreshDetect = f.requests.at(-2);
+  assert.equal(refreshDetect?.method, 'subagents:detectBackends');
   f.assertRequest('subagents:wakeupStatus');
   f.fail();
   await flush();
+  assert.equal(loading(refreshStatus), 'true');
   assert.match(f.root().innerText, /原生唤醒 · 无法读取状态/);
   assert.match(f.root().innerText, /Codex CLI · 可用/);
+  assert.ok(refreshDetect);
+  f.fail(refreshDetect);
+  await until(() => loading(refreshStatus) === null);
+  assert.equal(loading(refreshStatus), null);
+
+  f.click('新增供应商');
+  f.control('供应商 ID').value = 'new';
+  f.control('供应商名称').value = 'New';
+  f.control('Base URL').value = 'https://example.invalid';
+  f.control('模型（以逗号分隔）').value = 'one，two';
+  f.control('供应商默认模型').value = 'one';
+  f.choose('供应商协议', 'anthropic');
+  assert.equal(checked(f.control('启用此供应商')), true);
+  f.control('启用此供应商').click();
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  const added = {
+    id: 'new',
+    name: 'New',
+    protocol: 'anthropic',
+    baseUrl: 'https://example.invalid',
+    models: ['one', 'two'],
+    defaultModel: 'one',
+    enabled: false,
+  } as const;
+  f.assertRequest('subagents:saveProvider', added);
+  f.reply({ ...added, models: [...added.models], hasApiKey: false });
+  await flush();
+  assert.match(f.root().innerText, /New（已停用）/);
+
+  f.click('编辑');
+  password.value = 'only-in-this-field';
+  f.click('常规与汉化');
+  assert.equal(password.value, '');
+  f.click('外部子智能体');
+  password.value = 'cleared-on-close';
+  f.key({ key: 'Escape' });
+  assert.equal(password.value, '');
 });
 
-test('edits all visual effects through the eighth tab and previews both range values', async (t) => {
+test('edits visual effects and previews both slider values before saving', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.mount();
   f.trigger()?.click();
-  const tab = f.click('光影与动效');
+  const tab = f.click('光影与波纹');
   assert.equal(tab.getAttribute('aria-current'), 'true');
   assert.equal(f.root().querySelector('#aether-settings-effects')?.hidden, false);
   const requests = f.requests.length;
@@ -771,7 +1004,7 @@ test('edits all visual effects through the eighth tab and previews both range va
   const readouts = () =>
     f
       .root()
-      .querySelectorAll('output')
+      .querySelectorAll('.aether-slider-value')
       .map(({ textContent }) => textContent);
   assert.deepEqual(readouts(), ['70', '1.00x']);
   intensity.value = '100';
@@ -793,37 +1026,61 @@ test('edits all visual effects through the eighth tab and previews both range va
   ]) {
     assert.ok(label && key);
     const control = f.control(label);
-    assert.equal(control.checked, true);
-    control.checked = false;
-    control.change();
+    assert.equal(checked(control), true);
+    control.click();
     f.assertRequest('config:patch', { effects: { [key]: false } });
   }
-  for (const [label, key, value, labels] of [
-    ['对话页字符波纹', 'convRipple', 'medium', ['关闭', '轻微', '适中']],
-    ['流光配色', 'composerGlowStyle', 'mono', ['极光', '钴蓝', '翡翠', '琥珀', '玫瑰', '单色']],
-    ['侧栏流光样式', 'sidebarGlowStyle', 'outer-pulse', ['底部扫光', '内发光脉冲', '外光晕脉冲']],
+  for (const [label, key, value, selected, labels] of [
+    ['波纹触发模式', 'rippleTrigger', 'click-only', '仅点击显示', ['仅点击显示', '点击和移动显示']],
+    ['对话页字符波纹', 'convRipple', 'medium', '适中', ['关闭', '轻微', '适中']],
+    [
+      '流光配色',
+      'composerGlowStyle',
+      'mono',
+      '单色',
+      ['极光', '钴蓝', '翡翠', '琥珀', '玫瑰', '单色'],
+    ],
+    [
+      '侧栏流光样式',
+      'sidebarGlowStyle',
+      'outer-pulse',
+      '外光晕脉冲',
+      ['底部扫光', '内发光脉冲', '外光晕脉冲'],
+    ],
   ] as const) {
-    const control = f.control(label, 'select');
     assert.deepEqual(
-      control.children.map(({ textContent }) => textContent),
+      f.choices(label).map(({ textContent }) => textContent),
       labels,
     );
-    control.value = value;
-    control.change();
+    f.choose(label, selected);
     f.assertRequest('config:patch', { effects: { [key]: value } });
+    f.reply({ ...state.config, effects: { ...state.config.effects, [key]: value } });
   }
+  const [click, move] = f.choices('波纹触发模式');
+  assert.ok(click && move);
+  assert.equal(checked(click), true);
+  f.choose('波纹触发模式', '点击和移动显示');
+  assert.equal(checked(move), true);
+  f.assertRequest('config:patch', { effects: { rippleTrigger: 'click-and-move' } });
+  assert.match(f.root().innerText, /32 px.*180 ms/);
   f.modal.update({
     ...state,
     config: {
       ...state.config,
-      effects: { ...state.config.effects, ambientIntensity: 0, composerGlowSpeed: 2 },
+      effects: {
+        ...state.config.effects,
+        ambientIntensity: 0,
+        composerGlowSpeed: 2,
+        rippleTrigger: 'click-only',
+      },
     },
   });
   await flush();
   assert.deepEqual(readouts(), ['0', '2.00x']);
+  assert.equal(checked(click), true);
 });
 
-test('edits pixel mascot settings through the ninth tab and previews active mascots', async (t) => {
+test('edits pixel mascot settings and previews active mascots', async (t) => {
   const f = fixture();
   t.after(f.close);
   const storageKey = 'agy-aether:mascot-pos';
@@ -842,28 +1099,15 @@ test('edits pixel mascot settings through the ninth tab and previews active masc
   f.mount();
   f.trigger()?.click();
   const tab = f.click('像素桌宠');
-  assert.equal(tab, f.root().querySelector('nav')?.children[8]);
   assert.equal(tab.getAttribute('aria-current'), 'true');
   const panel = f.root().querySelector('#aether-settings-mascot');
   assert.equal(panel?.hidden, false);
-  const mode = f.control('显示模式', 'select');
-  const primary = f.control('主桌宠', 'select');
-  const secondary = f.control('副桌宠', 'select');
+  const secondary = f.control('副桌宠');
   const interactive = f.control('点击互动与水平拖拽');
-  const options = (control: typeof primary) =>
-    control.children.map(({ value, textContent }) => [value, textContent]);
-  assert.deepEqual(options(mode), [
-    ['off', '关闭'],
-    ['single', '单宠'],
-    ['dual', '双宠'],
-  ]);
-  for (const picker of [primary, secondary]) {
-    assert.deepEqual(options(picker), [
-      ['crab', '螃蟹'],
-      ['cat', '小猫'],
-      ['whale', '小鲸鱼'],
-      ['dragon', '白龙'],
-    ]);
+  const labels = (label: string) => f.choices(label).map(({ textContent }) => textContent);
+  assert.deepEqual(labels('桌宠显示模式'), ['关闭', '单宠', '双宠']);
+  for (const picker of ['主桌宠', '副桌宠']) {
+    assert.deepEqual(labels(picker), ['螃蟹', '小猫', '小鲸鱼', '白龙']);
   }
   const preview = () =>
     panel?.querySelectorAll('canvas').map((canvas) => {
@@ -872,20 +1116,19 @@ test('edits pixel mascot settings through the ninth tab and previews active masc
       assert.ok(canvas.width >= 16 && canvas.width <= 20);
       return canvas.getAttribute('aria-label');
     });
-  assert.equal(mode.value, 'single');
+  assert.equal(f.choices('桌宠显示模式').find(checked)?.textContent, '单宠');
   assert.equal(secondary.disabled, true);
-  assert.equal(interactive.checked, true);
+  assert.equal(checked(interactive), true);
   assert.deepEqual(preview(), ['螃蟹']);
 
   let mascot = { ...state.config.mascot };
-  for (const [control, key, next, expected] of [
-    [mode, 'mode', 'dual', ['螃蟹', '小猫']],
-    [primary, 'primary', 'whale', ['小鲸鱼', '小猫']],
-    [secondary, 'secondary', 'dragon', ['小鲸鱼', '白龙']],
-    [mode, 'mode', 'off', []],
+  for (const [label, key, next, choice, expected] of [
+    ['桌宠显示模式', 'mode', 'dual', '双宠', ['螃蟹', '小猫']],
+    ['主桌宠', 'primary', 'whale', '小鲸鱼', ['小鲸鱼', '小猫']],
+    ['副桌宠', 'secondary', 'dragon', '白龙', ['小鲸鱼', '白龙']],
+    ['桌宠显示模式', 'mode', 'off', '关闭', []],
   ] as const) {
-    control.value = next;
-    control.change();
+    f.choose(label, choice);
     f.assertRequest('config:patch', { mascot: { [key]: next } });
     assert.deepEqual(preview(), expected);
     mascot = { ...mascot, [key]: next };
@@ -894,12 +1137,11 @@ test('edits pixel mascot settings through the ninth tab and previews active masc
     await flush();
   }
 
-  interactive.checked = false;
-  interactive.change();
+  interactive.click();
   f.assertRequest('config:patch', { mascot: { interactive: false } });
   f.reply({ ...state.config, mascot: { ...mascot, interactive: false } });
   await flush();
-  assert.equal(interactive.checked, false);
+  assert.equal(checked(interactive), false);
 
   f.modal.update({ ...state, config: { ...state.config, mascot: { ...mascot, mode: 'dual' } } });
   assert.equal(secondary.disabled, false);

@@ -1,7 +1,15 @@
 import type { AetherConfig } from '../shared/config.ts';
 import type { Assets } from '../shared/protocol.ts';
 import { buildFontCss } from './font-css.ts';
-import { chat, codeTextSelector, protectInheritedStyles } from './selectors.ts';
+import {
+  chat,
+  codeTextSelector,
+  protectInheritedStyles,
+  sidebarConversationRows,
+  sidebarDensityProjectRows,
+  sidebarDensityRoots,
+  sidebarDensitySections,
+} from './selectors.ts';
 
 const markdownText = `${chat.markdown} :is(p, ul, ol, li, blockquote)`;
 const compactCss = `
@@ -17,6 +25,30 @@ ${markdownText}:not(${codeTextSelector})${protectInheritedStyles} {
 }
 ${chat.conversation} :is(${chat.workedFor}, ${chat.toolGroup}, ${chat.systemToolbar}) {
   margin-block: 0.25rem;
+}
+`;
+
+const compactSidebarAttribute = 'data-aether-compact-sidebar';
+const compactSidebarRoot = `html[${compactSidebarAttribute}]`;
+const sidebarScope = `${compactSidebarRoot} :where(${sidebarDensityRoots})`;
+const sidebarContentProtection = `:not(:is(${chat.conversation}, ${chat.markdown}, .xterm, ${chat.conversation} *, ${chat.markdown} *, .xterm *))`;
+const compactSidebarCss = `
+${compactSidebarRoot} {
+  --aether-partition-card-gap: 5px;
+  --aether-partition-section-gap: 6px;
+  --aether-partition-header-padding: 2px;
+  --aether-partition-button-size: 22px;
+}
+${sidebarScope} :is(${sidebarDensityProjectRows}, ${sidebarConversationRows})${sidebarContentProtection} {
+  min-block-size: 24px !important;
+  block-size: auto !important;
+  padding-block: 2px !important;
+  line-height: 1.3;
+}
+${sidebarScope} :is(${sidebarDensitySections})${sidebarContentProtection},
+${compactSidebarRoot} :is(${sidebarDensityRoots})${sidebarContentProtection} {
+  row-gap: 4px;
+  padding-block: 2px;
 }
 `;
 
@@ -38,7 +70,7 @@ interface StyleState {
   assets: Partial<Assets>;
 }
 
-const slots = ['custom-css', 'fonts', 'user-bubble', 'compact'] as const;
+const slots = ['custom-css', 'fonts', 'user-bubble', 'compact-sidebar', 'compact'] as const;
 
 export function createStyleEngine(
   doc: Pick<Document, 'head' | 'documentElement' | 'createElement'>,
@@ -51,11 +83,15 @@ export function createStyleEngine(
     const tintBubble = config.enabled && config.userBubbleTint;
     if (tintBubble) doc.documentElement?.setAttribute(userBubbleAttribute, '');
     else doc.documentElement?.removeAttribute(userBubbleAttribute);
+    const compactSidebar = config.enabled && config.compactSidebar;
+    if (compactSidebar) doc.documentElement?.setAttribute(compactSidebarAttribute, '');
+    else doc.documentElement?.removeAttribute(compactSidebarAttribute);
     const parent = doc.head ?? doc.documentElement;
     if (!parent) return;
     const css = assets.customCss;
     const content = {
       compact: config.compactChat ? compactCss : '',
+      'compact-sidebar': compactSidebar ? compactSidebarCss : '',
       'user-bubble': tintBubble ? userBubbleCss : '',
       fonts: config.enabled ? buildFontCss(config.fonts) : '',
       'custom-css': config.customCssEnabled && css?.status === 'ready' ? css.content : '',
@@ -93,6 +129,7 @@ export function createStyleEngine(
     unmount() {
       mounted = false;
       doc.documentElement?.removeAttribute(userBubbleAttribute);
+      doc.documentElement?.removeAttribute(compactSidebarAttribute);
       for (const style of styles.values()) style.remove();
       styles.clear();
     },

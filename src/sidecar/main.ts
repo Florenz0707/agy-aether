@@ -291,9 +291,11 @@ export function startSidecar(
       telemetryEnabled =
         value.enabled &&
         flags.enabled &&
-        (flags.showQuotaRing ||
-          flags.showContextRing ||
-          flags.showSpeedAndCache ||
+        (flags.showQuota5h ||
+          flags.showQuotaWeekly ||
+          flags.showContext ||
+          flags.showSpeed ||
+          flags.showCacheHit ||
           flags.showTurnFooter);
       if (!value.enabled) {
         setImmediate(() => {

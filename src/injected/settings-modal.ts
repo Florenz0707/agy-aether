@@ -1,13 +1,14 @@
-import {
-  REASONING_EFFORTS,
-  SUBAGENT_PERMISSIONS,
-  type ReasoningEffort,
-  type SubagentPermission,
-} from '../shared/subagents.ts';
+import { REASONING_EFFORTS, SUBAGENT_PERMISSIONS } from '../shared/subagents.ts';
 import { createSubagentSettings } from './subagent-settings.ts';
 import type { AetherConfig, MascotId } from '../shared/config.ts';
 import { getMascotSprite, MASCOT_LABELS } from '../shared/mascot-sprites.ts';
-import type { Asset, ConfigPatch, LauncherStatus, RuntimeStatus } from '../shared/protocol.ts';
+import {
+  VERSION,
+  type Asset,
+  type ConfigPatch,
+  type LauncherStatus,
+  type RuntimeStatus,
+} from '../shared/protocol.ts';
 import {
   formatPercent,
   MAX_PRISM_JSON_BYTES,
@@ -18,20 +19,90 @@ import {
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import { drawMascotFrame } from './mascot-canvas.ts';
 import { resetMascotPositions } from './mascot-position.ts';
-import { findTitlebar, findTitlebarActions } from './selectors.ts';
+import { findTitlebar, findTitlebarActions, visibleTitlebarButtons } from './selectors.ts';
 
-const pages = [
-  ['general', '常规与汉化'],
-  ['fonts', '字体与排版'],
-  ['css', '自定义样式'],
-  ['telemetry', '遥测与指标'],
-  ['workflow', '工作流与分区'],
-  ['system', '系统与启动'],
-  ['subagents', '外部子智能体'],
-  ['effects', '光影与动效'],
-  ['mascot', '像素桌宠'],
-] as const;
-type Page = (typeof pages)[number][0];
+import {
+  AETHER_UI_CSS,
+  createAetherCrestSvg,
+  createButton,
+  createCombobox,
+  createInput,
+  createSegmented,
+  createSelect,
+  createSlider,
+  createSwitch,
+  type ButtonOptions,
+  type UiOption,
+} from './ui-kit.ts';
+
+const pages = {
+  general: [
+    '常规与汉化',
+    '管理全局开关、界面语言与本地词典。',
+    'M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  ],
+  fonts: [
+    '字体与排版',
+    '分别设置中英文字体与代码字体，调整聊天和侧栏密度。',
+    'M4 7V4h16v3M9 20h6M12 4v16',
+  ],
+  css: ['自定义样式', '使用本地 custom.css 调整界面样式。', 'm16 18 5-6-5-6M8 6l-5 6 5 6'],
+  telemetry: [
+    '遥测与仪表盘',
+    '选择聊天栏直显指标，查看配额状态。',
+    'M3 3h7v9H3ZM14 3h7v5h-7ZM14 12h7v9h-7ZM3 16h7v5H3Z',
+  ],
+  workflow: [
+    '工作流与分区',
+    '管理项目分区、分支会话和原位消息编辑。',
+    'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
+  ],
+  effects: [
+    '光影与波纹',
+    '调整背景微光、字符波纹与工作状态流光。',
+    'm11 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2ZM18 16v5m-2.5-2.5h5',
+  ],
+  mascot: [
+    '像素桌宠',
+    '预览桌宠并设置输入框上方的互动方式。',
+    'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM9 10h.01M15 10h.01M9.5 15a3.5 3.5 0 0 0 5 0',
+  ],
+  subagents: [
+    '外部子智能体',
+    '配置 Codex CLI、Claude CLI 与 Direct-API 供应商。',
+    'M7 7h10v10H7ZM10 10h4v4h-4ZM9 3v4m6-4v4M9 17v4m6-4v4M3 9h4m-4 6h4m10-6h4m-4 6h4',
+  ],
+  system: [
+    '系统与启动',
+    '查看运行状态，管理 macOS 启动器和默认设置。',
+    'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 21h8m-4-3v3M7 9l2 2-2 2m5 0h4',
+  ],
+} as const;
+type Page = keyof typeof pages;
+
+const pageGroups = [
+  { title: '界面与外观', pages: ['general', 'fonts', 'css'] },
+  { title: '数据与工作流', pages: ['telemetry', 'workflow'] },
+  { title: '动效与桌宠', pages: ['effects', 'mascot'] },
+  { title: '扩展与系统', pages: ['subagents', 'system'] },
+] as const satisfies readonly { title: string; pages: readonly Page[] }[];
+
+function outlineIcon(doc: Document, pathData: string) {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = doc.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', pathData);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.8');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.append(path);
+  return svg;
+}
 
 const assetStatus: Record<Asset<unknown>['status'], string> = {
   ready: '已读取',
@@ -50,100 +121,153 @@ const prismStatusText: Record<PrismMigrationStatus['status'], string> = {
 
 const dialogCss = `
 .aether-settings-dialog {
-  color-scheme: light dark;
-  --aether-bg: var(--background, light-dark(#f6f7fa, #191b21));
-  --aether-card: var(--card, light-dark(#fff, #22252c));
-  --aether-fg: var(--foreground, light-dark(#20242d, #eef0f5));
-  --aether-muted: var(--muted-foreground, light-dark(#596476, #aeb7c7));
-  --aether-border: var(--border, light-dark(#d4dae5, #3b424f));
-  --aether-accent: var(--primary, light-dark(#2554ad, #a4c4ff));
-  box-sizing: border-box;
+  color-scheme: inherit;
   position: fixed;
   inset: 0;
-  width: min(680px, calc(100% - 24px));
-  max-height: calc(100% - 24px);
+  width: min(780px, 92vw);
+  height: min(560px, 86vh);
+  max-width: none;
+  max-height: none;
   margin: auto;
   padding: 0;
-  border: 1px solid var(--aether-border);
-  border-radius: 12px;
-  box-shadow: 0 16px 56px #0004;
-  background: var(--aether-bg);
-  color: var(--aether-fg);
-  font: 400 13px/1.55 system-ui, sans-serif;
+  overflow: hidden;
+  border: 1px solid var(--aether-ui-border);
+  border-radius: 18px;
+  box-shadow: 0 24px 76px #0005;
+  background: var(--aether-ui-bg);
+  color: var(--aether-ui-fg);
+  font: 400 13px/1.45 system-ui, sans-serif;
 }
-.aether-settings-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.aether-settings-dialog[open] { display: grid; grid-template-columns: 184px minmax(0, 1fr); }
 .aether-settings-dialog::backdrop, .aether-settings-scrim { background: #10162066; }
 .aether-settings-scrim { position: fixed; inset: 0; z-index: 2147483647; }
 .aether-settings-dialog :is(h1, h2, h3, p) { margin: 0; }
-.aether-settings-dialog h1 { font-size: 16px; font-weight: 650; }
-.aether-settings-dialog h2 { font-size: 15px; font-weight: 650; margin-bottom: 12px; }
-.aether-settings-dialog h3 { font-size: 13px; font-weight: 650; }
-.aether-settings-dialog .aether-settings-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 16px; border-bottom: 1px solid var(--aether-border);
-}
-.aether-settings-dialog .aether-settings-body {
-  display: grid; grid-template-columns: 132px minmax(0, 1fr); min-height: 0;
-}
-.aether-settings-dialog nav { padding: 12px 8px; border-inline-end: 1px solid var(--aether-border); overflow: auto; }
-.aether-settings-dialog nav button { display: block; width: 100%; text-align: start; border-color: transparent; background: transparent; }
-.aether-settings-dialog nav button[aria-current] {
-  background: color-mix(in srgb, var(--aether-bg) 86%, var(--aether-accent));
-  box-shadow: inset 2px 0 var(--aether-accent);
-  font-weight: 650;
-}
-.aether-settings-dialog .aether-settings-panels { padding: 16px; overflow: auto; }
 .aether-settings-dialog [hidden] { display: none; }
-.aether-settings-dialog .aether-settings-row {
-  display: flex; align-items: center; justify-content: space-between;
-  flex-wrap: wrap; gap: 8px; padding-block: 8px;
-  border-bottom: 1px solid var(--aether-border);
+.aether-settings-rail {
+  display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; padding: 12px 10px;
+  border-inline-end: 1px solid var(--aether-ui-border);
+  background: color-mix(in srgb, var(--aether-ui-bg) 92%, var(--aether-ui-muted));
+  backdrop-filter: blur(16px);
 }
-.aether-settings-dialog :is(button, select, input:not([type=checkbox])) {
-  box-sizing: border-box;
-  min-height: 30px;
-  padding: 3px 8px;
-  border: 1px solid var(--aether-border);
-  border-radius: 5px;
-  background: var(--aether-card);
-  color: inherit;
-  font: inherit;
+.aether-settings-brand {
+  display: flex; align-items: center; gap: 9px; padding: 3px 8px 12px; margin-bottom: 8px;
+  border-bottom: 1px solid var(--aether-ui-border); font-weight: 650;
 }
-.aether-settings-dialog input:not([type=checkbox]) { max-width: 100%; width: 180px; }
-.aether-settings-dialog input[type=checkbox] { accent-color: var(--aether-accent); width: 16px; height: 16px; }
-.aether-settings-dialog button { cursor: pointer; }
-.aether-settings-dialog button:not(:disabled):hover { background: color-mix(in srgb, var(--aether-card) 88%, var(--aether-accent)); }
-.aether-settings-dialog button:disabled { cursor: default; opacity: .55; }
-.aether-settings-dialog :focus-visible { outline: 2px solid var(--aether-accent); outline-offset: 2px; }
-.aether-settings-dialog .aether-settings-details {
-  display: grid; gap: 6px; margin-block: 12px; padding: 10px;
-  background: var(--aether-card); border: 1px solid var(--aether-border); border-radius: 6px;
+.aether-settings-brand-mark {
+  display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 8px;
+  color: var(--aether-ui-accent); background: var(--aether-ui-tint);
 }
-.aether-settings-dialog .aether-settings-meta { color: var(--aether-muted); overflow-wrap: anywhere; }
-.aether-settings-dialog .aether-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.aether-settings-dialog .aether-settings-status:not(:empty) {
-  padding: 8px 16px; border-top: 1px solid var(--aether-border);
+.aether-settings-version {
+  display: block; color: var(--aether-ui-muted); font: 11px/1.35 ui-monospace, monospace;
 }
-@media (max-width: 460px) {
-  .aether-settings-dialog .aether-settings-body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
-  .aether-settings-dialog nav {
-    display: flex; flex-wrap: wrap; border-inline-end: none; border-bottom: 1px solid var(--aether-border);
-  }
-  .aether-settings-dialog nav button { width: auto; }
+.aether-settings-nav { overflow: auto; padding: 2px 3px 3px; }
+.aether-settings-nav-group + .aether-settings-nav-group { margin-top: 8px; }
+.aether-settings-nav .aether-settings-nav-title {
+  padding: 3px 8px; font-size: 11px; font-weight: 600; color: var(--aether-ui-muted);
+}
+.aether-settings-nav .aether-button {
+  display: flex; justify-content: flex-start; width: 100%; margin-block: 2px;
+  text-align: start; color: var(--aether-ui-muted);
+}
+.aether-settings-nav svg { flex: none; }
+.aether-settings-nav .aether-button[aria-current] {
+  color: var(--aether-ui-accent); background: var(--aether-ui-tint); font-weight: 650;
+}
+.aether-settings-main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+.aether-settings-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 14px 20px 12px; border-bottom: 1px solid var(--aether-ui-border);
+}
+.aether-settings-header h1 { font-size: 16px; font-weight: 650; }
+.aether-settings-header p { margin-top: 2px; font-size: 12px; }
+.aether-settings-panels { min-height: 0; overflow: auto; padding: 16px 20px; }
+.aether-settings-page, .aether-settings-provider-list { display: grid; gap: 12px; }
+.aether-settings-group, .aether-settings-details {
+  min-width: 0; border: 1px solid var(--aether-ui-border); border-radius: 12px;
+  background: var(--aether-ui-card);
+  box-shadow: 0 2px 6px light-dark(#16223e0a, #0002);
+}
+.aether-settings-details { display: grid; gap: 8px; padding: 12px 14px; }
+.aether-settings-details .aether-settings-details {
+  background: color-mix(in srgb, var(--aether-ui-card) 60%, var(--aether-ui-bg));
+}
+.aether-settings-details h3 { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.aether-settings-row {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 14px; min-width: 0; padding: 10px 14px;
+}
+.aether-settings-row + .aether-settings-row { border-top: 1px solid var(--aether-ui-border); }
+.aether-settings-details .aether-settings-row { padding-inline: 0; }
+.aether-settings-row-info { flex: 1 0 125px; }
+.aether-settings-row-info p { margin-top: 2px; font-size: 11.5px; }
+.aether-settings-meta { color: var(--aether-ui-muted); overflow-wrap: anywhere; }
+.aether-settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.aether-settings-actions > :is(.aether-input, .aether-combobox) { width: min(210px, 100%); }
+.aether-settings-actions > .aether-select { width: min(190px, 100%); }
+.aether-settings-actions > .aether-button { justify-self: start; }
+.aether-settings-row .aether-segmented { flex-wrap: wrap; }
+.aether-settings-status {
+  min-height: 34px; padding: 8px 20px; border-top: 1px solid var(--aether-ui-border);
+  background: color-mix(in srgb, var(--aether-ui-bg) 95%, var(--aether-ui-muted));
+  color: var(--aether-ui-muted); font-size: 11.5px; overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .aether-settings-dialog[open] { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .aether-settings-rail { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto;
+    border-inline-end: 0; border-bottom: 1px solid var(--aether-ui-border); padding: 6px; }
+  .aether-settings-brand { margin: 0; padding: 4px; border: 0; }
+  .aether-settings-brand-mark { display: none; }
+  .aether-settings-nav { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .aether-settings-nav-group { display: flex; align-items: center; }
+  .aether-settings-nav-group + .aether-settings-nav-group { margin-top: 0; }
+  .aether-settings-nav .aether-settings-nav-title { display: none; }
+  .aether-settings-header, .aether-settings-panels, .aether-settings-status { padding-inline: 12px; }
 }
 `;
 
-const triggerCss =
-  'box-sizing:border-box;display:inline-grid;place-items:center;width:28px;height:26px;' +
-  'background:var(--background,Canvas);color:var(--foreground,CanvasText);' +
-  'border:1px solid var(--border,GrayText);border-radius:5px;cursor:pointer;' +
-  'font:16px/1 system-ui,sans-serif;-webkit-app-region:no-drag;';
+const triggerCss = `
+[data-aether-ui="settings-trigger"].aether-button {
+  --crest-fg: var(--foreground, CanvasText);
+  --crest-accent: var(--primary, light-dark(#4361ee, #91a7ff));
+  box-sizing: border-box; display: inline-grid; place-items: center; width: 30px; height: 28px;
+  padding: 0; border: 1px solid transparent; border-radius: 8px; line-height: 1;
+  background: transparent; color: var(--crest-fg); box-shadow: none; cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 140ms ease;
+}
+[data-aether-ui="settings-trigger"] .aether-button-label { display: flex; }
+[data-aether-ui="settings-trigger"] .aether-spinner[hidden] { display: none; }
+[data-aether-ui="settings-trigger"] .aether-crest-core {
+  transform-box: fill-box; transform-origin: center; transition: transform 200ms ease;
+}
+[data-aether-ui="settings-trigger"]:enabled:hover {
+  background: color-mix(in srgb, var(--crest-fg) 8%, transparent);
+}
+[data-aether-ui="settings-trigger"]:enabled:hover .aether-crest-core { transform: translateY(-1px); }
+[data-aether-ui="settings-trigger"]:enabled:active { transform: scale(.94); }
+[data-aether-ui="settings-trigger"][aria-expanded="true"]:enabled {
+  background: color-mix(in srgb, var(--crest-accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--crest-accent) 26%, transparent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--crest-accent) 27%, transparent);
+  color: var(--crest-accent);
+}
+[data-aether-ui="settings-trigger"]:focus-visible { outline: 2px solid var(--crest-accent); outline-offset: 2px; }
+[data-aether-ui="settings-trigger"]:disabled { opacity: .48; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) {
+  [data-aether-ui="settings-trigger"].aether-button, [data-aether-ui="settings-trigger"] .aether-crest-core {
+    transition: none;
+  }
+  [data-aether-ui="settings-trigger"]:enabled:active,
+  [data-aether-ui="settings-trigger"]:enabled:hover .aether-crest-core { transform: none; }
+}
+`;
 
 export function createSettingsModal(doc: Document): RendererModule {
   let state: RendererState;
   let mountEvents: AbortController | undefined;
   let observer: MutationObserver | undefined;
   let trigger: HTMLButtonElement | undefined;
+  let triggerStyle: HTMLStyleElement | undefined;
   let anchor: { element: Element; priority: number } | undefined;
   let view: ReturnType<typeof openDialog> | undefined;
 
@@ -151,12 +275,6 @@ export function createSettingsModal(doc: Document): RendererModule {
     const node = doc.createElement(tag);
     if (text) node.textContent = text;
     if (className) node.className = className;
-    return node;
-  }
-
-  function button(text: string) {
-    const node = element('button', text);
-    node.type = 'button';
     return node;
   }
 
@@ -180,19 +298,35 @@ export function createSettingsModal(doc: Document): RendererModule {
     )
       return;
     if (
-      anchor?.element === candidate &&
-      anchor.priority === priority &&
-      trigger.parentNode === candidate
-    )
-      return;
+      anchor?.element !== candidate ||
+      anchor.priority !== priority ||
+      trigger.parentNode !== candidate
+    ) {
+      if (trigger.parentNode !== candidate) {
+        if (priority === 2) candidate.prepend(trigger);
+        else candidate.appendChild(trigger);
+      }
+      trigger.style.cssText =
+        priority === 0
+          ? 'position:fixed;inset-block-start:8px;z-index:2147483646;'
+          : priority === 2
+            ? 'flex:none;'
+            : 'margin-inline-start:auto;flex:none;';
+      anchor = { element: candidate, priority };
+    }
 
-    if (trigger.parentNode !== candidate) candidate.appendChild(trigger);
-    trigger.style.cssText =
-      triggerCss +
-      (priority === 0
-        ? 'position:fixed;inset-block-start:8px;inset-inline-end:12px;z-index:2147483646;'
-        : 'margin-inline-start:auto;flex:none;');
-    anchor = { element: candidate, priority };
+    if (priority === 0) {
+      const viewportWidth = doc.defaultView?.innerWidth ?? 0;
+      let inset = 12;
+      for (const { rect } of visibleTitlebarButtons(
+        doc,
+        (rect, width) =>
+          rect.top < 56 && rect.bottom > 0 && rect.right > width - 360 && rect.width > 0,
+      )) {
+        inset = Math.max(inset, Math.ceil(viewportWidth - rect.left + 8));
+      }
+      trigger.style.insetInlineEnd = `${inset}px`;
+    }
   }
 
   function openDialog(context: RendererContext) {
@@ -204,42 +338,85 @@ export function createSettingsModal(doc: Document): RendererModule {
     host.setAttribute('data-aether-ui', 'settings-modal');
     const shadow = host.attachShadow?.({ mode: 'open' });
     const root = shadow ?? host;
-    const style = element('style', dialogCss);
-    const dialog = element('dialog', '', 'aether-settings-dialog');
+    const style = element('style', AETHER_UI_CSS + dialogCss);
+    const dialog = element('dialog', '', 'aether-ui aether-settings-dialog');
     const nativeModal = typeof dialog.showModal === 'function';
     const wrap = element('div', '', nativeModal ? '' : 'aether-settings-scrim');
-    const status = element('p', '', 'aether-settings-status');
+    const savedHint = '更改会自动保存';
+    const status = element('p', savedHint, 'aether-settings-status');
     status.setAttribute('role', 'status');
     const header = element('header', '', 'aether-settings-header');
-    const heading = element('h1', 'Aether 设置');
+    const heading = element('h1');
+    const description = element('p', '', 'aether-settings-meta');
     heading.id = 'aether-settings-heading';
+    description.id = 'aether-settings-description';
     dialog.setAttribute('aria-labelledby', heading.id);
+    dialog.setAttribute('aria-describedby', description.id);
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('role', 'dialog');
 
-    function action(label: string, onClick: () => void) {
-      const node = button(label);
-      node.addEventListener('click', onClick, { signal });
-      return node;
+    function action(
+      label: string,
+      onClick: () => void,
+      variant: ButtonOptions['variant'] = 'secondary',
+    ) {
+      return createButton(doc, { label, onClick, variant, signal });
+    }
+
+    function asyncAction(
+      label: string,
+      run: () => Promise<void>,
+      variant?: ButtonOptions['variant'],
+    ) {
+      const button = action(
+        label,
+        async () => {
+          button.setLoading(true);
+          try {
+            await run();
+          } finally {
+            button.setLoading(false);
+          }
+        },
+        variant,
+      );
+      return button.element;
     }
 
     function report(message: string) {
-      if (!signal.aborted) status.textContent = message;
+      if (!signal.aborted) status.textContent = message || savedHint;
     }
 
-    const closeButton = action('×', closeDialog);
-    closeButton.setAttribute('aria-label', '关闭设置');
-    header.append(heading, closeButton);
-    const body = element('div', '', 'aether-settings-body');
-    const nav = element('nav');
+    const closeButton = createButton(doc, {
+      ariaLabel: '关闭设置',
+      variant: 'ghost',
+      size: 'icon',
+      icon: outlineIcon(doc, 'M18 6 6 18M6 6l12 12'),
+      onClick: closeDialog,
+      signal,
+    }).element;
+    const title = element('div');
+    title.append(heading, description);
+    header.append(title, closeButton);
+
+    const rail = element('aside', '', 'aether-settings-rail');
+    const brand = element('div', '', 'aether-settings-brand');
+    const brandMark = element('span', '', 'aether-settings-brand-mark');
+    brandMark.append(createAetherCrestSvg(doc, { size: 19 }));
+    const brandName = element('div', 'Aether');
+    brandName.append(element('span', `v${VERSION}`, 'aether-settings-version'));
+    brand.append(brandMark, brandName);
+    const nav = element('nav', '', 'aether-settings-nav');
     nav.setAttribute('aria-label', '设置分类');
+    rail.append(brand, nav);
+
     const panels = element('div', '', 'aether-settings-panels');
-    body.append(nav, panels);
+    const main = element('div', '', 'aether-settings-main');
+    main.append(header, panels, status);
 
     const sections = new Map<Page, { panel: HTMLElement; tab: HTMLButtonElement }>();
     const updateConfig: ((config: AetherConfig) => void)[] = [];
-    const options = element('datalist');
-    options.id = 'aether-font-families';
+    const fontControls: ReturnType<typeof createCombobox>[] = [];
     let fontsLoaded = false;
     let systemLoaded = false;
     let quotaLoaded = false;
@@ -248,6 +425,11 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     function selectPage(page: Page) {
       activePage = page;
+      const [title, subtitle] = pages[page];
+      heading.textContent = title;
+      description.textContent = subtitle;
+      panels.scrollTop = 0;
+      if (page !== 'subagents') subagentSettings.clearSecret();
       for (const [name, { panel, tab }] of sections) {
         panel.hidden = name !== page;
         if (name === page) tab.setAttribute('aria-current', 'true');
@@ -258,12 +440,8 @@ export function createSettingsModal(doc: Document): RendererModule {
         void listFonts()
           .then((fonts) => {
             if (signal.aborted) return;
-            for (const { family, label } of fonts) {
-              const option = element('option');
-              option.value = family;
-              option.label = label;
-              options.append(option);
-            }
+            const options = fonts.map(({ family, label }) => ({ value: family, label }));
+            for (const control of fontControls) control.setOptions(options);
           })
           .catch(() => {
             fontsLoaded = false;
@@ -304,37 +482,54 @@ export function createSettingsModal(doc: Document): RendererModule {
       }
     }
 
-    for (const [name, title] of pages) {
-      const panel = element('section');
-      panel.id = `aether-settings-${name}`;
-      const tab = action(title, () => selectPage(name));
-      tab.setAttribute('aria-controls', panel.id);
-      panel.append(element('h2', title));
-      panels.append(panel);
-      nav.append(tab);
-      sections.set(name, { panel, tab });
+    for (const group of pageGroups) {
+      const groupNode = element('div', '', 'aether-settings-nav-group');
+      groupNode.append(element('h2', group.title, 'aether-settings-nav-title'));
+      for (const name of group.pages) {
+        const [title, , path] = pages[name];
+        const panel = element('section', '', 'aether-settings-page');
+        panel.id = `aether-settings-${name}`;
+        const { element: tab } = createButton(doc, {
+          label: title,
+          icon: outlineIcon(doc, path),
+          variant: 'ghost',
+          size: 'sm',
+          signal,
+          onClick: () => selectPage(name),
+        });
+        tab.setAttribute('aria-controls', panel.id);
+        panels.append(panel);
+        groupNode.append(tab);
+        sections.set(name, { panel, tab });
+      }
+      nav.append(groupNode);
+    }
+
+    function group(...children: HTMLElement[]) {
+      const card = element('div', '', 'aether-settings-group');
+      card.append(...children);
+      return card;
     }
 
     function row(
       label: string,
-      control: HTMLInputElement | HTMLSelectElement,
-      trailing?: HTMLElement,
+      control: HTMLElement,
+      options?: { trailing?: HTMLElement; hint?: string },
     ) {
-      control.id = `aether-setting-${updateConfig.length}`;
-      const name = element('label', label);
-      name.htmlFor = control.id;
+      const info = element('div', '', 'aether-settings-row-info');
+      info.append(element('span', label));
+      if (options?.hint) info.append(element('p', options.hint, 'aether-settings-meta'));
       const line = element('div', '', 'aether-settings-row');
       const controls = element('div', '', 'aether-settings-actions');
       controls.append(control);
-      if (trailing) controls.append(trailing);
-      line.append(name, controls);
+      if (options?.trailing) controls.append(options.trailing);
+      line.append(info, controls);
       return line;
     }
 
     function bind<T>(
-      control: HTMLInputElement | HTMLSelectElement,
       readConfig: (config: AetherConfig) => T,
-      readInput: () => T,
+      readInput: () => T | undefined,
       writeInput: (value: T) => void,
       patch: (value: T) => ConfigPatch,
     ) {
@@ -374,8 +569,31 @@ export function createSettingsModal(doc: Document): RendererModule {
           });
       }
 
-      control.addEventListener('change', () => save(readInput()), { signal });
       return save;
+    }
+
+    function setting<T>(
+      label: string,
+      read: (config: AetherConfig) => T,
+      patch: (value: T) => ConfigPatch,
+      create: (options: {
+        ariaLabel: string;
+        signal: AbortSignal;
+        value: T;
+        onChange: (value: T) => void;
+      }) => { element: HTMLElement; getValue: () => T | undefined; setValue: (value: T) => void },
+      hint?: string,
+    ) {
+      const control = create({
+        ariaLabel: label,
+        signal,
+        value: read(state.config),
+        onChange(value) {
+          save(value);
+        },
+      });
+      const save = bind(read, control.getValue, control.setValue, patch);
+      return row(label, control.element, hint ? { hint } : undefined);
     }
 
     function toggle(
@@ -383,40 +601,35 @@ export function createSettingsModal(doc: Document): RendererModule {
       read: (config: AetherConfig) => boolean,
       patch: (value: boolean) => ConfigPatch,
     ) {
-      const input = element('input');
-      input.type = 'checkbox';
-      const line = row(label, input);
-      bind(
-        input,
-        read,
-        () => input.checked,
-        (value) => {
-          input.checked = value;
-        },
-        patch,
-      );
-      return line;
+      return setting(label, read, patch, (options) => createSwitch(doc, options));
     }
 
-    const locale = element('select');
-    for (const [value, label] of [
-      ['zh-CN', '简体中文'],
-      ['native', '宿主原生'],
-    ] as const) {
-      const option = element('option', label);
-      option.value = value;
-      locale.append(option);
+    function segmented<T extends string>(
+      label: string,
+      read: (config: AetherConfig) => T,
+      patch: (value: T) => ConfigPatch,
+      choices: readonly UiOption<T>[],
+      hint?: string,
+    ) {
+      return setting(
+        label,
+        read,
+        patch,
+        (options) => createSegmented(doc, { ...options, options: choices }),
+        hint,
+      );
     }
-    const localeRow = row('界面语言', locale);
-    bind(
-      locale,
-      (config) => config.locale,
-      () => (locale.value === 'native' ? 'native' : 'zh-CN'),
-      (value) => {
-        locale.value = value;
-      },
-      (value) => ({ locale: value }),
-    );
+
+    function select<T extends string>(
+      label: string,
+      read: (config: AetherConfig) => T,
+      patch: (value: T) => ConfigPatch,
+      choices: readonly UiOption<T>[],
+    ) {
+      return setting(label, read, patch, (options) =>
+        createSelect(doc, { ...options, options: choices }),
+      );
+    }
 
     function fileDetails(name: string, target: 'customCss' | 'customI18n') {
       const group = element('div', '', 'aether-settings-details');
@@ -428,17 +641,19 @@ export function createSettingsModal(doc: Document): RendererModule {
         ['reveal', '在 Finder 中显示'],
       ] as const) {
         actions.append(
-          action(label, () => {
-            report('');
-            void bridge
-              .call('assets:open', { target, action: kind })
-              .then(() => {
-                if (!signal.aborted) return refreshAssets();
-              })
-              .catch(() => {
+          asyncAction(
+            label,
+            async () => {
+              report('');
+              try {
+                await bridge.call('assets:open', { target, action: kind });
+                if (!signal.aborted) await refreshAssets();
+              } catch {
                 report(kind === 'open' ? '无法打开文件。' : '无法在 Finder 中显示文件。');
-              });
-          }),
+              }
+            },
+            kind === 'reveal' ? 'ghost' : 'secondary',
+          ),
         );
       }
       group.append(element('h3', name), detail, path, actions);
@@ -455,92 +670,138 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     const dictionary = fileDetails('custom-i18n.json', 'customI18n');
     sections.get('general')?.panel.append(
-      toggle(
-        '启用 Aether',
-        (config) => config.enabled,
-        (enabled) => ({ enabled }),
-      ),
-      localeRow,
-      toggle(
-        '热重载本地词典',
-        (config) => config.customI18nHotReload,
-        (customI18nHotReload) => ({ customI18nHotReload }),
+      group(
+        toggle(
+          '启用 Aether',
+          (config) => config.enabled,
+          (enabled) => ({ enabled }),
+        ),
+        segmented(
+          '界面语言',
+          (config) => config.locale,
+          (locale) => ({ locale }),
+          [
+            { value: 'zh-CN', label: '简体中文' },
+            { value: 'native', label: '宿主原生' },
+          ],
+        ),
+        toggle(
+          '热重载本地词典',
+          (config) => config.customI18nHotReload,
+          (customI18nHotReload) => ({ customI18nHotReload }),
+        ),
       ),
       dictionary.group,
     );
 
     const fontPanel = sections.get('fonts')?.panel;
-    for (const [key, label] of [
+    const fontRows = [
       ['latin', '英文字体'],
       ['cjk', '中文字体'],
       ['code', '代码字体'],
-    ] as const) {
-      const input = element('input');
-      input.type = 'text';
-      input.placeholder = '搜索或输入字体名称';
-      input.setAttribute('list', options.id);
-      const clear = action('清除', () => {
-        input.value = '';
-        save('');
-      });
-      clear.setAttribute('aria-label', `清除${label}`);
-      const line = row(label, input, clear);
-      const save = bind(
-        input,
-        (config) => config.fonts[key],
-        () => input.value.trim(),
-        (value) => {
-          input.value = value;
-        },
-        (value) => ({ fonts: { [key]: value } }),
-      );
-      fontPanel?.append(line);
-    }
+    ] as const;
     fontPanel?.append(
-      options,
-      toggle(
-        '代码字体连字',
-        (config) => config.fonts.codeLigatures,
-        (codeLigatures) => ({ fonts: { codeLigatures } }),
+      group(
+        ...fontRows.map(([key, label]) => {
+          let edit = 0;
+          const control = createCombobox(doc, {
+            ariaLabel: label,
+            clearLabel: `清除${label}`,
+            placeholder: '搜索或输入字体名称',
+            options: [],
+            signal,
+            onChange(value) {
+              const revision = ++edit;
+              // Native input events filter suggestions immediately. Choices and clear commit directly.
+              setTimeout(() => {
+                if (!signal.aborted && revision === edit) save(value.trim());
+              }, 0);
+            },
+          });
+          const input = control.element.querySelector('input');
+          const save = bind(
+            (config) => config.fonts[key],
+            () => (input?.value ?? control.getValue()).trim(),
+            control.setValue,
+            (value) => ({ fonts: { [key]: value } }),
+          );
+          input?.addEventListener(
+            'input',
+            () => {
+              ++edit;
+            },
+            { signal },
+          );
+          input?.addEventListener(
+            'change',
+            () => {
+              ++edit;
+              const value = input.value.trim();
+              control.setValue(value);
+              save(value);
+            },
+            { signal },
+          );
+          fontControls.push(control);
+          return row(label, control.element);
+        }),
+        toggle(
+          '代码字体连字',
+          (config) => config.fonts.codeLigatures,
+          (codeLigatures) => ({ fonts: { codeLigatures } }),
+        ),
       ),
-      toggle(
-        '紧凑聊天排版',
-        (config) => config.compactChat,
-        (compactChat) => ({ compactChat }),
-      ),
-      toggle(
-        '用户消息气泡着色',
-        (config) => config.userBubbleTint,
-        (userBubbleTint) => ({ userBubbleTint }),
+      group(
+        toggle(
+          '紧凑聊天排版',
+          (config) => config.compactChat,
+          (compactChat) => ({ compactChat }),
+        ),
+        toggle(
+          '紧凑左侧边栏',
+          (config) => config.compactSidebar,
+          (compactSidebar) => ({ compactSidebar }),
+        ),
+        toggle(
+          '用户消息气泡着色',
+          (config) => config.userBubbleTint,
+          (userBubbleTint) => ({ userBubbleTint }),
+        ),
       ),
     );
 
     const css = fileDetails('custom.css', 'customCss');
     sections.get('css')?.panel.append(
-      toggle(
-        '启用自定义样式',
-        (config) => config.customCssEnabled,
-        (customCssEnabled) => ({ customCssEnabled }),
+      group(
+        toggle(
+          '启用自定义样式',
+          (config) => config.customCssEnabled,
+          (customCssEnabled) => ({ customCssEnabled }),
+        ),
       ),
       css.group,
     );
 
     const telemetryPanel = sections.get('telemetry')?.panel;
-    for (const [key, label] of [
-      ['enabled', '启用遥测'],
-      ['showQuotaRing', '显示配额双环'],
-      ['showContextRing', '显示上下文圆环'],
-      ['showSpeedAndCache', '显示速度与缓存命中率'],
-      ['showTurnFooter', '显示每轮回复指标'],
-    ] as const) {
-      telemetryPanel?.append(
-        toggle(
-          label,
-          (config) => config.telemetry[key],
-          (value) => ({ telemetry: { [key]: value } }),
-        ),
+    const telemetryToggle = (key: keyof AetherConfig['telemetry'], label: string) =>
+      toggle(
+        label,
+        (config) => config.telemetry[key],
+        (value) => ({ telemetry: { [key]: value } }),
       );
-    }
+    telemetryPanel?.append(
+      group(
+        telemetryToggle('enabled', '启用遥测'),
+        telemetryToggle('showTurnFooter', '显示每轮回复指标'),
+      ),
+      group(
+        telemetryToggle('showQuota5h', '5 小时配额'),
+        telemetryToggle('showQuotaWeekly', '一周配额'),
+        telemetryToggle('showSpeed', 'Token 速率'),
+        telemetryToggle('showCacheHit', '缓存命中率'),
+        telemetryToggle('showContext', '上下文窗口占用'),
+      ),
+    );
 
     const quotaCard = element('div', '', 'aether-settings-details');
     const quotaStatus = element('p', '正在读取配额状态', 'aether-settings-meta');
@@ -548,23 +809,23 @@ export function createSettingsModal(doc: Document): RendererModule {
     const quotaGroups = element('ul', '', 'aether-settings-meta');
     quotaGroups.hidden = true;
     const quotaActions = element('div', '', 'aether-settings-actions');
-    const quotaRefresh = action('刷新配额', () => {
-      ++quotaRequest;
-      quotaRefresh.disabled = true;
-      report('');
-      void refreshQuota(true)
-        .then(renderQuota)
-        .catch(() => {
+    const quotaRefresh = asyncAction(
+      '刷新配额',
+      async () => {
+        ++quotaRequest;
+        report('');
+        try {
+          renderQuota(await refreshQuota(true));
+        } catch {
           report('无法刷新配额。');
           if (!signal.aborted && !quotaReady) {
             quotaLoaded = false;
             quotaStatus.textContent = '无法读取配额状态';
           }
-        })
-        .finally(() => {
-          if (!signal.aborted) quotaRefresh.disabled = false;
-        });
-    });
+        }
+      },
+      'primary',
+    );
     quotaActions.append(quotaRefresh);
     quotaCard.append(element('h3', '配额状态'), quotaStatus, quotaGroups, quotaActions);
     telemetryPanel?.append(quotaCard);
@@ -601,10 +862,14 @@ export function createSettingsModal(doc: Document): RendererModule {
     prismSource.hidden = true;
     const prismActions = element('div', '', 'aether-settings-actions');
     let prismDetails: PrismMigrationStatus | undefined;
-    let prismBusy = false;
+    let prismOperation: ReturnType<typeof createButton> | undefined;
     let prismChecking = false;
-    const prismImport = action('导入分区', () =>
-      importPrism(() => bridge.call('partitions:migratePrism')),
+    const prismImport = action(
+      '导入分区',
+      () => {
+        void importPrism(prismImport, () => bridge.call('partitions:migratePrism'));
+      },
+      'primary',
     );
     const prismFile = element('input');
     prismFile.setAttribute('type', 'file');
@@ -616,12 +881,12 @@ export function createSettingsModal(doc: Document): RendererModule {
       () => {
         const file = prismFile.files?.[0];
         prismFile.value = '';
-        if (!file || prismBusy) return;
+        if (!file || prismOperation) return;
         if (file.size > MAX_PRISM_JSON_BYTES) {
           report('Prism JSON 文件大小不能超过 1 MiB。');
           return;
         }
-        importPrism(async () => {
+        void importPrism(prismLocal, async () => {
           const content = await file.text();
           if (!signal.aborted) return bridge.call('partitions:importPrismJson', { content });
         });
@@ -630,37 +895,45 @@ export function createSettingsModal(doc: Document): RendererModule {
     );
 
     function syncPrismActions() {
-      prismImport.disabled = prismBusy || prismChecking || prismDetails?.status !== 'available';
-      prismLocal.disabled = prismBusy;
+      prismImport.setDisabled(
+        prismOperation !== prismImport &&
+          (!!prismOperation || prismChecking || prismDetails?.status !== 'available'),
+      );
+      prismLocal.setDisabled(!!prismOperation && prismOperation !== prismLocal);
     }
 
-    function importPrism(load: () => Promise<PrismMigrationResult | undefined>) {
-      if (prismBusy) return;
-      prismBusy = true;
+    async function importPrism(
+      button: ReturnType<typeof createButton>,
+      load: () => Promise<PrismMigrationResult | undefined>,
+    ) {
+      if (prismOperation || signal.aborted) return;
+      prismOperation = button;
+      button.setLoading(true);
       syncPrismActions();
       report('');
-      void load()
-        .then((result) => {
-          if (!result) return;
-          const { importedPartitions, importedProjects } = result;
-          report(
-            importedPartitions || importedProjects
-              ? `已导入 ${importedPartitions} 个分区、${importedProjects} 个项目。`
-              : '没有可导入的新分区或项目。',
-          );
-        })
-        .catch(() => report('无法导入 Prism 分区。'))
-        .finally(() => {
-          prismBusy = false;
-          if (!signal.aborted) {
-            syncPrismActions();
-            readPrismStatus();
-          }
-        });
+      try {
+        const result = await load();
+        if (!result) return;
+        const { importedPartitions, importedProjects } = result;
+        report(
+          importedPartitions || importedProjects
+            ? `已导入 ${importedPartitions} 个分区、${importedProjects} 个项目。`
+            : '没有可导入的新分区或项目。',
+        );
+      } catch {
+        report('无法导入 Prism 分区。');
+      } finally {
+        button.setLoading(false);
+        prismOperation = undefined;
+        if (!signal.aborted) {
+          syncPrismActions();
+          readPrismStatus();
+        }
+      }
     }
 
     syncPrismActions();
-    prismActions.append(prismImport, prismLocal, prismFile);
+    prismActions.append(prismImport.element, prismLocal.element, prismFile);
     prismCard.append(
       element('h3', '从 Obsidian Prism 一键导入分区'),
       prismStatus,
@@ -668,26 +941,28 @@ export function createSettingsModal(doc: Document): RendererModule {
       prismActions,
     );
     sections.get('workflow')?.panel.append(
-      toggle(
-        '启用项目分区',
-        (config) => config.workflow.projectPartitions,
-        (projectPartitions) => ({ workflow: { projectPartitions } }),
-      ),
-      toggle(
-        '启用分支会话',
-        (config) => config.workflow.branchSession,
-        (branchSession) => ({ workflow: { branchSession } }),
-      ),
-      toggle(
-        '启用消息原位编辑',
-        (config) => config.workflow.messageEdit,
-        (messageEdit) => ({ workflow: { messageEdit } }),
+      group(
+        toggle(
+          '启用项目分区',
+          (config) => config.workflow.projectPartitions,
+          (projectPartitions) => ({ workflow: { projectPartitions } }),
+        ),
+        toggle(
+          '启用分支会话',
+          (config) => config.workflow.branchSession,
+          (branchSession) => ({ workflow: { branchSession } }),
+        ),
+        toggle(
+          '启用消息原位编辑',
+          (config) => config.workflow.messageEdit,
+          (messageEdit) => ({ workflow: { messageEdit } }),
+        ),
       ),
       prismCard,
     );
 
     function readPrismStatus() {
-      if (prismBusy || prismChecking) return;
+      if (prismOperation || prismChecking) return;
       prismChecking = true;
       syncPrismActions();
       void bridge
@@ -723,8 +998,8 @@ export function createSettingsModal(doc: Document): RendererModule {
     const launcherPath = element('p', '', 'aether-settings-meta');
     const launcherActions = element('div', '', 'aether-settings-actions');
     let launcherStatus: LauncherStatus | undefined;
-    const create = action('创建启动器', () => changeLauncher('launcher:create'));
-    const remove = action('移除启动器', () => changeLauncher('launcher:remove'));
+    const create = asyncAction('创建启动器', () => changeLauncher('launcher:create'), 'primary');
+    const remove = asyncAction('移除启动器', () => changeLauncher('launcher:remove'), 'danger');
     create.disabled = remove.disabled = true;
     launcherActions.append(create, remove);
     launcher.append(
@@ -755,42 +1030,53 @@ export function createSettingsModal(doc: Document): RendererModule {
       remove.disabled = !value.supported || !value.installed;
     }
 
-    function changeLauncher(method: 'launcher:create' | 'launcher:remove') {
+    async function changeLauncher(method: 'launcher:create' | 'launcher:remove') {
       create.disabled = remove.disabled = true;
       report('');
-      void bridge
-        .call(method)
-        .then(renderLauncher)
-        .catch(() => {
-          if (launcherStatus) renderLauncher(launcherStatus);
-          report('无法更新启动器。');
-        });
+      try {
+        renderLauncher(await bridge.call(method));
+      } catch {
+        if (launcherStatus) renderLauncher(launcherStatus);
+        report('无法更新启动器。');
+      }
     }
 
-    sections.get('system')?.panel.append(
-      runtime,
-      toggle(
-        '自动携带调试端口重启',
-        (config) => config.runtime.autoRelaunchWithDebugPort,
-        (autoRelaunchWithDebugPort) => ({ runtime: { autoRelaunchWithDebugPort } }),
-      ),
-      launcher,
-      action('恢复默认设置', () => {
-        report('');
-        const before = state.config;
-        void bridge
-          .call('config:reset')
-          .then((config) => {
+    const resetGroup = element('div', '', 'aether-settings-details');
+    const resetActions = element('div', '', 'aether-settings-actions');
+    resetActions.append(
+      asyncAction(
+        '恢复默认设置',
+        async () => {
+          report('');
+          const before = state.config;
+          try {
+            const config = await bridge.call('config:reset');
             if (!signal.aborted && state.config === before) {
               for (const sync of updateConfig) sync(config);
             }
             report('已恢复默认设置。');
-          })
-          .catch(() => report('无法恢复默认设置。'));
-      }),
+          } catch {
+            report('无法恢复默认设置。');
+          }
+        },
+        'danger',
+      ),
+    );
+    resetGroup.append(element('h3', '默认设置'), resetActions);
+    sections.get('system')?.panel.append(
+      runtime,
+      group(
+        toggle(
+          '自动携带调试端口重启',
+          (config) => config.runtime.autoRelaunchWithDebugPort,
+          (autoRelaunchWithDebugPort) => ({ runtime: { autoRelaunchWithDebugPort } }),
+        ),
+      ),
+      launcher,
+      resetGroup,
     );
 
-    const targetInput = element('input');
+    const { element: targetInput } = createInput(doc, { ariaLabel: '默认目标', signal });
     const subagentSettings = createSubagentSettings({
       doc,
       bridge,
@@ -799,9 +1085,8 @@ export function createSettingsModal(doc: Document): RendererModule {
       targetInput,
       writeTarget: (value) => saveTarget(value),
     });
-    const targetRow = row('默认目标', targetInput, subagentSettings.selector);
+    const targetRow = row('默认目标', targetInput, { trailing: subagentSettings.selector });
     const saveTarget = bind(
-      targetInput,
       (config) => config.subagents.defaultTarget,
       () => targetInput.value.trim(),
       (value) => {
@@ -810,37 +1095,18 @@ export function createSettingsModal(doc: Document): RendererModule {
       },
       (defaultTarget) => ({ subagents: { defaultTarget } }),
     );
-    const effort = element('select');
-    for (const value of REASONING_EFFORTS) {
-      const option = element('option', value || '自动');
-      option.value = value;
-      effort.append(option);
-    }
-    const effortRow = row('默认推理强度', effort);
-    bind(
-      effort,
+    targetInput.addEventListener('change', () => saveTarget(targetInput.value.trim()), { signal });
+    const effortRow = select(
+      '默认推理强度',
       (config) => config.subagents.defaultEffort,
-      () => effort.value as ReasoningEffort,
-      (value) => {
-        effort.value = value;
-      },
       (defaultEffort) => ({ subagents: { defaultEffort } }),
+      REASONING_EFFORTS.map((value) => ({ value, label: value || '自动' })),
     );
-    const permission = element('select');
-    for (const value of SUBAGENT_PERMISSIONS) {
-      const option = element('option', value);
-      option.value = value;
-      permission.append(option);
-    }
-    const permissionRow = row('权限上限', permission);
-    bind(
-      permission,
+    const permissionRow = select(
+      '权限上限',
       (config) => config.subagents.permissionCeiling,
-      () => permission.value as SubagentPermission,
-      (value) => {
-        permission.value = value;
-      },
       (permissionCeiling) => ({ subagents: { permissionCeiling } }),
+      SUBAGENT_PERMISSIONS.map((value) => ({ value, label: value })),
     );
     const subagentToggles = [
       ['enabled', '启用外部子智能体'],
@@ -850,27 +1116,21 @@ export function createSettingsModal(doc: Document): RendererModule {
       ['lockDefaultTarget', '锁定默认目标与推理强度'],
       ['nativeWakeup', '原生响应式唤醒'],
     ] as const;
-    sections.get('subagents')?.panel.append(
-      ...subagentToggles.slice(0, 4).map(([key, label]) =>
-        toggle(
-          label,
-          (config) => config.subagents[key],
-          (value) => ({ subagents: { [key]: value } }),
-        ),
+    const subagentToggleRows = subagentToggles.map(([key, label]) =>
+      toggle(
+        label,
+        (config) => config.subagents[key],
+        (value) => ({ subagents: { [key]: value } }),
       ),
-      targetRow,
-      effortRow,
-      permissionRow,
-      ...subagentToggles.slice(4).map(([key, label]) =>
-        toggle(
-          label,
-          (config) => config.subagents[key],
-          (value) => ({ subagents: { [key]: value } }),
-        ),
-      ),
-      subagentSettings.cliCard,
-      subagentSettings.providerCard,
     );
+    sections
+      .get('subagents')
+      ?.panel.append(
+        group(...subagentToggleRows.slice(0, 4)),
+        group(targetRow, effortRow, permissionRow, ...subagentToggleRows.slice(4)),
+        subagentSettings.cliCard,
+        subagentSettings.providerCard,
+      );
 
     function effectToggle(
       key: 'homeGlow' | 'homeRipple' | 'composerGlow' | 'sidebarGlow',
@@ -891,116 +1151,144 @@ export function createSettingsModal(doc: Document): RendererModule {
       step: number,
       format: (value: number) => string,
     ) {
-      const input = element('input');
-      input.type = 'range';
-      input.min = String(min);
-      input.max = String(max);
-      input.step = String(step);
-      const output = element('output');
-      const line = row(label, input, output);
-      output.setAttribute('for', input.id);
-      function read() {
-        return Number(input.value);
-      }
-      function updateReadout(value: number) {
-        output.textContent = format(value);
-        input.setAttribute('aria-valuetext', format(value));
-      }
-      input.addEventListener('input', () => updateReadout(read()), { signal });
-      bind(
-        input,
+      const control = createSlider(doc, {
+        min,
+        max,
+        step,
+        formatValue: format,
+        ariaLabel: label,
+        signal,
+      });
+      const save = bind(
         (config) => config.effects[key],
-        read,
-        (value) => {
-          input.value = String(value);
-          updateReadout(value);
-        },
+        control.getValue,
+        control.setValue,
         (value) => ({ effects: { [key]: value } }),
       );
-      return line;
-    }
-
-    function effectSelect<K extends 'convRipple' | 'composerGlowStyle' | 'sidebarGlowStyle'>(
-      key: K,
-      label: string,
-      choices: readonly (readonly [AetherConfig['effects'][K], string])[],
-    ) {
-      const select = element('select');
-      for (const [value, name] of choices) {
-        const option = element('option', name);
-        option.value = value;
-        select.append(option);
-      }
-      const line = row(label, select);
-      bind(
-        select,
-        (config) => config.effects[key],
-        () => choices.find(([value]) => value === select.value)?.[0] ?? state.config.effects[key],
-        (value) => {
-          select.value = value;
+      const input = control.element.querySelector('input');
+      input?.addEventListener(
+        'change',
+        () => {
+          control.setValue(Number(input.value));
+          save(control.getValue());
         },
-        (value) => ({ effects: { [key]: value } }),
+        { signal },
       );
-      return line;
+      return row(label, control.element);
     }
 
     sections.get('effects')?.panel.append(
-      effectToggle('homeGlow', '主页背景微光'),
-      effectRange('ambientIntensity', '背景微光强度', 0, 100, 1, (value) => String(value)),
-      effectToggle('homeRipple', '主页字符波纹'),
-      effectSelect('convRipple', '对话页字符波纹', [
-        ['off', '关闭'],
-        ['subtle', '轻微'],
-        ['medium', '适中'],
-      ]),
-      effectToggle('composerGlow', '工作输入框流光'),
-      effectSelect('composerGlowStyle', '流光配色', [
-        ['aurora', '极光'],
-        ['cobalt', '钴蓝'],
-        ['emerald', '翡翠'],
-        ['amber', '琥珀'],
-        ['rose', '玫瑰'],
-        ['mono', '单色'],
-      ]),
-      effectRange(
-        'composerGlowSpeed',
-        '流光速度',
-        0.25,
-        2,
-        0.05,
-        (value) => `${value.toFixed(2)}x`,
+      group(
+        effectToggle('homeGlow', '主页背景微光'),
+        effectRange('ambientIntensity', '背景微光强度', 0, 100, 1, (value) => String(value)),
+        effectToggle('homeRipple', '主页字符波纹'),
+        segmented(
+          '波纹触发模式',
+          (config) => config.effects.rippleTrigger,
+          (rippleTrigger) => ({ effects: { rippleTrigger } }),
+          [
+            { value: 'click-only', label: '仅点击显示' },
+            { value: 'click-and-move', label: '点击和移动显示' },
+          ],
+          '移动触发需位移至少 32 px，触发后冷却 180 ms。',
+        ),
+        segmented(
+          '对话页字符波纹',
+          (config) => config.effects.convRipple,
+          (convRipple) => ({ effects: { convRipple } }),
+          [
+            { value: 'off', label: '关闭' },
+            { value: 'subtle', label: '轻微' },
+            { value: 'medium', label: '适中' },
+          ],
+        ),
       ),
-      effectToggle('sidebarGlow', '侧栏进行中流光'),
-      effectSelect('sidebarGlowStyle', '侧栏流光样式', [
-        ['sweep', '底部扫光'],
-        ['inner-pulse', '内发光脉冲'],
-        ['outer-pulse', '外光晕脉冲'],
-      ]),
+      group(
+        effectToggle('composerGlow', '工作输入框流光'),
+        select(
+          '流光配色',
+          (config) => config.effects.composerGlowStyle,
+          (composerGlowStyle) => ({ effects: { composerGlowStyle } }),
+          [
+            { value: 'aurora', label: '极光' },
+            { value: 'cobalt', label: '钴蓝' },
+            { value: 'emerald', label: '翡翠' },
+            { value: 'amber', label: '琥珀' },
+            { value: 'rose', label: '玫瑰' },
+            { value: 'mono', label: '单色' },
+          ],
+        ),
+        effectRange(
+          'composerGlowSpeed',
+          '流光速度',
+          0.25,
+          2,
+          0.05,
+          (value) => `${value.toFixed(2)}x`,
+        ),
+      ),
+      group(
+        effectToggle('sidebarGlow', '侧栏进行中流光'),
+        segmented(
+          '侧栏流光样式',
+          (config) => config.effects.sidebarGlowStyle,
+          (sidebarGlowStyle) => ({ effects: { sidebarGlowStyle } }),
+          [
+            { value: 'sweep', label: '底部扫光' },
+            { value: 'inner-pulse', label: '内发光脉冲' },
+            { value: 'outer-pulse', label: '外光晕脉冲' },
+          ],
+        ),
+      ),
     );
 
-    const mascotChoices = (Object.keys(MASCOT_LABELS) as MascotId[]).map(
-      (id) => [id, MASCOT_LABELS[id]] as const,
-    );
-    const mascotSelects = {
-      mode: element('select'),
-      primary: element('select'),
-      secondary: element('select'),
-    };
+    const mascotChoices = (Object.keys(MASCOT_LABELS) as MascotId[]).map((value) => ({
+      value,
+      label: MASCOT_LABELS[value],
+    }));
+    const mode = createSegmented<AetherConfig['mascot']['mode']>(doc, {
+      ariaLabel: '桌宠显示模式',
+      signal,
+      value: state.config.mascot.mode,
+      options: [
+        { value: 'off', label: '关闭' },
+        { value: 'single', label: '单宠' },
+        { value: 'dual', label: '双宠' },
+      ],
+      onChange(value) {
+        saveMode(value);
+      },
+    });
+    const primary = createSelect(doc, {
+      ariaLabel: '主桌宠',
+      signal,
+      options: mascotChoices,
+      onChange(value) {
+        savePrimary(value);
+      },
+    });
+    const secondary = createSelect(doc, {
+      ariaLabel: '副桌宠',
+      signal,
+      options: mascotChoices,
+      onChange(value) {
+        saveSecondary(value);
+      },
+    });
     const mascotPreview = element('div', '', 'aether-settings-actions');
     mascotPreview.setAttribute('data-aether-ui', 'mascot-preview');
 
     function renderMascotPreview() {
-      const { mode, primary, secondary } = mascotSelects;
-      secondary.disabled = mode.value !== 'dual';
+      const display = mode.getValue();
+      secondary.setDisabled(display !== 'dual');
       if (activePage !== 'mascot') return;
       const selected =
-        mode.value === 'off'
+        display === 'off'
           ? []
-          : mode.value === 'dual'
-            ? [primary.value, secondary.value]
-            : [primary.value];
-      const canvases = selected.flatMap((value) => {
-        const id = mascotChoices.find(([key]) => key === value)?.[0];
+          : display === 'dual'
+            ? [primary.getValue(), secondary.getValue()]
+            : [primary.getValue()];
+      const canvases = selected.flatMap((id) => {
         if (!id) return [];
         const canvas = element('canvas');
         canvas.setAttribute('role', 'img');
@@ -1011,54 +1299,51 @@ export function createSettingsModal(doc: Document): RendererModule {
       mascotPreview.replaceChildren(...canvases);
     }
 
-    function mascotSelect<K extends keyof typeof mascotSelects>(
+    function bindMascot<K extends keyof AetherConfig['mascot']>(
       key: K,
-      label: string,
-      choices: readonly (readonly [AetherConfig['mascot'][K], string])[],
+      control: {
+        getValue: () => AetherConfig['mascot'][K] | undefined;
+        setValue: (value: AetherConfig['mascot'][K]) => void;
+      },
     ) {
-      const select = mascotSelects[key];
-      for (const [value, name] of choices) {
-        const option = element('option', name);
-        option.value = value;
-        select.append(option);
-      }
-      const line = row(label, select);
-      bind(
-        select,
+      const save = bind(
         (config) => config.mascot[key],
-        () => choices.find(([value]) => value === select.value)?.[0] ?? state.config.mascot[key],
+        control.getValue,
         (value) => {
-          select.value = value;
+          control.setValue(value);
           renderMascotPreview();
         },
         (value) => ({ mascot: { [key]: value } }),
       );
-      select.addEventListener('change', renderMascotPreview, { signal });
-      return line;
+      return (value: AetherConfig['mascot'][K]) => {
+        renderMascotPreview();
+        save(value);
+      };
     }
 
+    const saveMode = bindMascot('mode', mode);
+    const savePrimary = bindMascot('primary', primary);
+    const saveSecondary = bindMascot('secondary', secondary);
     const mascotDock = element('div', '', 'aether-settings-row');
     mascotDock.append(
       mascotPreview,
-      action('重置停靠位置', () => resetMascotPositions(doc)),
+      action('重置停靠位置', () => resetMascotPositions(doc), 'ghost').element,
     );
     sections.get('mascot')?.panel.append(
-      mascotSelect('mode', '显示模式', [
-        ['off', '关闭'],
-        ['single', '单宠'],
-        ['dual', '双宠'],
-      ]),
-      mascotSelect('primary', '主桌宠', mascotChoices),
-      mascotSelect('secondary', '副桌宠', mascotChoices),
-      toggle(
-        '点击互动与水平拖拽',
-        (config) => config.mascot.interactive,
-        (interactive) => ({ mascot: { interactive } }),
+      group(
+        row('桌宠显示模式', mode.element),
+        row('主桌宠', primary.element),
+        row('副桌宠', secondary.element),
+        toggle(
+          '点击互动与水平拖拽',
+          (config) => config.mascot.interactive,
+          (interactive) => ({ mascot: { interactive } }),
+        ),
+        mascotDock,
       ),
-      mascotDock,
     );
 
-    dialog.append(header, body, status);
+    dialog.append(rail, main);
     dialog.addEventListener(
       'cancel',
       (event) => {
@@ -1085,13 +1370,16 @@ export function createSettingsModal(doc: Document): RendererModule {
           renderQuota(quota);
         }
       },
+      hasOpenCombobox() {
+        const current = shadow?.activeElement ?? doc.activeElement;
+        return (
+          dialog.contains(current) && current?.matches('[role="combobox"][aria-expanded="true"]')
+        );
+      },
       trapTab(event: KeyboardEvent) {
-        if (nativeModal) return;
         const controls = Array.from(
-          dialog.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), select:not(:disabled), input:not(:disabled)',
-          ),
-        ).filter((control) => !control.closest('[hidden]'));
+          dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
+        ).filter((control) => control.tabIndex !== -1 && !control.closest('[hidden]'));
         const first = controls[0];
         const last = controls.at(-1);
         const current = shadow?.activeElement ?? doc.activeElement;
@@ -1132,12 +1420,20 @@ export function createSettingsModal(doc: Document): RendererModule {
       mountEvents = new AbortController();
       const { signal } = mountEvents;
       const isMac = /Mac/i.test(doc.defaultView?.navigator.platform ?? '');
-      trigger = button('⚙');
+      trigger = createButton(doc, {
+        ariaLabel: 'Aether 设置',
+        variant: 'ghost',
+        size: 'icon',
+        icon: createAetherCrestSvg(doc, { size: 19 }),
+        signal,
+        onClick: toggleDialog,
+      }).element;
       trigger.setAttribute('data-aether-ui', 'settings-trigger');
-      trigger.setAttribute('aria-label', 'Aether 设置');
       trigger.setAttribute('aria-haspopup', 'dialog');
       trigger.setAttribute('aria-expanded', 'false');
       trigger.title = isMac ? 'Aether 设置 (⌘⇧,)' : 'Aether 设置 (Ctrl+Shift+,)';
+      triggerStyle = element('style', triggerCss);
+      (doc.head ?? doc.documentElement).appendChild(triggerStyle);
 
       function toggleDialog() {
         if (view) closeDialog();
@@ -1148,7 +1444,6 @@ export function createSettingsModal(doc: Document): RendererModule {
         }
       }
 
-      trigger.addEventListener('click', toggleDialog, { signal });
       doc.addEventListener(
         'keydown',
         (event) => {
@@ -1160,7 +1455,7 @@ export function createSettingsModal(doc: Document): RendererModule {
             event.shiftKey &&
             !event.altKey &&
             (event.code === 'Comma' || event.key === ',');
-          if (shortcut || (view && event.key === 'Escape')) {
+          if (shortcut || (view && event.key === 'Escape' && !view.hasOpenCombobox())) {
             event.preventDefault();
             event.stopPropagation();
             if (event.key === 'Escape') closeDialog();
@@ -1171,6 +1466,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
 
       placeTrigger();
+      doc.defaultView?.addEventListener('resize', placeTrigger, { signal });
       const Observer = doc.defaultView?.MutationObserver ?? globalThis.MutationObserver;
       if (Observer) {
         observer = new Observer(placeTrigger);
@@ -1178,7 +1474,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['data-testid', 'class', 'role', 'aria-label'],
+          attributeFilter: ['data-testid', 'class', 'role', 'aria-label', 'hidden', 'aria-hidden'],
         });
       }
     },
@@ -1195,6 +1491,8 @@ export function createSettingsModal(doc: Document): RendererModule {
       view = undefined;
       trigger?.remove();
       trigger = undefined;
+      triggerStyle?.remove();
+      triggerStyle = undefined;
       anchor = undefined;
     },
   };

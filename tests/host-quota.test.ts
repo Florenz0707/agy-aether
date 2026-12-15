@@ -156,7 +156,7 @@ test('bundle falls back to RPC before hydration, retries via the host, and polls
   const dispatch = (message: Downstream) => host.__aether?.dispatch(message);
   const config = {
     ...DEFAULT_CONFIG,
-    telemetry: { ...DEFAULT_CONFIG.telemetry, enabled: true, showQuotaRing: true },
+    telemetry: { ...DEFAULT_CONFIG.telemetry, showQuota5h: false },
   };
   const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
   runInNewContext(readFileSync(new URL('../dist/injected/bundle.js', import.meta.url), 'utf8'), {
@@ -214,7 +214,7 @@ test('bundle falls back to RPC before hydration, retries via the host, and polls
 
   dispatch({
     event: 'config:updated',
-    data: { ...config, telemetry: { ...config.telemetry, showQuotaRing: false } },
+    data: { ...config, telemetry: { ...config.telemetry, showQuotaWeekly: false } },
   });
   assert.equal(
     [...scheduled.values()].some(({ delay }) => delay === 60_000),

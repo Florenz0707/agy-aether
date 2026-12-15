@@ -166,6 +166,69 @@ test('scopes important user bubble tint to the root toggle and cleans it up', ()
   assert.deepEqual(slots(), []);
 });
 
+test('scopes compact sidebar styles away from chat and terminals and cleans up on disable', () => {
+  const { doc, document } = rendererDom();
+  const style = createStyleEngine(document);
+  const attribute = 'data-aether-compact-sidebar';
+  const root = `html[${attribute}]`;
+  const slot = "style[data-aether-style='compact-sidebar']";
+  const stylesheet = () => doc.documentElement.querySelector(slot);
+  const state = { config: { ...DEFAULT_CONFIG, compactSidebar: true }, assets: {} };
+
+  function assertRemoved() {
+    assert.equal(doc.documentElement.getAttribute(attribute), null);
+    assert.equal(stylesheet(), null);
+  }
+
+  style.mount({ ...state, config: { ...state.config, compactSidebar: false } });
+  assertRemoved();
+  style.update(state);
+  assert.equal(doc.documentElement.getAttribute(attribute), '');
+  assert.equal(doc.documentElement.querySelectorAll(slot).length, 1);
+  const sheet = stylesheet();
+  assert.ok(sheet);
+  const rules = [...sheet.textContent.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+  const densitySelectors: string[] = [];
+  for (const [, selectors = '', declarations = ''] of rules) {
+    if (selectors.trim() === root) {
+      assert.match(declarations, /--aether-partition-card-gap:/);
+      for (const declaration of declarations.trim().split(/;\s*/).filter(Boolean)) {
+        assert.match(declaration, /^--aether-partition-/);
+      }
+    } else {
+      densitySelectors.push(...selectors.trim().split(/,\s*\n/));
+    }
+  }
+  assert.ok(densitySelectors.length > 0);
+  for (const selector of densitySelectors) {
+    assert.ok(selector.startsWith(root), selector);
+    const sidebarRoots = selector
+      .slice(root.length)
+      .match(/^ :(?:where|is)\(([^)]+)\)/)?.[1]
+      ?.split(', ');
+    assert.ok(sidebarRoots?.includes("[data-testid='sidebar']"), selector);
+    const protectedContent = selector.match(/:not\(:is\(([^)]+)\)\)$/)?.[1]?.split(', ');
+    assert.ok(protectedContent, selector);
+    for (const content of ["[data-testid='conversation-view']", '[data-markdown-root]', '.xterm']) {
+      assert.ok(protectedContent.includes(content), selector);
+      assert.ok(protectedContent.includes(`${content} *`), selector);
+    }
+  }
+
+  style.update({ ...state, config: { ...state.config, compactSidebar: false } });
+  assertRemoved();
+  style.update(state);
+  assert.equal(doc.documentElement.getAttribute(attribute), '');
+  assert.ok(stylesheet());
+  style.update({ ...state, config: { ...state.config, enabled: false } });
+  assertRemoved();
+  style.update(state);
+  assert.equal(doc.documentElement.getAttribute(attribute), '');
+  assert.ok(stylesheet());
+  style.unmount();
+  assertRemoved();
+});
+
 test('reuses style nodes for hot updates and drops unreadable or blank custom CSS', () => {
   const { doc, nodes, slots } = documentStub();
   const style = createStyleEngine(doc);

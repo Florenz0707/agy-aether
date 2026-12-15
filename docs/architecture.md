@@ -78,17 +78,18 @@ src/
 │   ├── selectors.ts         # 集中维护的宿主 DOM 锚点、React Fiber 与容错探测表
 │   ├── font-css.ts          # @font-face + unicode-range 中英分流与终端排除 CSS 生成
 │   ├── font-enumerator.ts   # queryLocalFonts 优先 + Sidecar 回退系统字体检索
-│   ├── style-engine.ts      # 紧凑排版、用户气泡着色、三分离字体栈、custom.css 挂载
-│   ├── i18n-dict.ts         # 简体中文高频词典、复合步骤正则与本地覆盖词典合并
+│   ├── style-engine.ts      # 紧凑聊天、紧凑侧边栏、用户气泡着色、三分离字体栈、custom.css 挂载
+│   ├── i18n-dict.ts         # 简体中文高频词典、侧栏操作菜单词条、复合步骤正则与本地覆盖合并
 │   ├── i18n-engine.ts       # 简体中文 MutationObserver 汉化（严格跳过聊天正文与代码块）
 │   ├── host-quota.ts        # 宿主 React/Redux 配额采集桥接
-│   ├── subagent-settings.ts # 设置弹窗「外部子智能体」分页（零明文密钥回显）
-│   ├── settings-modal.ts    # 原生 Shadow DOM 内嵌设置弹窗（9 分类统一配置入口）
-│   ├── telemetry-ui.ts      # 输入框旁配额双环/上下文圆环/速度缓存浮窗 + 每轮底栏
-│   ├── partitions-ui.ts     # 虚拟化侧栏项目分区 DOM 编排、折叠、右键与拖拽
-│   ├── session-actions.ts   # 回复栏「分支会话」按钮 + 用户消息「原位编辑」控制器
+│   ├── subagent-settings.ts # 设置弹窗「外部子智能体」分页（全自定义组件，零明文密钥回显）
+│   ├── settings-modal.ts    # 固定尺寸 Shadow DOM 设置弹窗 + 标题栏 Aether Crest SVG 按钮
+│   ├── ui-kit.ts            # 统一柔和桌面自定义组件库（五态按钮、表单/进度控件、拱形 Aether Crest）
+│   ├── telemetry-ui.ts      # 聊天栏扁平直显指标 + 点击式三板块可视化仪表盘浮窗 + 每轮底栏
+│   ├── partitions-ui.ts     # 同级置顶侧栏分区卡片、融入式按钮、菜单「加入分组」、右键与拖拽
+│   ├── session-actions.ts   # 回复栏「分支会话」五态按钮 + 用户消息「原位编辑」控制器
 │   ├── activity-signal.ts   # 共享运行态/审批态/可见性统一调度信号
-│   ├── ambient-backdrop.ts  # 主页背景微光 + 主页/对话页轻量字符波纹场（Canvas 2D）
+│   ├── ambient-backdrop.ts  # 主页 3 层极光呼吸微光 + 双波峰防抖星尘波纹场（Canvas 2D）
 │   ├── working-glow.ts      # 工作输入框流光 + 侧栏进行中/等待审批流光
 │   ├── mascot-canvas.ts     # 整数倍像素网格 Canvas 渲染器
 │   ├── mascot-position.ts   # 桌宠水平停靠定位与 localStorage 持久化
@@ -130,6 +131,8 @@ src/
 
 - 所有针对 Antigravity DOM 结构的 CSS 选择器与锚点探测逻辑统一收口在 `src/injected/selectors.ts`，禁止在业务模块中散落硬编码 class 名。
 - 每次查询均采用「语义属性 (`aria-label` / `data-testid` / `role`) 优先 -> 结构特征兜底」的分层策略，确保客户端小版本升级时单个模块降级而不拖垮整体注入。
+- 设置按钮优先进入标题栏操作组。缺少语义锚点时，根据右上方宿主按钮的位置识别横向工具栏，固定定位时按宿主按钮边界避让。
+- 遥测仪表盘展开时挂载到 `document.body`（缺失时使用根元素），并根据工具栏按钮位置调整固定坐标。根元素的 `data-aether-telemetry-open` 同步降低桌宠层级，关闭或卸载时移除浮窗和属性。
 
 ---
 

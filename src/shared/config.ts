@@ -9,6 +9,7 @@ import {
 export type MascotId = 'crab' | 'cat' | 'whale' | 'dragon';
 export type MascotMode = 'off' | 'single' | 'dual';
 export type ConvRippleLevel = 'off' | 'subtle' | 'medium';
+export type RippleTriggerMode = 'click-only' | 'click-and-move';
 export type ComposerGlowStyle = 'aurora' | 'cobalt' | 'emerald' | 'amber' | 'rose' | 'mono';
 export type SidebarGlowStyle = 'sweep' | 'inner-pulse' | 'outer-pulse';
 
@@ -18,6 +19,7 @@ export interface AetherConfig {
   locale: 'zh-CN' | 'native';
   customI18nHotReload: boolean;
   compactChat: boolean;
+  compactSidebar: boolean;
   userBubbleTint: boolean;
   customCssEnabled: boolean;
   fonts: {
@@ -30,6 +32,7 @@ export interface AetherConfig {
     homeGlow: boolean;
     ambientIntensity: number;
     homeRipple: boolean;
+    rippleTrigger: RippleTriggerMode;
     convRipple: ConvRippleLevel;
     composerGlow: boolean;
     composerGlowStyle: ComposerGlowStyle;
@@ -45,9 +48,11 @@ export interface AetherConfig {
   };
   telemetry: {
     enabled: boolean;
-    showQuotaRing: boolean;
-    showContextRing: boolean;
-    showSpeedAndCache: boolean;
+    showQuota5h: boolean;
+    showQuotaWeekly: boolean;
+    showSpeed: boolean;
+    showCacheHit: boolean;
+    showContext: boolean;
     showTurnFooter: boolean;
   };
   workflow: {
@@ -77,6 +82,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
   locale: 'zh-CN',
   customI18nHotReload: true,
   compactChat: true,
+  compactSidebar: false,
   userBubbleTint: false,
   customCssEnabled: false,
   fonts: {
@@ -89,6 +95,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
     homeGlow: true,
     ambientIntensity: 70,
     homeRipple: true,
+    rippleTrigger: 'click-and-move',
     convRipple: 'subtle',
     composerGlow: true,
     composerGlowStyle: 'aurora',
@@ -104,9 +111,11 @@ export const DEFAULT_CONFIG: AetherConfig = {
   },
   telemetry: {
     enabled: true,
-    showQuotaRing: true,
-    showContextRing: true,
-    showSpeedAndCache: true,
+    showQuota5h: true,
+    showQuotaWeekly: true,
+    showSpeed: true,
+    showCacheHit: true,
+    showContext: true,
     showTurnFooter: true,
   },
   workflow: {
@@ -186,12 +195,23 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     obj.runtime && typeof obj.runtime === 'object' ? (obj.runtime as Record<string, unknown>) : {};
 
   const defaultTarget = asString(subagents.defaultTarget, DEFAULT_CONFIG.subagents.defaultTarget);
+  function telemetryFlag(
+    key: keyof AetherConfig['telemetry'],
+    legacyKey: 'showQuotaRing' | 'showContextRing' | 'showSpeedAndCache',
+  ): boolean {
+    return asBoolean(
+      telemetry[key],
+      asBoolean(telemetry[legacyKey], DEFAULT_CONFIG.telemetry[key]),
+    );
+  }
+
   return {
     configVersion: DEFAULT_CONFIG.configVersion,
     enabled: asBoolean(obj.enabled, DEFAULT_CONFIG.enabled),
     locale: asEnum(obj.locale, ['zh-CN', 'native'] as const, DEFAULT_CONFIG.locale),
     customI18nHotReload: asBoolean(obj.customI18nHotReload, DEFAULT_CONFIG.customI18nHotReload),
     compactChat: asBoolean(obj.compactChat, DEFAULT_CONFIG.compactChat),
+    compactSidebar: asBoolean(obj.compactSidebar, DEFAULT_CONFIG.compactSidebar),
     userBubbleTint: asBoolean(obj.userBubbleTint, DEFAULT_CONFIG.userBubbleTint),
     customCssEnabled: asBoolean(obj.customCssEnabled, DEFAULT_CONFIG.customCssEnabled),
     fonts: {
@@ -209,6 +229,11 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
         DEFAULT_CONFIG.effects.ambientIntensity,
       ),
       homeRipple: asBoolean(effects.homeRipple, DEFAULT_CONFIG.effects.homeRipple),
+      rippleTrigger: asEnum(
+        effects.rippleTrigger,
+        ['click-only', 'click-and-move'],
+        DEFAULT_CONFIG.effects.rippleTrigger,
+      ),
       convRipple: asEnum(effects.convRipple, CONV_RIPPLE_LEVELS, DEFAULT_CONFIG.effects.convRipple),
       composerGlow: asBoolean(effects.composerGlow, DEFAULT_CONFIG.effects.composerGlow),
       composerGlowStyle: asEnum(
@@ -237,15 +262,11 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     },
     telemetry: {
       enabled: asBoolean(telemetry.enabled, DEFAULT_CONFIG.telemetry.enabled),
-      showQuotaRing: asBoolean(telemetry.showQuotaRing, DEFAULT_CONFIG.telemetry.showQuotaRing),
-      showContextRing: asBoolean(
-        telemetry.showContextRing,
-        DEFAULT_CONFIG.telemetry.showContextRing,
-      ),
-      showSpeedAndCache: asBoolean(
-        telemetry.showSpeedAndCache,
-        DEFAULT_CONFIG.telemetry.showSpeedAndCache,
-      ),
+      showQuota5h: telemetryFlag('showQuota5h', 'showQuotaRing'),
+      showQuotaWeekly: telemetryFlag('showQuotaWeekly', 'showQuotaRing'),
+      showSpeed: telemetryFlag('showSpeed', 'showSpeedAndCache'),
+      showCacheHit: telemetryFlag('showCacheHit', 'showSpeedAndCache'),
+      showContext: telemetryFlag('showContext', 'showContextRing'),
       showTurnFooter: asBoolean(telemetry.showTurnFooter, DEFAULT_CONFIG.telemetry.showTurnFooter),
     },
     workflow: {

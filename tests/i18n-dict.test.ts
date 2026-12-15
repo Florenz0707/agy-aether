@@ -22,6 +22,21 @@ test('translates exact UI labels across all M1 groups and preserves outer whites
   assert.equal(translateI18n('Open Settings in another window'), 'Open Settings in another window');
 });
 
+test('translates native sidebar action menu labels', () => {
+  const actions = {
+    Rename: '重命名',
+    Split: '分屏打开',
+    Pin: '置顶',
+    Unpin: '取消置顶',
+    Delete: '删除',
+    Archive: '归档',
+    Duplicate: '复制',
+  };
+  for (const [label, translation] of Object.entries(actions)) {
+    assert.equal(translateI18n(label), translation, label);
+  }
+});
+
 test('matches singular and plural counts, elapsed time, and steps', () => {
   const dynamic = {
     '1 file changed': '已更改 1 个文件',

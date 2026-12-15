@@ -10,6 +10,8 @@
 
 ### 新增
 
+- 新增渲染端统一自定义组件库 `src/injected/ui-kit.ts`（柔和桌面卡片风、`light-dark()` 明暗主题自适应），提供原创 **双翼以太“A”（Aether Crest）** SVG 标志、`Primary / Secondary / Ghost / Danger / Icon` 五态按钮（正常/悬浮/按下/加载中/禁用）以及滑动开关、分段控制器、圆角浮层下拉菜单、填充轨道滑块、可搜索 Combobox、自定义复选框、自定义单条/多色堆叠进度条，全面替代渲染端原生表单与进度控件。
+- 新增「紧凑左侧边栏」（`compactSidebar`）独立开关与 `compact-sidebar` 样式槽位（适度收紧分区卡片、项目与会话行间距，严格保护聊天正文与 `.xterm` 终端）；补全侧栏会话/项目操作菜单中文 i18n（含 `Rename`、`Split`、`Pin`、`Archive`、`Duplicate`、`Delete` 等）并在宿主侧栏操作菜单中原位集成「加入分组」。
 - 初始化 TypeScript + `esbuild`（零运行时依赖 ESM 产物）+ `node:test` 工程底座与运行时锁定配置（`.nvmrc`、`tsconfig.json`、`eslint.config.mjs`、`.prettierrc.json`、`plugin.json`）。
 - 新增强类型配置模型 `src/shared/config.ts`、最小 Sidecar 入口 `src/sidecar/main.ts` 与单元测试 `tests/config.test.ts`。
 - 新增 `.pre-commit-config.yaml`，接入基础文件校验、`prettier`、`eslint`、`tsc` 与 `node:test` 门禁。
@@ -42,9 +44,19 @@
 
 ### 变更
 
+- 将 Aether Crest 简化为单线拱形与悬浮光点。聊天栏按「仪表盘按钮、速度、5h、周、命中、上下文」显示已启用的指标，5h 和周配额保留数值颜色并移除圆点。
+
+- 重构侧栏项目分区 UI：将「分区」区块提升至与原生「项目」同级并展示在其上方，去除白色按钮底色改为完全融入原生侧栏的透明/Ghost 图标按钮，各分区以微抬升柔和圆角卡片包裹下属项目并与下方未分组原生项目清晰区隔，操作按钮改为悬浮显现并全面接入 `ui-kit` 自定义控件。
+- 固定设置弹窗尺寸为 `min(780px, 92vw)` × `min(560px, 86vh)`，升级为左侧 `184px` 分组图标导航栏 + 右侧独立滚动柔和卡片区，并将标题栏纯文本齿轮按钮替换为 **Aether Crest（双翼以太“A”）** SVG 图标按钮；设置弹窗与「外部子智能体」分页全部替换为 `ui-kit` 自定义控件与异步加载五态按钮。
+- 重构聊天栏遥测与仪表盘：取消胶囊外框与圆环设计，将 5 项核心指标（`showQuota5h`、`showQuotaWeekly`、`showSpeed`、`showCacheHit`、`showContext`）拆为独立开关并以无框扁平数值直接平铺于聊天栏（读取旧配置时自动迁移 `showQuotaRing`/`showContextRing`/`showSpeedAndCache`）；右侧改用简洁点击式仪表盘图标按钮展开约 `400px` 宽的三板块柔和卡片面板（模型配额双横向进度条 + 重置倒计时、上下文多色分段堆叠条、Token 速率迷你折线 Sparkline + 缓存命中率与用量比例条）。
+- 增强主页背景微光与交互波纹动画：主页微光升级为 3 层极光呼吸星云光斑（深浅主题自动校准可见度，失焦/隐藏自动暂停 0 FPS）；字符波纹升级为双波峰缓出与色相渐变动画，新增 `effects.rippleTrigger`（「仅点击显示」/「点击和移动显示」）设置，移动波纹内置 `≥32 px` 位移与 `≥180 ms` 冷却双阈值防抖；会话操作栏（分支/原位编辑）按钮同步接入统一五态组件。
 - 适配 `.agents/skills/codex-delegation/SKILL.md` 至本项目 Node.js / TypeScript / `pnpm` 技术栈与验证门禁。
 
 ### 修复
+
+- 对齐分区标题与宿主项目、会话行的左右边界，超长标题使用省略号。
+- 修复设置按钮覆盖右上角宿主控件的问题。自动探测右侧操作栏，固定定位时随窗口尺寸避让原生按钮。
+- 修复桌宠盖住遥测仪表盘的问题。浮窗挂载到文档顶层并跟随按钮，展开时同步降低桌宠层级。
 
 - 修复简体中文汉化覆盖不足、`nonUiText` 误拦含 `/` 或反引号词条及大小写/复合步骤短语漏翻问题：完整覆盖 Antigravity 2.x 原生设置页各板块、侧栏、会话操作（如 `See less`、`This computer`、`Advanced`、`Input Box`、`Queue`、`Not Set`、`Change`、`System Default`、`Notification settings`、`Version`、`Contrast` 等）、内置斜杠命令与技能说明、审批权限选项与动态规则及 `Thinking Effort`；新增精确优先 + 小写兜底查表与任意多段逗号组合步骤摘要翻译（如 `Explored files, ran commands, edited file` → `已探索文件、已运行命令、已编辑文件`），并保护侧栏会话标题与短词菜单/控件作用域，放行会话行操作按钮翻译。
 - 修复 Antigravity 2.x 实机无法获取模型配额的问题：新增渲染端 `src/injected/host-quota.ts` 通过 React Context（`retrieveUserQuotaSummary`）与 Redux `modelQuotaApi` 读取实时/缓存配额，经 `quota:report` RPC 回传 Sidecar 原子持久化并广播，保留 LS RPC 与离线缓存兜底，同时在设置弹窗展示各模型分组配额百分比。

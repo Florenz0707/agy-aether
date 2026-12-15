@@ -99,6 +99,7 @@ function fixture() {
     quota: quota(),
   };
   let telemetryRevision = 0;
+  let quotaRefreshes = 0;
   bridge.subscribe((message) => {
     if (message.event === 'telemetry:updated') {
       ui.update({ ...state, telemetry: message.data, telemetryRevision: ++telemetryRevision });
@@ -136,14 +137,19 @@ function fixture() {
     requests,
     attach,
     activate,
-    capsule: () => dom.doc.querySelector("[data-aether-ui='telemetry']"),
+    quotaRefreshes: () => quotaRefreshes,
+    toolbar: () => dom.doc.querySelector("[data-aether-ui='telemetry']"),
+    popover: () => dom.doc.querySelector("[data-aether-ui='telemetry-popover']"),
     mount: () =>
       ui.mount(state, {
         document: dom.document,
         bridge,
         listFonts: async () => [],
         refreshAssets: async () => {},
-        refreshQuota: async () => EMPTY_QUOTA,
+        refreshQuota: async () => {
+          quotaRefreshes++;
+          return EMPTY_QUOTA;
+        },
       }),
     reply(request: RpcRequest, value: TelemetrySnapshot | null) {
       bridge.handleDownstream({ id: request.id, ok: true, result: value });
@@ -168,9 +174,9 @@ test('ignores observed attributes inside Aether UI while still syncing host attr
   t.after(f.close);
   f.attach();
   f.mount();
-  const capsule = f.capsule();
-  assert.ok(capsule);
-  const button = capsule.querySelector('button');
+  const toolbar = f.toolbar();
+  assert.ok(toolbar);
+  const button = toolbar.querySelector('button');
   assert.ok(button);
   const placementQueries = t.mock.method(f.doc, 'querySelector');
   const queriedComposer = () =>
@@ -178,9 +184,9 @@ test('ignores observed attributes inside Aether UI while still syncing host attr
       selector.includes('agent-input-toolbar'),
     );
 
-  capsule.setAttribute('data-testid', 'capsule');
+  toolbar.setAttribute('data-testid', 'toolbar');
   button.setAttribute('aria-selected', 'true');
-  f.mutation({ type: 'attributes', target: capsule, attributeName: 'data-testid' });
+  f.mutation({ type: 'attributes', target: toolbar, attributeName: 'data-testid' });
   f.mutation({ type: 'attributes', target: button, attributeName: 'aria-selected' });
   f.deliver();
   assert.equal(queriedComposer(), false);
@@ -191,7 +197,7 @@ test('ignores observed attributes inside Aether UI while still syncing host attr
   assert.equal(queriedComposer(), true);
 });
 
-test('mounts beside the native model selector and leaves the capsule in place on repeated sync', (t) => {
+test('mounts beside the native model selector and leaves the toolbar in place on repeated sync', (t) => {
   const f = fixture();
   t.after(f.close);
   f.attach();
@@ -211,21 +217,21 @@ test('mounts beside the native model selector and leaves the capsule in place on
   const insertion = t.mock.method(row, 'insertBefore');
 
   f.mount();
-  const capsule = f.capsule();
-  assert.ok(capsule);
-  assert.equal(wrapper.nextSibling, capsule);
-  assert.equal(capsule.nextSibling, send);
+  const toolbar = f.toolbar();
+  assert.ok(toolbar);
+  assert.equal(wrapper.nextSibling, toolbar);
+  assert.equal(toolbar.nextSibling, send);
   assert.equal(insertion.mock.callCount(), 1);
 
   f.mutation({ type: 'attributes', target: model, attributeName: 'data-testid' });
   f.deliver();
   assert.equal(insertion.mock.callCount(), 1);
 
-  row.append(capsule);
+  row.append(toolbar);
   f.mutation({ type: 'attributes', target: model, attributeName: 'data-testid' });
   f.deliver();
-  assert.equal(wrapper.nextSibling, capsule);
-  assert.equal(capsule.nextSibling, send);
+  assert.equal(wrapper.nextSibling, toolbar);
+  assert.equal(toolbar.nextSibling, send);
   assert.equal(insertion.mock.callCount(), 3);
 });
 
@@ -247,8 +253,8 @@ test('retries a failed activation on the next visible route tick with a stable U
   f.reply(retry, telemetry());
   await Promise.resolve();
   assert.match(
-    f.capsule()?.querySelector('button')?.getAttribute('aria-label') ?? '',
-    /上下文 0.5%/,
+    f.toolbar()?.querySelector('.aether-telemetry-metrics')?.innerText ?? '',
+    /上下文 0\.5%/,
   );
 });
 
@@ -271,7 +277,7 @@ test('keeps a newer activation pending when an earlier conversation request reje
   f.reply(latest, telemetry('chat-b'));
   await Promise.resolve();
   assert.match(
-    f.capsule()?.querySelector('button')?.getAttribute('aria-label') ?? '',
+    f.toolbar()?.querySelector('.aether-telemetry-metrics')?.innerText ?? '',
     /上下文 0\.5%/,
   );
 });
@@ -283,17 +289,20 @@ test('retries an empty activation once on popover open and once on tab return', 
   f.mount();
   f.reply(f.activate('chat-a'), null);
   await Promise.resolve();
-  const capsule = f.capsule();
-  assert.ok(capsule);
-  const button = capsule.querySelector('button');
-  const details = capsule.querySelector("[role='region']");
-  assert.ok(button && details);
+  const toolbar = f.toolbar();
+  assert.ok(toolbar);
+  const button = toolbar.querySelector('button');
+  assert.ok(button);
 
-  capsule.dispatchEvent(new Event('pointerenter'));
+  toolbar.dispatchEvent(new Event('pointerenter'));
+  assert.equal(f.popover(), null);
+  assert.equal(f.requests.length, 1);
+  button.click();
+  const details = f.popover();
+  assert.ok(details);
   assert.match(details.innerText, /暂无会话数据/);
   assert.equal(f.requests.length, 2);
   const popoverRetry = f.activate('chat-a');
-  button.click();
   f.doc.dispatchEvent(new Event('visibilitychange'));
   assert.equal(f.requests.length, 2);
   f.reply(popoverRetry, null);
@@ -313,7 +322,7 @@ test('retries an empty activation once on popover open and once on tab return', 
   assert.equal(f.requests.length, 3);
 });
 
-test('renders dual quota and context rings, cache/speed details, and correctly keyed turn footers', async (t) => {
+test('renders flat metrics, the three dashboard cards, and correctly keyed turn footers', async (t) => {
   const f = fixture();
   t.after(f.close);
   const second = f.response(7);
@@ -337,55 +346,212 @@ test('renders dual quota and context rings, cache/speed details, and correctly k
   assert.equal(nonTurn.querySelector(footer), null);
   assert.equal(first.textContent, 'Native response');
 
-  const capsule = f.capsule();
-  assert.ok(capsule);
-  const button = capsule.querySelector('button');
-  const details = capsule.querySelector("[role='region']");
-  assert.ok(button && details);
-  assert.equal(details.hidden, true);
-  const rings = button.querySelectorAll('svg');
-  assert.equal(rings.length, 2);
+  const toolbar = f.toolbar();
+  assert.ok(toolbar);
+  const button = toolbar.querySelector('button');
+  const metrics = toolbar.querySelector('.aether-telemetry-metrics');
+  assert.ok(button && metrics);
+  assert.deepEqual(toolbar.children, [button, metrics]);
+  assert.equal(button.getAttribute('data-size'), 'icon');
+  assert.equal(button.getAttribute('data-variant'), 'ghost');
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(button.querySelectorAll('rect').length, 4);
+  assert.equal(toolbar.querySelectorAll('circle').length, 0);
   assert.deepEqual(
-    rings[0]
-      ?.querySelectorAll('circle')
-      .map((ring) => ring.getAttribute('stroke-dasharray'))
-      .filter(Boolean),
-    ['65 100', '40 100'],
+    metrics.children.map((item) => item.innerText),
+    ['速度 42 tok/s', '5h 65% 离线缓存', '周 40%', '命中 80%', '上下文 0.5%'],
   );
-  assert.equal(
-    rings[1]?.querySelectorAll('circle').at(-1)?.getAttribute('stroke-dasharray'),
-    '0.5 100',
+  assert.deepEqual(
+    metrics.children
+      .slice(1, 3)
+      .map((item) => item.querySelector('strong')?.getAttribute('data-tone')),
+    ['normal', 'normal'],
   );
-  assert.match(button.innerText, /离线缓存.*42 tok\/s · 缓存 80%/);
+  assert.equal(metrics.querySelector('.aether-telemetry-dot'), null);
 
-  capsule.dispatchEvent(new Event('pointerenter'));
+  toolbar.dispatchEvent(new Event('pointerenter'));
+  assert.equal(f.popover(), null);
+  button.click();
+  const details = f.popover();
+  assert.ok(details);
   assert.equal(details.hidden, false);
+  assert.equal(button.getAttribute('aria-controls'), details.id);
   assert.equal(button.getAttribute('aria-expanded'), 'true');
-  assert.match(details.innerText, /Claude.*5 小时剩余 65% · \d+ 分钟.*每周剩余 40%/);
-  assert.match(details.innerText, /Gemini.*5 小时剩余 90%/);
-  assert.match(details.innerText, /1,000 \/ 200,000 Token · 0\.5%.*压缩 2 次.*系统 · 700 Token/);
-  assert.match(details.innerText, /合计 1,234 Token.*缓存读取 800.*首字耗时 600 ms/);
-  assert.equal(details.querySelectorAll('progress').length, 2);
+  assert.match(details.innerText, /Aether 遥测仪表盘离线缓存/);
+  assert.deepEqual(
+    details
+      .querySelectorAll('.aether-telemetry-card')
+      .map((node) => node.children[0]?.children[0]?.innerText ?? node.children[0]?.innerText),
+    ['模型配额', '上下文窗口', '速率与会话用量'],
+  );
+  assert.match(details.innerText, /Claude5 小时窗口65%重置 \d+ 分钟一周窗口40%/);
+  assert.match(details.innerText, /Gemini5 小时窗口90%一周窗口—/);
+  assert.match(
+    details.innerText,
+    /1,000 \/ 200,000 Token · 压缩 2 次系统700工具0对话历史300本轮输入0/,
+  );
+  assert.match(
+    details.innerText,
+    /合计 1,234 Token.*42 tok\/s.*命中率80%.*首字耗时（TTFT）600 ms.*输入200缓存读取800输出234/,
+  );
+  assert.equal(details.querySelectorAll('progress').length, 0);
+  assert.deepEqual(
+    details
+      .querySelectorAll('[role="progressbar"]')
+      .map((node) => node.getAttribute('aria-valuenow')),
+    ['65', '40', '90', '0', '80'],
+  );
+  const bars = details.querySelectorAll('.aether-stacked-bar');
+  assert.equal(bars.length, 2);
+  assert.match(bars[0]?.getAttribute('aria-label') ?? '', /系统 700.*对话历史 300.*可用 199000/);
+  assert.match(bars[1]?.getAttribute('aria-label') ?? '', /输入 200.*缓存读取 800.*输出 234/);
+  assert.match(details.querySelector('path')?.getAttribute('d') ?? '', /^M2 3 C41 3 41 21 80 21$/);
   const cachedQuota = f.state.quota;
   assert.ok(cachedQuota);
   f.ui.update({ ...f.state, quota: { ...cachedQuota, stale: true, offline: false } });
-  assert.match(details.innerText, /宿主配额缓存/);
-  assert.equal(button.querySelector('[data-offline]'), null);
-  assert.ok(button.querySelector('[data-stale]'));
+  assert.equal(details.querySelector('.aether-telemetry-status')?.innerText, '缓存');
+  assert.equal(toolbar.querySelector('[data-offline]'), null);
+  assert.equal(toolbar.querySelector('[data-stale]')?.innerText, '5h 65% 缓存');
   const updated = telemetry();
   const updatedTurn = updated.turns[1];
   assert.ok(updatedTurn);
   updatedTurn.toolCalls = 4;
   f.ui.update({ ...f.state, telemetry: updated });
   assert.match(second.querySelector(footer)?.title ?? '', /工具调用 4/);
-  capsule.dispatchEvent(new Event('pointerleave'));
-  assert.equal(details.hidden, true);
-
-  button.click();
-  capsule.dispatchEvent(new Event('pointerleave'));
+  toolbar.dispatchEvent(new Event('pointerleave'));
   assert.equal(details.hidden, false);
+  f.pointer(f.conversation, 'pointerdown');
+  assert.equal(details.parentNode, null);
+  assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), null);
+  button.click();
+  f.pointer(details, 'pointerdown');
+  assert.equal(f.popover(), details);
+  button.click();
+  assert.equal(f.popover(), null);
+  button.click();
   assert.equal(f.key({ key: 'Escape' }).defaultPrevented, true);
   assert.equal(details.hidden, true);
+  assert.equal(f.doc.activeElement, button);
+});
+
+test('portals the dashboard above its button and tracks viewport and ancestor scroll changes', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.attach();
+  const listeners = t.mock.method(f.window, 'addEventListener');
+  f.mount();
+  const button = f.toolbar()?.querySelector('button');
+  assert.ok(button);
+  button.rect = { left: 1100, top: 660, right: 1128, bottom: 688, width: 28, height: 28 };
+  assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), null);
+  button.click();
+  const details = f.popover();
+  assert.ok(details);
+  assert.equal(details.parentNode, f.doc.body);
+  assert.equal(details.className, 'aether-ui aether-telemetry aether-telemetry-popover');
+  assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), '');
+  assert.match(
+    f.doc.querySelector("[data-aether-ui='telemetry-styles']")?.textContent ?? '',
+    /\.aether-telemetry\.aether-telemetry-popover\s*\{\s*position: fixed; z-index: 2147483640;/,
+  );
+  assert.equal(details.style.left, '792px');
+  assert.equal(details.style.bottom, '148px');
+
+  f.window.innerWidth = 640;
+  f.window.innerHeight = 720;
+  button.rect = { left: 40, top: 600, right: 68, bottom: 628, width: 28, height: 28 };
+  f.window.dispatchEvent(new Event('resize'));
+  assert.equal(details.style.left, '40px');
+  assert.equal(details.style.bottom, '128px');
+  assert.ok(
+    listeners.mock.calls.some(
+      ({ arguments: [type, , options] }) =>
+        type === 'scroll' && typeof options === 'object' && options.capture === true,
+    ),
+  );
+  button.rect = { left: -5, top: 570, right: 23, bottom: 598, width: 28, height: 28 };
+  f.window.dispatchEvent(new Event('scroll'));
+  assert.equal(details.style.left, '8px');
+  assert.equal(details.style.bottom, '158px');
+
+  f.ui.unmount();
+  assert.equal(f.popover(), null);
+  assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), null);
+});
+
+test('renders each direct telemetry metric independently', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.attach();
+  f.mount();
+  const disabled = {
+    enabled: true,
+    showQuota5h: false,
+    showQuotaWeekly: false,
+    showSpeed: false,
+    showCacheHit: false,
+    showContext: false,
+    showTurnFooter: false,
+  };
+  const metrics = [
+    ['showQuota5h', '5h 65% 离线缓存'],
+    ['showQuotaWeekly', '周 40% 离线缓存'],
+    ['showSpeed', '速度 42 tok/s'],
+    ['showCacheHit', '命中 80%'],
+    ['showContext', '上下文 0.5%'],
+  ] as const;
+  for (const [key, expected] of metrics) {
+    f.ui.update({
+      ...f.state,
+      config: { ...f.state.config, telemetry: { ...disabled, [key]: true } },
+      telemetry: telemetry(),
+    });
+    const items = f.toolbar()?.querySelectorAll('.aether-telemetry-metric') ?? [];
+    assert.deepEqual(
+      items.map((node) => node.innerText),
+      [expected],
+    );
+  }
+  f.ui.update({
+    ...f.state,
+    config: { ...f.state.config, telemetry: disabled },
+    telemetry: telemetry(),
+  });
+  const toolbar = f.toolbar();
+  assert.ok(toolbar);
+  assert.equal(toolbar.querySelector('.aether-telemetry-metrics')?.hidden, true);
+  toolbar.querySelector('button')?.click();
+  assert.equal(f.quotaRefreshes(), 1);
+  const details = f.popover();
+  assert.ok(details);
+  assert.deepEqual(
+    details
+      .querySelectorAll('.aether-telemetry-card')
+      .map((node) => node.children[0]?.children[0]?.innerText ?? node.children[0]?.innerText),
+    ['模型配额', '上下文窗口', '速率与会话用量'],
+  );
+});
+
+test('updates reset countdowns and uses a baseline with fewer than two usable turns', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1_000 });
+  const f = fixture();
+  t.after(f.close);
+  f.attach();
+  f.mount();
+  const snapshot = telemetry();
+  f.ui.update({ ...f.state, telemetry: { ...snapshot, turns: snapshot.turns.slice(0, 1) } });
+  const toolbar = f.toolbar();
+  assert.ok(toolbar);
+  toolbar.querySelector('button')?.click();
+  const details = f.popover();
+  assert.ok(details);
+  assert.equal(details.querySelector('svg[data-empty]')?.getAttribute('data-empty'), '');
+  assert.equal(details.querySelector('path')?.getAttribute('d'), 'M2 12H80');
+  assert.match(details?.innerText ?? '', /重置 8 分钟/);
+  t.mock.timers.tick(60_000);
+  assert.match(details?.innerText ?? '', /重置 7 分钟/);
+  t.mock.timers.tick(7 * 60_000);
+  assert.match(details?.innerText ?? '', /已到重置时间/);
 });
 
 test('reacts to late anchors, switches conversations without leaking prior turns, and tears down on toggle', async (t) => {
@@ -393,7 +559,7 @@ test('reacts to late anchors, switches conversations without leaking prior turns
   t.after(f.close);
   f.mount();
   const initial = f.activate(null);
-  assert.equal(f.capsule(), null);
+  assert.equal(f.toolbar(), null);
   const response = f.response(7);
   f.attach();
   f.mutation({ type: 'childList', target: f.doc.body, addedNodes: [f.conversation, f.composer] });
@@ -424,24 +590,27 @@ test('reacts to late anchors, switches conversations without leaking prior turns
       ...DEFAULT_CONFIG,
       telemetry: {
         ...DEFAULT_CONFIG.telemetry,
-        showQuotaRing: false,
-        showContextRing: false,
+        showQuota5h: false,
+        showQuotaWeekly: false,
+        showContext: false,
         showTurnFooter: false,
       },
     },
   });
-  const capsule = f.capsule();
-  assert.equal(capsule?.querySelectorAll('svg').length, 0);
-  assert.doesNotMatch(capsule?.innerText ?? '', /离线/);
+  const toolbar = f.toolbar();
+  assert.equal(toolbar?.querySelectorAll('svg').length, 1);
+  assert.doesNotMatch(toolbar?.innerText ?? '', /离线/);
   assert.equal(response.querySelector(footer), null);
-  capsule?.querySelector('button')?.click();
+  toolbar?.querySelector('button')?.click();
   f.ui.update({
     ...f.state,
     config: { ...DEFAULT_CONFIG, telemetry: { ...DEFAULT_CONFIG.telemetry, enabled: false } },
   });
   f.activate(null);
   assert.equal(f.doc.querySelector("[data-aether-ui='telemetry-styles']"), null);
-  assert.equal(f.capsule(), null);
+  assert.equal(f.toolbar(), null);
+  assert.equal(f.popover(), null);
+  assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), null);
   assert.ok(f.observers.every(({ active }) => !active));
   assert.equal(f.key({ key: 'Escape' }).defaultPrevented, false);
   assert.equal(response.textContent, 'Native response');
