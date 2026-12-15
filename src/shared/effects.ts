@@ -75,39 +75,52 @@ export interface RippleImpulse {
   y: number;
   startedAt: number;
   strength: number;
+  maxRadius?: number;
 }
 
-const rippleFloor = 0.025;
+const rippleDurationMs = 1500;
+const defaultRippleRadius = 260;
 
-function rippleEnergy(impulse: RippleImpulse, now: number) {
-  return impulse.strength * Math.exp(-Math.max(0, now - impulse.startedAt) / 630);
+function isActiveRipple(impulse: RippleImpulse, now: number): boolean {
+  return impulse.strength > 0 && now - impulse.startedAt < rippleDurationMs;
 }
 
 export function stepRipples(ripples: readonly RippleImpulse[], now: number): RippleImpulse[] {
-  return ripples.filter((impulse) => rippleEnergy(impulse, now) > rippleFloor);
+  return ripples.filter((impulse) => isActiveRipple(impulse, now));
 }
 
 export function hasActiveRipples(ripples: readonly RippleImpulse[], now: number): boolean {
-  return ripples.some((impulse) => rippleEnergy(impulse, now) > rippleFloor);
+  return ripples.some((impulse) => isActiveRipple(impulse, now));
+}
+
+function crestIntensity(distance: number, radius: number, width: number): number {
+  const band = Math.max(0, 1 - Math.abs(distance - radius) / width);
+  return band * band;
 }
 
 export function createRippleField(ripples: readonly RippleImpulse[], now: number) {
   const waves = ripples.flatMap((impulse) => {
-    const energy = rippleEnergy(impulse, now);
-    if (energy <= rippleFloor) return [];
-    const radius = Math.max(0, now - impulse.startedAt) * 0.22;
-    const reach = radius + 42;
-    return [{ x: impulse.x, y: impulse.y, energy, radius, reach }];
+    if (!isActiveRipple(impulse, now)) return [];
+    const remaining = 1 - Math.max(0, now - impulse.startedAt) / rippleDurationMs;
+    const energy = impulse.strength * remaining ** 1.55;
+    const radius = (1 - remaining ** 2.6) * (impulse.maxRadius ?? defaultRippleRadius);
+    const trailingRadius = radius - 36;
+    const trailingEnergy = 0.52 * Math.min(1, Math.max(0, trailingRadius / 12));
+    return [{ x: impulse.x, y: impulse.y, energy, radius, trailingRadius, trailingEnergy }];
   });
   return (x: number, y: number): number => {
     let intensity = 0;
     for (const wave of waves) {
       const dx = Math.abs(x - wave.x);
       const dy = Math.abs(y - wave.y);
-      if (dx >= wave.reach || dy >= wave.reach) continue;
+      if (dx >= wave.radius + 34 || dy >= wave.radius + 34) continue;
       const distance = Math.sqrt(dx * dx + dy * dy);
-      const band = Math.max(0, 1 - Math.abs(distance - wave.radius) / 42);
-      intensity += wave.energy * band * band;
+      const main = crestIntensity(distance, wave.radius, 34);
+      const trailing =
+        wave.trailingEnergy > 0
+          ? wave.trailingEnergy * crestIntensity(distance, wave.trailingRadius, 26)
+          : 0;
+      intensity += wave.energy * (main + trailing);
     }
     return Math.min(1, intensity);
   };
@@ -120,6 +133,22 @@ export function rippleFieldIntensity(
   now: number,
 ): number {
   return createRippleField(ripples, now)(x, y);
+}
+
+export function shouldEmitMoveRipple(
+  prevX: number,
+  prevY: number,
+  nextX: number,
+  nextY: number,
+  lastMs: number,
+  nowMs: number,
+  minDistance = 32,
+  cooldownMs = 180,
+): boolean {
+  if (!Number.isFinite(nextX) || !Number.isFinite(nextY) || !Number.isFinite(nowMs)) return false;
+  if (lastMs === -Infinity) return true;
+  if (!Number.isFinite(prevX) || !Number.isFinite(prevY) || !Number.isFinite(lastMs)) return false;
+  return nowMs - lastMs >= cooldownMs && Math.hypot(nextX - prevX, nextY - prevY) >= minDistance;
 }
 
 type GlowPalette = readonly [light: string, dark: string];

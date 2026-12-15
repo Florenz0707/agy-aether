@@ -22,45 +22,29 @@ import {
   sessionAnchorSelector,
   type UserMessagePayload,
 } from './selectors.ts';
+import { AETHER_UI_CSS, createButton } from './ui-kit.ts';
 
 const OWN_UI = '[data-aether-ui]';
+const uiStyleSelector = 'style[data-aether-ui="ui-kit-style"]';
 const EDIT_HIDDEN = 'data-aether-edit-hidden';
 const SYNC_DELAY = 25;
 const TOAST_DURATION = 3500;
 const editNotice = '仅撤回该条及后续对话，不改动磁盘文件';
 const styles = `
 [${EDIT_HIDDEN}] { display: none !important; }
-[data-aether-ui="branch-action"], [data-aether-ui="edit-action"],
-[data-aether-ui="edit-inline"] button, [data-aether-ui="edit-draft-banner"] button {
-  color: var(--vscode-foreground, inherit);
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  padding: 2px 6px;
-  font: inherit;
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-[data-aether-ui="branch-action"]:hover, [data-aether-ui="edit-action"]:hover,
-[data-aether-ui="edit-inline"] button:hover, [data-aether-ui="edit-draft-banner"] button:hover {
-  background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, currentColor 12%, transparent));
-}
-[data-aether-ui="branch-action"]:focus-visible, [data-aether-ui="edit-action"]:focus-visible,
-[data-aether-ui="edit-inline"] :focus-visible, [data-aether-ui="edit-draft-banner"] :focus-visible {
-  outline: 1px solid var(--vscode-focusBorder, currentColor);
-}
-[data-aether-ui="branch-action"] { display: block; margin-block: 4px; }
+[data-aether-ui="branch-action"] { display: grid; justify-self: start; margin-block: 4px; }
 [data-aether-ui="edit-inline"], [data-aether-ui="edit-draft-banner"] {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  padding: 8px; border: 1px solid var(--aether-ui-border); border-radius: 11px;
+  background: var(--aether-ui-card);
 }
 [data-aether-ui="edit-inline"] textarea {
-  box-sizing: border-box; width: 100%; min-height: 4.5em; resize: vertical;
-  padding: 6px; border: 1px solid var(--vscode-input-border, currentColor); border-radius: 4px;
-  background: var(--vscode-input-background, Canvas); color: var(--vscode-input-foreground, CanvasText);
-  font: inherit;
+  min-block-size: 4.5em; resize: vertical; padding-block: 6px; font: inherit;
 }
-[data-aether-ui="edit-inline"] small { flex: 1; opacity: .8; }
-[data-aether-ui="edit-draft-banner"] { padding: 4px 8px; }
+[data-aether-ui="edit-inline"] textarea:focus-visible {
+  outline: 2px solid var(--aether-ui-accent); outline-offset: 2px;
+}
+[data-aether-ui="edit-inline"] small { flex: 1; color: var(--aether-ui-muted); }
 [data-aether-ui="session-toast"] {
   position: fixed; z-index: 10000; bottom: 24px; left: 50%; transform: translateX(-50%);
   padding: 8px 12px; border-radius: 6px; max-width: min(36rem, 90vw); overflow-wrap: anywhere;
@@ -69,6 +53,12 @@ const styles = `
   border: 1px solid var(--vscode-notifications-border, currentColor);
 }
 `;
+
+type ActionButton = ReturnType<typeof createButton>;
+interface AnchorButton {
+  control: ActionButton;
+  events: AbortController;
+}
 
 interface Draft {
   conversationId: string;
@@ -80,7 +70,8 @@ interface Edit {
   conversationId: string;
   box: HTMLDivElement;
   field: HTMLTextAreaElement;
-  submit: HTMLButtonElement;
+  submit: ActionButton;
+  cancel: ActionButton;
   source?: {
     anchor: Element;
     content: HTMLElement;
@@ -154,9 +145,8 @@ function forkIdentifiers(raw: unknown) {
 export function createSessionActions(doc: Document): RendererModule & {
   forkSession(conversationId: string, stepIndex: number): Promise<ForkSessionResult>;
 } {
-  const branchButtons = new Map<Element, HTMLButtonElement>();
-  const editButtons = new Map<Element, HTMLButtonElement>();
-  const buttonEvents = new Map<HTMLButtonElement, AbortController>();
+  const branchButtons = new Map<Element, AnchorButton>();
+  const editButtons = new Map<Element, AnchorButton>();
   const drafts = new Map<string, Draft>();
   let state: RendererState | undefined;
   let context: RendererContext | undefined;
@@ -172,6 +162,7 @@ export function createSessionActions(doc: Document): RendererModule & {
   let editor: Edit | undefined;
   let syncing = false;
   let branching = false;
+  let busyBranch: ActionButton | undefined;
   let editing = false;
   let branchVersion = 0;
   let editVersion = 0;
@@ -198,27 +189,36 @@ export function createSessionActions(doc: Document): RendererModule & {
     toastTimer = setTimeout(clearToast, TOAST_DURATION);
   }
 
-  function button(label: string, action: () => void, signal: AbortSignal) {
-    const node = doc.createElement('button');
-    node.type = 'button';
-    node.textContent = label;
-    node.addEventListener('click', action, { signal });
-    return node;
+  function button(
+    label: string,
+    onClick: () => void,
+    signal: AbortSignal,
+    variant: 'primary' | 'secondary' | 'ghost' | 'danger' = 'ghost',
+  ) {
+    return createButton(doc, { label, onClick, signal, variant, size: 'sm' });
   }
 
-  function removeButton(node: HTMLButtonElement) {
-    buttonEvents.get(node)?.abort();
-    buttonEvents.delete(node);
-    node.remove();
+  function removeButton({ control, events }: AnchorButton) {
+    events.abort();
+    control.element.remove();
+  }
+
+  function updateActionAvailability() {
+    for (const { control } of branchButtons.values()) {
+      control.setDisabled(editing || (branching && control !== busyBranch));
+    }
+    for (const { control } of editButtons.values()) control.setDisabled(editing || branching);
+    editor?.submit.setDisabled(branching);
+    editor?.cancel.setDisabled(editing);
   }
 
   function syncButtons(
-    buttons: Map<Element, HTMLButtonElement>,
+    buttons: Map<Element, AnchorButton>,
     anchors: Element[],
     marker: string,
     label: string,
     place: (anchor: Element) => Element | null,
-    action: (anchor: Element) => void,
+    action: (anchor: Element, control: ActionButton) => void,
   ) {
     const live = new Set(anchors);
     for (const [anchor, node] of buttons) {
@@ -235,15 +235,14 @@ export function createSessionActions(doc: Document): RendererModule & {
         continue;
       }
       if (existing) {
-        if (existing.parentNode !== parent) parent.append(existing);
+        if (existing.control.element.parentNode !== parent) parent.append(existing.control.element);
         continue;
       }
       const events = new AbortController();
-      const node = button(label, () => action(anchor), events.signal);
-      node.setAttribute('data-aether-ui', marker);
-      buttons.set(anchor, node);
-      buttonEvents.set(node, events);
-      parent.append(node);
+      const control = button(label, () => action(anchor, control), events.signal);
+      control.element.setAttribute('data-aether-ui', marker);
+      buttons.set(anchor, { control, events });
+      parent.append(control.element);
     }
   }
 
@@ -341,12 +340,19 @@ export function createSessionActions(doc: Document): RendererModule & {
     };
   }
 
-  async function branchOperation(conversationId: string, getStep: () => Promise<number>) {
+  async function branchOperation(
+    conversationId: string,
+    getStep: () => Promise<number>,
+    control?: ActionButton,
+  ) {
     if (!branchEnabled()) throw new Error('分支会话功能已关闭。');
     if (!isConversationId(conversationId)) throw new Error('会话 ID 无效。');
     if (branching || editing) throw new Error('正在处理会话操作，请稍候。');
     const version = branchVersion;
     branching = true;
+    busyBranch = control;
+    control?.setLoading(true);
+    updateActionAvailability();
     try {
       const stepIndex = await getStep();
       if (!Number.isSafeInteger(stepIndex) || stepIndex < 0) throw new Error('分支步骤索引无效。');
@@ -354,6 +360,9 @@ export function createSessionActions(doc: Document): RendererModule & {
       return await fork(conversationId, stepIndex);
     } finally {
       branching = false;
+      busyBranch = undefined;
+      control?.setLoading(false);
+      updateActionAvailability();
     }
   }
 
@@ -413,14 +422,14 @@ export function createSessionActions(doc: Document): RendererModule & {
     return resolution.stepIndex;
   }
 
-  function showBranch(anchor: Element) {
+  function showBranch(anchor: Element, control: ActionButton) {
     const version = branchVersion;
     const id = findActiveConversationId(doc);
     if (!id) {
       toast('无法识别当前会话。', 'branch');
       return;
     }
-    void branchOperation(id, () => resolveAnchor(anchor, id)).catch((error: unknown) => {
+    void branchOperation(id, () => resolveAnchor(anchor, id), control).catch((error: unknown) => {
       if (branchEnabled() && version === branchVersion) toast(errorMessage(error), 'branch');
     });
   }
@@ -463,14 +472,17 @@ export function createSessionActions(doc: Document): RendererModule & {
     const { signal } = events;
     const box = doc.createElement('div');
     box.setAttribute('data-aether-ui', 'edit-inline');
+    box.className = 'aether-ui';
     const field = doc.createElement('textarea');
+    field.className = 'aether-input';
     field.setAttribute('aria-label', '编辑消息');
     field.rows = 3;
     field.value = draft.text;
     const notice = doc.createElement('small');
     notice.textContent = editNotice;
-    const submit = button('重发', () => void submitEdit(), signal);
+    const submit = button('重发', () => void submitEdit(), signal, 'primary');
     function cancelEditor() {
+      if (editing) return;
       closeEditor();
       scheduleSync();
     }
@@ -491,12 +503,13 @@ export function createSessionActions(doc: Document): RendererModule & {
       },
       { signal },
     );
-    box.append(field, notice, submit, cancel);
+    box.append(field, notice, submit.element, cancel.element);
     editor = {
       conversationId: draft.conversationId,
       box,
       field,
       submit,
+      cancel,
       payload: draft.payload,
       recovery: !source,
       events,
@@ -507,6 +520,7 @@ export function createSessionActions(doc: Document): RendererModule & {
       source.content.setAttribute(EDIT_HIDDEN, '');
     }
     placement.parent.insertBefore(box, placement.before);
+    updateActionAvailability();
     field.focus();
   }
 
@@ -585,8 +599,9 @@ export function createSessionActions(doc: Document): RendererModule & {
     }
     const version = editVersion;
     editing = true;
-    current.submit.disabled = true;
+    current.submit.setLoading(true);
     current.field.readOnly = true;
+    updateActionAvailability();
     let reverted = current.recovery;
     const draft = { conversationId, payload, text };
     try {
@@ -614,9 +629,9 @@ export function createSessionActions(doc: Document): RendererModule & {
       }
     } finally {
       editing = false;
-      current.submit.disabled = false;
+      current.submit.setLoading(false);
       current.field.readOnly = false;
-      if (editEnabled()) sync();
+      sync();
     }
   }
 
@@ -633,6 +648,7 @@ export function createSessionActions(doc: Document): RendererModule & {
       const { signal } = bannerEvents;
       banner = doc.createElement('div');
       banner.setAttribute('data-aether-ui', 'edit-draft-banner');
+      banner.className = 'aether-ui';
       bannerDraft = draft;
       banner.append(
         button(
@@ -650,7 +666,8 @@ export function createSessionActions(doc: Document): RendererModule & {
             showEditor(draft, { parent: placement.parent, before: placement.before });
           },
           signal,
-        ),
+          'secondary',
+        ).element,
         button(
           '丢弃',
           () => {
@@ -658,7 +675,8 @@ export function createSessionActions(doc: Document): RendererModule & {
             clearBanner();
           },
           signal,
-        ),
+          'danger',
+        ).element,
       );
     }
     if (banner.parentNode !== parent || banner.nextSibling !== before)
@@ -709,6 +727,7 @@ export function createSessionActions(doc: Document): RendererModule & {
         openEdit,
       );
       if (edit) syncBanner(conversationId);
+      updateActionAvailability();
     } finally {
       observer?.takeRecords();
       syncing = false;
@@ -734,7 +753,14 @@ export function createSessionActions(doc: Document): RendererModule & {
         style = doc.createElement('style');
         style.setAttribute('data-aether-ui', 'session-actions-style');
         style.textContent = styles;
-        (doc.head ?? doc.documentElement).append(style);
+        const head = doc.head ?? doc.documentElement;
+        if (!doc.querySelector(uiStyleSelector)) {
+          const shared = doc.createElement('style');
+          shared.setAttribute('data-aether-ui', 'ui-kit-style');
+          shared.textContent = AETHER_UI_CSS;
+          head.append(shared);
+        }
+        head.append(style);
         const Observer = (doc.defaultView as (Window & typeof globalThis) | null)?.MutationObserver;
         if (Observer) {
           observer = new Observer((mutations) => {
@@ -755,6 +781,8 @@ export function createSessionActions(doc: Document): RendererModule & {
       observer = undefined;
       style?.remove();
       style = undefined;
+      if (!doc.querySelector('style[data-aether-ui="telemetry-styles"]'))
+        doc.querySelector(uiStyleSelector)?.remove();
       clearTimeout(syncTimer);
       syncTimer = undefined;
       doc.defaultView?.removeEventListener('popstate', scheduleSync);

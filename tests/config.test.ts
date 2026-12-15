@@ -56,6 +56,71 @@ test('user bubble tint is opt-in and strictly boolean', () => {
   assert.equal(createAetherRuntimeInfo({ userBubbleTint: true }).config.userBubbleTint, true);
 });
 
+test('validates compact sidebar and both ripple trigger modes', () => {
+  assert.equal(DEFAULT_CONFIG.compactSidebar, false);
+  assert.equal(DEFAULT_CONFIG.effects.rippleTrigger, 'click-and-move');
+  for (const rippleTrigger of ['click-only', 'click-and-move'] as const) {
+    const config = sanitizeConfig({ compactSidebar: true, effects: { rippleTrigger } });
+    assert.equal(config.compactSidebar, true);
+    assert.equal(config.effects.rippleTrigger, rippleTrigger);
+  }
+  const invalid = sanitizeConfig({ compactSidebar: 'true', effects: { rippleTrigger: 'move' } });
+  assert.equal(invalid.compactSidebar, false);
+  assert.equal(invalid.effects.rippleTrigger, 'click-and-move');
+});
+
+test('migrates old telemetry flags to the independent settings', () => {
+  for (const enabled of [true, false]) {
+    const old = {
+      showQuotaRing: enabled,
+      showContextRing: !enabled,
+      showSpeedAndCache: enabled,
+      showTurnFooter: false,
+    };
+    const { telemetry } = sanitizeConfig({ telemetry: old });
+    assert.deepEqual(telemetry, {
+      enabled: true,
+      showQuota5h: enabled,
+      showQuotaWeekly: enabled,
+      showSpeed: enabled,
+      showCacheHit: enabled,
+      showContext: !enabled,
+      showTurnFooter: false,
+    });
+  }
+});
+
+test('preserves independent current telemetry flags and fills missing flags from legacy config', () => {
+  const config = sanitizeConfig({
+    telemetry: {
+      enabled: false,
+      showQuotaRing: false,
+      showContextRing: false,
+      showSpeedAndCache: true,
+      showQuota5h: true,
+      showQuotaWeekly: 'true',
+      showSpeed: false,
+      showCacheHit: true,
+      showContext: true,
+      showTurnFooter: false,
+    },
+  });
+  assert.deepEqual(config.telemetry, {
+    enabled: false,
+    showQuota5h: true,
+    showQuotaWeekly: false,
+    showSpeed: false,
+    showCacheHit: true,
+    showContext: true,
+    showTurnFooter: false,
+  });
+  assert.deepEqual(sanitizeConfig(config), config);
+  assert.deepEqual(
+    sanitizeConfig({ telemetry: { showQuotaRing: 'false', showContext: 0 } }).telemetry,
+    DEFAULT_CONFIG.telemetry,
+  );
+});
+
 test('subagent configuration preserves legacy flags and validates the new defaults', () => {
   const subagents = {
     ...DEFAULT_CONFIG.subagents,

@@ -173,9 +173,11 @@ test('off, single and dual modes mount to the composer shell and dock inside nar
   assert.equal(style(f.canvas()).width, '36px');
   assert.equal(style(f.canvas()).height, '32px');
   assert.equal(style(f.canvas()).imageRendering, 'pixelated');
+  const css = f.doc.querySelector('[data-aether-ui="mascot-rig-style"]')?.textContent ?? '';
+  assert.match(css, /bottom: 100%;[^}]*pointer-events: none/s);
   assert.match(
-    f.doc.querySelector('[data-aether-ui="mascot-rig-style"]')?.textContent ?? '',
-    /bottom: 100%;[^}]*pointer-events: none/s,
+    css,
+    /html\[data-aether-telemetry-open\] \[data-aether-ui="mascot-rig"\] \{ z-index: 0 !important; \}/,
   );
 
   f.update({ mode: 'dual', primary: 'crab', secondary: 'dragon' });

@@ -32,6 +32,7 @@ const css = `
     position: absolute; bottom: 100%; inset-inline: 0; height: 34px; z-index: 3;
     pointer-events: none; user-select: none;
   }
+  html[data-aether-telemetry-open] ${stageSelector} { z-index: 0 !important; }
   ${stageSelector}[hidden] { display: none; }
   ${stageSelector} ${spriteSelector} {
     position: absolute; bottom: 0; display: block; margin: 0; padding: 0; border: 0;

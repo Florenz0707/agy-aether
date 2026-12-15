@@ -7,17 +7,43 @@ import type { RendererContext, RendererModule, RendererState } from './index.ts'
 import {
   findSidebarProjectContainer,
   findSidebarProjectItems,
+  getSidebarConversationProjectKeys,
   getSidebarProjectKeys,
   getSidebarProjectLabel,
+  sidebarActionItems,
+  sidebarActionMenus,
+  sidebarActionTriggers,
+  sidebarConversationRows,
   sidebarProjectAttributes,
+  sidebarProjectsHeading,
   sidebarSectionHeaders,
 } from './selectors.ts';
+import { AETHER_UI_CSS, createButton, createInput, createSelect, type UiOption } from './ui-kit.ts';
 
 const own = '[data-aether-ui]';
 const collapsedAttribute = 'data-aether-partition-hidden';
 const flowAttribute = 'data-aether-partition-flow';
 const flowItemAttribute = 'data-aether-flow-item';
 const memberAttribute = 'data-aether-partition-member';
+const positionAttribute = 'data-aether-partition-pos';
+const uiKitStyle = "[data-aether-ui='ui-kit-styles']";
+const menuVisibility = "[hidden], [inert], [aria-hidden='true'], [data-state='closed'], .hidden";
+const menuAttributes = [
+  'hidden',
+  'inert',
+  'aria-hidden',
+  'data-state',
+  'style',
+  'class',
+  'id',
+  'aria-controls',
+  'aria-labelledby',
+  'aria-expanded',
+  'data-radix-menu-content',
+  'data-radix-context-menu-content',
+  'data-radix-dropdown-menu-content',
+];
+const menuOpeningMs = 400;
 const dragType = 'application/x-aether-project';
 const maxNameLength = 128;
 const observerWindowMs = 100;
@@ -27,55 +53,174 @@ const observerDelayMs = 50;
 const css = `
 [data-aether-partition-hidden] { display: none !important; }
 [data-aether-partition-flow] {
-  display: flex !important; flex-direction: column !important;
+  display: flex !important; flex-direction: column !important; row-gap: 0 !important;
   height: auto !important; min-height: 100%;
 }
 [data-aether-partition-flow] > [data-aether-flow-item] {
   position: static !important; transform: none !important; inset: auto !important;
 }
-[data-aether-partition-flow] > [data-aether-ui='partition-toolbar'],
-[data-aether-partition-flow] > [data-aether-ui='partition-header'] {
-  position: relative; z-index: 2; flex: none;
-}
+[data-aether-partition-flow] > [data-aether-ui] { flex: none; }
 [data-aether-ui='partition-toolbar'], [data-aether-ui='partition-header'] {
-  box-sizing: border-box; display: flex; gap: 3px; align-items: center;
-  min-width: 0; padding: 2px 4px; flex-wrap: wrap;
-  font: 11px/1.4 system-ui, sans-serif; color: var(--foreground, CanvasText);
+  box-sizing: border-box; display: flex; gap: 4px; align-items: center;
+  min-inline-size: 0; color: var(--muted-foreground, GrayText);
+}
+[data-aether-ui='partition-toolbar'] {
+  position: relative; background: transparent;
+  padding-inline: 8px; padding-block: 1px; flex-wrap: wrap;
+  margin-block-end: var(--aether-partition-header-padding, 4px);
+}
+.aether-partition-title { font-size: 11.5px; font-weight: 600; }
+.aether-partition-count {
+  padding-inline: 5px; border-radius: 999px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 10.5px; line-height: 16px; font-variant-numeric: tabular-nums;
+}
+.aether-partition-actions { display: flex; margin-inline-start: auto; gap: 2px; }
+[data-aether-ui='partition-header'] .aether-partition-actions {
+  position: absolute; inset-inline-end: 3px; inset-block-start: 50%;
+  transform: translateY(-50%); opacity: 0; pointer-events: none;
+}
+[data-aether-ui='partition-header']:is(:hover, :focus-within) .aether-partition-actions {
+  opacity: 1; pointer-events: auto;
+}
+[data-aether-ui='partition-header']:is(:hover, :focus-within) .aether-partition-toggle {
+  padding-inline-end: calc(2 * var(--aether-partition-button-size, 26px) + 4px);
+}
+@media (hover: none) {
+  [data-aether-ui='partition-header'] .aether-partition-actions {
+    position: static; transform: none; opacity: 1; pointer-events: auto;
+  }
+  [data-aether-ui='partition-header']:is(:hover, :focus-within) .aether-partition-toggle {
+    padding-inline-end: 5px;
+  }
+}
+[data-aether-ui='partition-toolbar'] .aether-button[data-size='icon'],
+[data-aether-ui='partition-header'] .aether-button[data-size='icon'] {
+  inline-size: var(--aether-partition-button-size, 26px);
+  min-block-size: var(--aether-partition-button-size, 26px); border-radius: 6px;
+}
+[data-aether-ui='partition-toolbar'] > .aether-partition-actions .aether-button,
+[data-aether-ui='partition-header'] .aether-partition-actions .aether-button {
+  background: transparent; color: inherit;
+}
+[data-aether-ui='partition-toolbar'] > .aether-partition-actions .aether-button:enabled:hover,
+[data-aether-ui='partition-header'] .aether-partition-actions .aether-button:enabled:hover,
+[data-aether-ui='partition-header'] .aether-partition-toggle:enabled:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+[data-aether-partition-pos],
+[data-aether-partition-flow] > [data-aether-flow-item][data-aether-partition-pos] {
+  box-sizing: border-box;
+  inline-size: auto !important; width: auto !important;
+  max-inline-size: calc(100% - 8px) !important;
+  align-self: stretch; min-inline-size: 0; overflow-x: clip;
+  --aether-partition-edge: color-mix(in srgb, var(--foreground, CanvasText) 11%, transparent);
+  background-color: color-mix(in srgb, var(--foreground, CanvasText) 4.5%, transparent);
+  border-inline: 1px solid var(--aether-partition-edge);
+  margin-inline: 4px;
+}
+[data-aether-partition-pos='single'], [data-aether-partition-pos='first'] {
+  border-start-start-radius: 9px; border-start-end-radius: 9px;
+  border-block-start: 1px solid var(--aether-partition-edge);
+}
+[data-aether-partition-pos='single'], [data-aether-partition-pos='last'] {
+  border-end-start-radius: 9px; border-end-end-radius: 9px;
+  border-block-end: 1px solid var(--aether-partition-edge);
+  margin-block-end: var(--aether-partition-card-gap, 7px);
+}
+[data-aether-partition-member][data-aether-partition-pos] { padding-inline-start: 6px; }
+[data-aether-partition-member][data-aether-partition-pos]
+  :is(.truncate, [data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], [data-testid*='conversation-title']) {
+  min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 [data-aether-ui='partition-header'] {
-  flex-wrap: nowrap;
-  border-block-start: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  position: relative; padding: var(--aether-partition-header-padding, 4px) 3px;
 }
-[data-aether-ui='partition-header'][data-drag-over] { outline: 1px dashed currentColor; outline-offset: -1px; }
-[data-aether-ui='partition-header'] button:first-child {
-  text-align: start; font-weight: 650; min-width: 0; flex: 1;
-  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+[data-aether-ui='partition-header'][data-drag-over] {
+  outline: 1px dashed var(--primary, currentColor); outline-offset: -1px;
 }
-[data-aether-ui='partition-toolbar'] :is(button, input, select), [data-aether-ui='partition-header'] button {
-  box-sizing: border-box; max-width: 100%; min-height: 22px;
-  padding: 1px 5px; border-radius: 4px; border: 1px solid transparent;
-  color: inherit; background: var(--background, Canvas); font: inherit;
+[data-aether-ui='partition-header'] .aether-partition-toggle {
+  display: flex; flex: 1; min-inline-size: 0;
+  min-block-size: var(--aether-partition-button-size, 26px); padding-inline: 5px;
+  text-align: start; font-weight: 600;
 }
-[data-aether-ui='partition-toolbar'] button, [data-aether-ui='partition-header'] button { cursor: pointer; }
-[data-aether-ui='partition-toolbar'] :is(input, select), [data-aether-ui='partition-toolbar'] button:hover,
-[data-aether-ui='partition-header'] button:hover {
-  border-color: color-mix(in srgb, currentColor 32%, transparent);
+.aether-partition-toggle .aether-button-label,
+.aether-partition-name { min-inline-size: 0; }
+.aether-partition-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+[data-aether-ui='partition-divider'] {
+  block-size: 1px; margin-inline: 8px;
+  margin-block: 0 var(--aether-partition-section-gap, 9px);
+  background: color-mix(in srgb, var(--foreground, CanvasText) 11%, transparent);
 }
-[data-aether-ui='partition-toolbar'] :focus-visible, [data-aether-ui='partition-header'] :focus-visible {
-  outline: 1px solid currentColor; outline-offset: -1px;
+[data-aether-ui='partition-toolbar']:has(form:not([hidden])) { z-index: 5; }
+[data-aether-ui='partition-toolbar'] form {
+  display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 4px; min-inline-size: 0;
 }
-[data-aether-ui='partition-toolbar'] form { display: flex; flex-wrap: wrap; gap: 3px; width: 100%; }
 [data-aether-ui='partition-toolbar'] form[hidden] { display: none; }
 [data-aether-ui='partition-toolbar'] form[data-context] {
-  position: fixed; z-index: 30; box-sizing: border-box; padding: 6px;
-  width: min(224px, 100vw); background: var(--popover, Canvas);
-  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
-  border-radius: 6px; box-shadow: 0 5px 16px #0003;
+  position: fixed; z-index: 30; padding: 8px; inline-size: min(224px, 100vw);
+  background: var(--aether-ui-popover); border: 1px solid var(--aether-ui-border);
+  border-radius: 9px; box-shadow: 0 5px 16px #0003;
 }
-[data-aether-ui='partition-toolbar'] [role='status'] { color: var(--muted-foreground, GrayText); }
+.aether-partition-fields { display: grid; gap: 4px; flex: 0 0 100%; min-inline-size: 0; }
+.aether-partition-fields .aether-select { min-inline-size: 0; }
+.aether-partition-fields .aether-select-trigger > span:first-child {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+[data-aether-ui='partition-toolbar'] [role='status']:not(:empty) { flex: 0 0 100%; }
+[data-aether-ui='partition-menu'] { min-inline-size: 0; color: inherit; font: inherit; }
+[data-aether-ui='partition-menu'] .aether-button {
+  display: flex; inline-size: 100%; min-block-size: 26px;
+  justify-content: start; padding: 3px 8px; border-radius: 5px;
+  color: inherit; text-align: start;
+}
+[data-aether-ui='partition-menu'] .aether-button:is(:enabled:hover, :focus-visible) {
+  background: var(--accent, color-mix(in srgb, currentColor 9%, transparent));
+  color: var(--accent-foreground, inherit);
+}
+[data-aether-ui='partition-menu'] [role='group'] {
+  max-block-size: min(220px, 40vh); overflow: auto; padding-inline-start: 8px;
+}
+[data-aether-ui='partition-menu'] [role='group'][hidden] { display: none; }
+[data-aether-ui='partition-menu'] .aether-button-label { min-inline-size: 0; overflow-wrap: anywhere; }
+.aether-partition-menu-mark { min-inline-size: 1em; }
 `;
 
 type Change = (value: ProjectPartitionsState) => ProjectPartitionsState;
+type PendingChange = { change: Change; onSettled?: (saved: boolean) => void };
+type CardPosition = 'single' | 'first' | 'middle' | 'last';
+
+function replaceOptions(options: UiOption[], next: UiOption[]) {
+  if (
+    options.length === next.length &&
+    options.every(
+      ({ label, value }, index) => label === next[index]?.label && value === next[index]?.value,
+    )
+  )
+    return false;
+  options.splice(0, options.length, ...next);
+  return true;
+}
+
+function projectsHeading(item: Element) {
+  if (item.matches(sidebarProjectsHeading) || item.querySelector(sidebarProjectsHeading))
+    return true;
+  const heading = item.matches(sidebarSectionHeaders)
+    ? item
+    : item.querySelector(sidebarSectionHeaders);
+  const label = (
+    heading ?? (item.matches('h2, h3, h4, [role="heading"]') ? item : null)
+  )?.textContent?.trim();
+  return !!label && /^(?:projects|workspaces|项目|工作区)$/i.test(label);
+}
+
+function visibleMenu(menu: Element) {
+  return (
+    menu.isConnected &&
+    !menu.closest(menuVisibility) &&
+    (menu as HTMLElement).style.display !== 'none'
+  );
+}
 
 function changePartition(
   id: string,
@@ -178,11 +323,12 @@ export function createPartitionsUi(doc: Document): RendererModule {
   let observerSyncs = 0;
   let observerTimer: ReturnType<typeof setTimeout> | undefined;
   let style: HTMLStyleElement | undefined;
+  let kitStyle: HTMLStyleElement | undefined;
   let view: ReturnType<typeof createView> | undefined;
   let store:
     | {
         committed: ProjectPartitionsState;
-        pending: Change[];
+        pending: PendingChange[];
         saving: boolean;
         revision: number;
         error: boolean;
@@ -197,14 +343,17 @@ export function createPartitionsUi(doc: Document): RendererModule {
   }
 
   function current() {
-    return store?.pending.reduce((state, change) => change(state), store.committed);
+    return store?.pending.reduce((state, entry) => entry.change(state), store.committed);
   }
 
-  function apply(change: Change) {
+  function apply(change: Change, onSettled?: (saved: boolean) => void) {
     const previous = current();
-    if (!store || !previous || change(previous) === previous) return;
+    if (!store || !previous || change(previous) === previous) {
+      onSettled?.(true);
+      return;
+    }
     store.error = false;
-    store.pending.push(change);
+    store.pending.push(onSettled ? { change, onSettled } : { change });
     sync();
     if (!store.saving) void persist(store);
   }
@@ -212,9 +361,10 @@ export function createPartitionsUi(doc: Document): RendererModule {
   async function persist(active: NonNullable<typeof store>) {
     active.saving = true;
     while (store === active && active.pending.length) {
-      const change = active.pending[0];
-      if (!change) break;
-      const next = change(active.committed);
+      const entry = active.pending[0];
+      if (!entry) break;
+      const next = entry.change(active.committed);
+      let succeeded = true;
       if (next !== active.committed) {
         const revision = active.revision;
         try {
@@ -222,10 +372,13 @@ export function createPartitionsUi(doc: Document): RendererModule {
           if (store !== active) return;
           if (active.revision === revision) active.committed = saved;
         } catch {
+          if (store !== active) return;
           active.error = true;
+          succeeded = false;
         }
       }
       active.pending.shift();
+      entry.onSettled?.(succeeded);
       sync();
     }
     active.saving = false;
@@ -238,6 +391,14 @@ export function createPartitionsUi(doc: Document): RendererModule {
     toolbar.setAttribute('data-aether-ui', 'partition-toolbar');
     toolbar.setAttribute('role', 'group');
     toolbar.setAttribute('aria-label', '项目分区');
+    toolbar.className = 'aether-ui';
+    const title = node('span', '分区');
+    title.className = 'aether-partition-title';
+    const count = node('span');
+    count.className = 'aether-partition-count';
+    const divider = node('div');
+    divider.setAttribute('data-aether-ui', 'partition-divider');
+    divider.setAttribute('aria-hidden', 'true');
     const status = node('span');
     status.setAttribute('role', 'status');
     const rows = new Map<
@@ -256,6 +417,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
       HTMLElement,
       { order: string; priority: string; hadStyle: boolean }
     >();
+    const conversationOwners = new Map<Element, Element>();
     let drag: string | null = null;
 
     function getProject(item: Element, state = current()) {
@@ -268,47 +430,83 @@ export function createPartitionsUi(doc: Document): RendererModule {
       if (entry) apply(assignProject(entry.keys, partition));
     }
 
-    function button(text: string, handler: () => void, label?: string) {
-      const element = node('button', text);
-      element.type = 'button';
-      if (label) element.setAttribute('aria-label', label);
-      element.addEventListener('click', handler, { signal });
+    function icon(glyph: string) {
+      const element = node('span', glyph);
+      element.setAttribute('aria-hidden', 'true');
+      return element;
+    }
+
+    function iconButton(
+      glyph: string,
+      ariaLabel: string,
+      onClick: () => void,
+      signal: AbortSignal,
+    ) {
+      const { element } = createButton(doc, {
+        variant: 'ghost',
+        size: 'icon',
+        icon: icon(glyph),
+        ariaLabel,
+        onClick,
+        signal,
+      });
+      element.setAttribute('title', ariaLabel);
       return element;
     }
 
     const nameForm = node('form');
     nameForm.hidden = true;
     nameForm.setAttribute('aria-label', '分区名称');
-    const name = node('input');
-    name.maxLength = maxNameLength;
-    name.required = true;
-    name.setAttribute('aria-label', '分区名称');
-    const saveName = node('button', '保存');
-    saveName.type = 'submit';
+    const name = createInput(doc, { ariaLabel: '分区名称', signal });
+    name.element.maxLength = maxNameLength;
+    name.element.required = true;
+    const saveName = createButton(doc, {
+      label: '保存',
+      type: 'submit',
+      variant: 'primary',
+      size: 'sm',
+    });
     let editing: string | null = null;
+    let savingName = false;
 
     const assignment = node('form');
     assignment.hidden = true;
     assignment.setAttribute('aria-label', '归组项目');
-    const projectSelect = node('select');
-    projectSelect.setAttribute('aria-label', '选择项目');
-    const groupSelect = node('select');
-    groupSelect.setAttribute('aria-label', '选择分区');
-    const submitAssignment = node('button', '应用');
-    submitAssignment.type = 'submit';
+    const fields = node('div');
+    fields.className = 'aether-partition-fields';
+    const projectOptions: UiOption[] = [];
+    const groupOptions: UiOption[] = [];
+    const projectSelect = createSelect<string>(doc, {
+      ariaLabel: '选择项目',
+      options: projectOptions,
+      onChange: (project) => syncSelectedGroup(project),
+      signal,
+    });
+    const groupSelect = createSelect(doc, { ariaLabel: '选择分区', options: groupOptions, signal });
+    fields.append(projectSelect.element, groupSelect.element);
+    const submitAssignment = createButton(doc, {
+      label: '应用',
+      type: 'submit',
+      variant: 'primary',
+      size: 'sm',
+    });
+    let savingAssignment = false;
 
     function closeAssignment() {
       assignment.hidden = true;
       assignment.removeAttribute('data-context');
       assignment.style.cssText = '';
+      projectSelect.setDisabled(true);
+      groupSelect.setDisabled(true);
     }
 
     function openName(partition?: ProjectPartition) {
+      if (savingName || savingAssignment) return;
       closeAssignment();
       editing = partition?.id ?? null;
-      name.value = partition?.name ?? '';
+      name.setValue(partition?.name ?? '');
       nameForm.hidden = false;
-      name.focus();
+      name.element.focus();
     }
 
     function collectProjects() {
@@ -320,85 +518,112 @@ export function createPartitionsUi(doc: Document): RendererModule {
           source.getAttribute('aria-label')?.trim() ||
           source.textContent?.trim() ||
           id;
-        return [{ id, label }];
+        return [{ value: id, label }];
       });
     }
 
-    function option(label: string, value: string) {
-      const element = node('option', label);
-      element.value = value;
-      return element;
+    function syncSelectedGroup(project: string | undefined) {
+      const value = current();
+      groupSelect.setValue(value && project ? projectGroup(value, project) : '');
     }
 
-    function assignmentOptions(selected = projectSelect.value) {
+    function assignmentOptions(selected = projectSelect.getValue(), resetGroup = false) {
       const projects = collectProjects();
-      projectSelect.replaceChildren(...projects.map(({ id, label }) => option(label, id)));
-      projectSelect.value = projects.some(({ id }) => id === selected)
-        ? selected
-        : (projects[0]?.id ?? '');
+      const next = projects.some(({ value }) => value === selected) ? selected : projects[0]?.value;
+      const previousProject = projectSelect.getValue();
+      if (replaceOptions(projectOptions, projects) || next !== previousProject)
+        projectSelect.setValue(next);
       const value = current();
-      groupSelect.replaceChildren(
-        option('未分组', ''),
-        ...(value?.partitions.map(({ id, name }) => option(name, id)) ?? []),
-      );
-      groupSelect.value = value ? projectGroup(value, projectSelect.value) : '';
+      const changed = replaceOptions(groupOptions, [
+        { label: '未分组', value: '' },
+        ...(value?.partitions.map(({ id, name }) => ({ label: name, value: id })) ?? []),
+      ]);
+      if (resetGroup || next !== previousProject) syncSelectedGroup(next);
+      else if (changed) {
+        const group = groupSelect.getValue();
+        if (groupOptions.some(({ value }) => value === group)) groupSelect.setValue(group);
+        else syncSelectedGroup(next);
+      }
+      return !!next;
     }
 
     function openAssignment(project?: string, point?: Pick<MouseEvent, 'clientX' | 'clientY'>) {
-      if (!rows.size) return;
+      if (!rows.size || savingName || savingAssignment) return;
       nameForm.hidden = true;
       closeAssignment();
-      assignmentOptions(project);
+      if (!assignmentOptions(project, true)) return;
       if (point) {
         assignment.setAttribute('data-context', '');
-        assignment.style.cssText = `inset-inline-start:clamp(0px,${Math.max(0, point.clientX)}px, max(0px,calc(100vw - 224px)));inset-block-start:clamp(0px,${Math.max(0, point.clientY)}px,max(0px,calc(100vh - 110px)));`;
+        assignment.style.cssText = `inset-inline-start:clamp(0px,${Math.max(0, point.clientX)}px, max(0px,calc(100vw - 224px)));inset-block-start:clamp(0px,${Math.max(0, point.clientY)}px,max(0px,calc(100vh - 130px)));`;
       }
+      projectSelect.setDisabled(false);
+      groupSelect.setDisabled(false);
       assignment.hidden = false;
-      (project ? groupSelect : projectSelect).focus();
+      (project ? groupSelect : projectSelect).element.querySelector('button')?.focus();
     }
 
-    const create = button('＋ 分区', () => openName(), '新建分区');
-    const manage = button('归组项目', () => openAssignment());
+    const create = iconButton('＋', '新建分区', () => openName(), signal);
+    const manage = iconButton('⊞', '归组项目', () => openAssignment(), signal);
+    const actions = node('div');
+    actions.className = 'aether-partition-actions';
+    actions.append(create, manage);
+    function closeName() {
+      nameForm.hidden = true;
+      create.focus();
+    }
+    function cancelAssignment() {
+      closeAssignment();
+      manage.focus();
+    }
     nameForm.append(
-      name,
-      saveName,
-      button('取消', () => {
-        nameForm.hidden = true;
-        create.focus();
-      }),
+      name.element,
+      saveName.element,
+      createButton(doc, { label: '取消', variant: 'ghost', size: 'sm', onClick: closeName, signal })
+        .element,
     );
     assignment.append(
-      projectSelect,
-      groupSelect,
-      submitAssignment,
-      button('取消归组操作', () => {
-        closeAssignment();
-        manage.focus();
-      }),
+      fields,
+      submitAssignment.element,
+      createButton(doc, {
+        label: '取消',
+        ariaLabel: '取消归组操作',
+        variant: 'ghost',
+        size: 'sm',
+        onClick: cancelAssignment,
+        signal,
+      }).element,
     );
-    toolbar.append(create, manage, status, nameForm, assignment);
+    toolbar.append(title, count, actions, status, nameForm, assignment);
 
     nameForm.addEventListener(
       'submit',
       (event) => {
         event.preventDefault();
-        const value = name.value.trim();
-        if (!isSafePartitionKey(value) || value.length > maxNameLength) return;
-        nameForm.hidden = true;
-        const id = editing;
-        if (id !== null) apply(changePartition(id, { name: value }));
-        else {
-          const id = `aether-${globalThis.crypto.getRandomValues(new Uint32Array(4)).join('-')}`;
-          apply((state) =>
-            state.partitions.some((partition) => partition.id === id)
-              ? state
-              : {
-                  ...state,
-                  partitions: [...state.partitions, { id, name: value, collapsed: false }],
-                },
-          );
-        }
-        create.focus();
+        const value = name.getValue().trim();
+        if (savingName || !isSafePartitionKey(value) || value.length > maxNameLength) return;
+        const partitionId = editing;
+        const id =
+          partitionId ??
+          `aether-${globalThis.crypto.getRandomValues(new Uint32Array(4)).join('-')}`;
+        const change: Change = partitionId
+          ? changePartition(id, { name: value })
+          : (state) => ({
+              ...state,
+              partitions: [...state.partitions, { id, name: value, collapsed: false }],
+            });
+        savingName = true;
+        saveName.setLoading(true);
+        name.setDisabled(true);
+        apply(change, (saved) => {
+          if (signal.aborted) return;
+          savingName = false;
+          saveName.setLoading(false);
+          name.setDisabled(false);
+          if (!nameForm.hidden) {
+            if (saved) closeName();
+            else name.element.focus();
+          }
+        });
       },
       { signal },
     );
@@ -406,19 +631,27 @@ export function createPartitionsUi(doc: Document): RendererModule {
       'submit',
       (event) => {
         event.preventDefault();
-        const project = projectSelect.value;
-        const partition = groupSelect.value;
-        closeAssignment();
-        if (isSafePartitionKey(project)) assign(project, partition);
-        manage.focus();
-      },
-      { signal },
-    );
-    projectSelect.addEventListener(
-      'change',
-      () => {
-        const value = current();
-        groupSelect.value = value ? projectGroup(value, projectSelect.value) : '';
+        const project = projectSelect.getValue();
+        const partition = groupSelect.getValue();
+        const entry = [...rows.values()].find(({ keys }) => project && keys.includes(project));
+        if (savingAssignment || !entry || partition === undefined) return;
+        savingAssignment = true;
+        submitAssignment.setLoading(true);
+        projectSelect.setDisabled(true);
+        groupSelect.setDisabled(true);
+        apply(assignProject(entry.keys, partition), (saved) => {
+          if (signal.aborted) return;
+          savingAssignment = false;
+          submitAssignment.setLoading(false);
+          if (!assignment.hidden) {
+            if (saved) cancelAssignment();
+            else {
+              projectSelect.setDisabled(false);
+              groupSelect.setDisabled(false);
+              groupSelect.element.querySelector('button')?.focus();
+            }
+          }
+        });
       },
       { signal },
     );
@@ -435,13 +668,277 @@ export function createPartitionsUi(doc: Document): RendererModule {
         if (event.defaultPrevented || event.key !== 'Escape') return;
         if (!assignment.hidden) {
           event.preventDefault();
-          closeAssignment();
-          manage.focus();
+          cancelAssignment();
         } else if (!nameForm.hidden) {
           event.preventDefault();
-          nameForm.hidden = true;
-          create.focus();
+          closeName();
         }
+      },
+      { signal },
+    );
+
+    let menuIntent:
+      { trigger: Element; keys: string[]; existing: Set<Element>; expires: number } | undefined;
+    let menuView: ReturnType<typeof mountMenu> | undefined;
+
+    function keysForTarget(target: Element) {
+      const conversation = target.closest(sidebarConversationRows);
+      if (conversation) {
+        const keys = getSidebarConversationProjectKeys(conversation);
+        if (keys.length) {
+          const tracked = [...rows.values()].find((row) =>
+            row.keys.some((key) => keys.includes(key)),
+          );
+          return tracked ? [...new Set([...tracked.keys, ...keys])] : keys;
+        }
+      }
+      for (const [item, row] of rows) {
+        if (item.contains(target)) return row.keys;
+      }
+      const block = conversation && conversation.closest('[data-index]');
+      const owner = block && conversationOwners.get(block);
+      return owner ? rows.get(owner)?.keys : undefined;
+    }
+
+    function trackMenuTrigger(event: Event) {
+      const target = event.target as Element | null;
+      if (target?.nodeType !== 1 || target.closest(sidebarActionMenus)) return;
+      const contextual = event.type === 'contextmenu';
+      const click = event as MouseEvent;
+      if (!contextual && 'button' in click && click.button !== 0) return;
+      const button = target.closest("button, [role='button']");
+      const label = button?.getAttribute('aria-label') ?? button?.getAttribute('title') ?? '';
+      const trigger =
+        target.closest(sidebarActionTriggers) ??
+        (/^(?:more(?: actions| options)?|(?:project|conversation|workspace) (?:actions|options)|更多(?:操作|选项)?|(?:项目|工作区|对话|会话)操作)$/i.test(
+          label,
+        )
+          ? button
+          : null);
+      if (!contextual && !trigger) {
+        menuIntent = undefined;
+        return;
+      }
+      const anchor = trigger ?? target;
+      const keys = keysForTarget(target);
+      if (!keys?.length) {
+        menuIntent = undefined;
+        return;
+      }
+      if (anchor === menuView?.trigger && visibleMenu(menuView.menu)) return;
+      if (anchor === menuIntent?.trigger && Date.now() < menuIntent.expires) return;
+      menuIntent = {
+        trigger: anchor,
+        keys,
+        existing: new Set([...doc.querySelectorAll(sidebarActionMenus)].filter(visibleMenu)),
+        expires: Date.now() + menuOpeningMs,
+      };
+    }
+
+    function mountMenu(menu: Element, trigger: Element, keys: string[]) {
+      const events = new AbortController();
+      const { signal } = events;
+      const root = node('div');
+      root.className = 'aether-ui';
+      root.setAttribute('data-aether-ui', 'partition-menu');
+      root.setAttribute('role', 'presentation');
+      const choices = node('div');
+      choices.setAttribute('role', 'group');
+      choices.setAttribute('aria-label', '分区');
+      choices.hidden = true;
+      const action = createButton(doc, {
+        label: '加入分组',
+        variant: 'ghost',
+        size: 'sm',
+        onClick: toggleChoices,
+        signal,
+      }).element;
+      action.setAttribute('role', 'menuitem');
+      action.setAttribute('aria-expanded', 'false');
+      action.tabIndex = -1;
+      root.append(action, choices);
+      menu.append(root);
+      let buttons: HTMLButtonElement[] = [];
+      let signature = '';
+
+      function select(partition: string) {
+        choices.hidden = true;
+        action.setAttribute('aria-expanded', 'false');
+        action.focus();
+        apply(assignProject(keys, partition));
+      }
+
+      function update(state: ProjectPartitionsState) {
+        const key = mappedKey(state, keys);
+        const selected = key ? projectGroup(state, key) : '';
+        const options = [
+          ...state.partitions.map(({ id, name }) => ({ id, name })),
+          { id: '', name: '移出分组' },
+        ];
+        const nextSignature = JSON.stringify([selected, options]);
+        if (nextSignature === signature) return;
+        signature = nextSignature;
+        const previousIndex = buttons.findIndex((button) => button === doc.activeElement);
+        buttons = options.map(({ id, name }) => {
+          const mark = icon(id === selected ? '✓' : '');
+          mark.className = 'aether-partition-menu-mark';
+          const button = createButton(doc, {
+            label: name,
+            icon: mark,
+            variant: 'ghost',
+            size: 'sm',
+            onClick: () => select(id),
+            signal,
+          }).element;
+          button.setAttribute('role', 'menuitemradio');
+          button.setAttribute('aria-checked', String(id === selected));
+          button.tabIndex = -1;
+          return button;
+        });
+        choices.replaceChildren(...buttons);
+        if (!choices.hidden && previousIndex >= 0) (buttons[previousIndex] ?? action).focus();
+      }
+
+      function toggleChoices() {
+        choices.hidden = !choices.hidden;
+        action.setAttribute('aria-expanded', String(!choices.hidden));
+        if (!choices.hidden) buttons[0]?.focus();
+      }
+
+      function nativeItems() {
+        return [...menu.querySelectorAll<HTMLElement>(sidebarActionItems)].filter(
+          (item) =>
+            !root.contains(item) &&
+            item.closest(sidebarActionMenus) === menu &&
+            !item.closest(menuVisibility) &&
+            item.getAttribute('aria-disabled') !== 'true',
+        );
+      }
+
+      menu.addEventListener(
+        'keydown',
+        (event) => {
+          const keyboard = event as KeyboardEvent;
+          const target = event.target as Element;
+          const key = keyboard.key;
+          let next: HTMLElement | undefined;
+          if (root.contains(target)) {
+            if (key === 'ArrowLeft' || (key === 'Escape' && !choices.hidden)) {
+              choices.hidden = true;
+              action.setAttribute('aria-expanded', 'false');
+              next = action;
+            } else if (target === action && key === 'ArrowRight') {
+              if (choices.hidden) toggleChoices();
+              next = buttons[0];
+            } else if (key === ' ' || key === 'Enter') {
+              event.stopPropagation();
+              return;
+            } else if (
+              key === 'ArrowUp' ||
+              key === 'ArrowDown' ||
+              key === 'Home' ||
+              key === 'End'
+            ) {
+              const order = [...nativeItems(), action, ...(choices.hidden ? [] : buttons)];
+              const index = order.findIndex((item) => item.contains(target));
+              const step = key === 'ArrowUp' ? -1 : 1;
+              next =
+                key === 'Home'
+                  ? order[0]
+                  : key === 'End'
+                    ? order.at(-1)
+                    : order[(index + step + order.length) % order.length];
+            }
+          } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+            const items = nativeItems();
+            if ((key === 'ArrowDown' ? items.at(-1) : items[0])?.contains(target)) next = action;
+          }
+          if (next) {
+            event.preventDefault();
+            event.stopPropagation();
+            next.focus();
+          }
+        },
+        { capture: true, signal },
+      );
+      return {
+        menu,
+        trigger,
+        root,
+        update,
+        close() {
+          events.abort();
+          root.remove();
+        },
+      };
+    }
+
+    function syncMenu(state = current()) {
+      if (menuView && (!visibleMenu(menuView.menu) || menuView.root.parentNode !== menuView.menu)) {
+        menuView.close();
+        menuView = undefined;
+      }
+      if (!state) return;
+      if (menuIntent) {
+        if (Date.now() >= menuIntent.expires || !menuIntent.trigger.isConnected)
+          menuIntent = undefined;
+        else {
+          const { trigger, keys, existing } = menuIntent;
+          const controls = trigger.getAttribute('aria-controls');
+          const id = trigger.getAttribute('id');
+          const menus = [...doc.querySelectorAll(sidebarActionMenus)].filter(visibleMenu);
+          const linked = menus.find(
+            (menu) =>
+              (controls && menu.getAttribute('id') === controls) ||
+              (id && menu.getAttribute('aria-labelledby')?.split(/\s+/).includes(id)),
+          );
+          const opened = menus.filter(
+            (menu) =>
+              !existing.has(menu) &&
+              !menu.parentElement?.closest(sidebarActionMenus) &&
+              menu.querySelector(sidebarActionItems),
+          );
+          const menu = linked ?? (opened.length === 1 ? opened[0] : undefined);
+          if (menu) {
+            menuIntent = undefined;
+            menuView?.close();
+            closeAssignment();
+            nameForm.hidden = true;
+            menuView = mountMenu(menu, trigger, keys);
+          }
+        }
+      }
+      menuView?.update(state);
+    }
+
+    for (const type of ['pointerdown', 'click', 'contextmenu'] as const)
+      doc.addEventListener(type, trackMenuTrigger, { capture: true, signal });
+    doc.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown')
+          trackMenuTrigger(event);
+      },
+      { capture: true, signal },
+    );
+    doc.addEventListener(
+      'contextmenu',
+      (event) => {
+        syncMenu();
+        const target = event.target as Element | null;
+        if (event.defaultPrevented || (target && menuView?.trigger.contains(target))) return;
+        if (target?.nodeType !== 1 || target.closest(own) || target.closest(sidebarActionMenus))
+          return;
+        const state = current();
+        const keys = keysForTarget(target);
+        const project = state && keys && mappedKey(state, keys);
+        if (
+          !isSafePartitionKey(project) ||
+          !collectProjects().some(({ value }) => value === project)
+        )
+          return;
+        event.preventDefault();
+        openAssignment(project, event);
       },
       { signal },
     );
@@ -453,27 +950,35 @@ export function createPartitionsUi(doc: Document): RendererModule {
       root.setAttribute('data-partition-id', partition.id);
       const ownEvents = new AbortController();
       const { signal } = ownEvents;
-      const toggle = node('button');
-      toggle.type = 'button';
-      toggle.addEventListener(
-        'click',
-        () => apply(changePartition(partition.id, { collapsed: !partition.collapsed })),
-        { signal },
-      );
-      const rename = node('button', '重命名');
-      rename.type = 'button';
-      rename.addEventListener('click', () => openName(partition), { signal });
-      const remove = node('button', '删除');
-      remove.type = 'button';
-      remove.addEventListener(
-        'click',
+      root.className = 'aether-ui';
+      const chevron = icon('');
+      const name = node('span');
+      name.className = 'aether-partition-name';
+      const caption = node('span');
+      caption.className = 'aether-button-label';
+      caption.append(chevron, name);
+      const toggle = createButton(doc, {
+        icon: caption,
+        variant: 'ghost',
+        size: 'sm',
+        onClick: () => apply(changePartition(partition.id, { collapsed: !partition.collapsed })),
+        signal,
+      }).element;
+      toggle.setAttribute('class', 'aether-ui aether-button aether-partition-toggle');
+      const actions = node('span');
+      actions.className = 'aether-partition-actions';
+      const rename = iconButton('✎', '重命名分区', () => openName(partition), signal);
+      const remove = iconButton(
+        '×',
+        '删除分区',
         () => {
           apply(deletePartition(partition.id));
           create.focus();
         },
-        { signal },
+        signal,
       );
-      root.append(toggle, rename, remove);
+      actions.append(rename, remove);
+      root.append(toggle, actions);
       root.addEventListener(
         'dragover',
         (event) => {
@@ -508,12 +1013,15 @@ export function createPartitionsUi(doc: Document): RendererModule {
         root,
         update(next: ProjectPartition) {
           partition = next;
-          const label = `${next.collapsed ? '▸' : '▾'} ${next.name}`;
-          if (toggle.textContent !== label) toggle.textContent = label;
+          const glyph = next.collapsed ? '▸' : '▾';
+          if (chevron.textContent !== glyph) chevron.textContent = glyph;
+          if (name.textContent !== next.name) name.textContent = next.name;
           setAttr(toggle, 'aria-expanded', String(!next.collapsed));
           setAttr(toggle, 'aria-label', next.name);
           setAttr(rename, 'aria-label', `重命名 ${next.name}`);
           setAttr(remove, 'aria-label', `删除 ${next.name}`);
+          setAttr(rename, 'title', `重命名 ${next.name}`);
+          setAttr(remove, 'title', `删除 ${next.name}`);
         },
         close() {
           ownEvents.abort();
@@ -548,17 +1056,6 @@ export function createPartitionsUi(doc: Document): RendererModule {
         collapsed: item.getAttribute(collapsedAttribute),
       });
       setAttr(item, 'draggable', 'true');
-      item.addEventListener(
-        'contextmenu',
-        (event) => {
-          const project = getProject(item);
-          if (!isSafePartitionKey(project) || event.defaultPrevented) return;
-          event.preventDefault();
-          event.stopPropagation();
-          openAssignment(project, event as MouseEvent);
-        },
-        { signal },
-      );
       item.addEventListener(
         'dragstart',
         (event) => {
@@ -595,6 +1092,8 @@ export function createPartitionsUi(doc: Document): RendererModule {
         slot.remove();
         slots.delete(slot);
         setAttr(item, collapsedAttribute, entry.collapsed);
+        setAttr(item, memberAttribute, null);
+        setAttr(item, positionAttribute, null);
       }
       setAttr(item, 'draggable', entry.draggable);
       rows.delete(item);
@@ -617,16 +1116,12 @@ export function createPartitionsUi(doc: Document): RendererModule {
       if (!original.hadStyle && item.getAttribute('style') === '') item.removeAttribute('style');
       setAttr(item, flowItemAttribute, null);
       setAttr(item, memberAttribute, null);
+      setAttr(item, positionAttribute, null);
       setAttr(item, collapsedAttribute, null);
       flowItems.delete(item);
     }
 
-    function flowItem(
-      element: Element,
-      order: number,
-      flow: boolean,
-      partition?: ProjectPartition,
-    ) {
+    function flowItem(element: Element, order: number, flow = true) {
       const item = element as HTMLElement;
       if (!flowItems.has(item)) {
         flowItems.set(item, {
@@ -636,9 +1131,25 @@ export function createPartitionsUi(doc: Document): RendererModule {
         });
       }
       setAttr(item, flowItemAttribute, flow ? '' : null);
-      setAttr(item, memberAttribute, partition ? '' : null);
-      setAttr(item, collapsedAttribute, partition?.collapsed ? '' : null);
       setOrder(item, order);
+    }
+
+    function markMember(item: Element, partition?: ProjectPartition, pos?: CardPosition) {
+      setAttr(item, memberAttribute, partition ? '' : null);
+      setAttr(item, positionAttribute, pos ?? null);
+      setAttr(item, collapsedAttribute, partition?.collapsed ? '' : null);
+    }
+
+    function markCard({ header, partition, items }: ProjectGroup) {
+      const expanded = !partition.collapsed && items.length > 0;
+      setAttr(header.root, positionAttribute, expanded ? 'first' : 'single');
+      items.forEach((item, index) =>
+        markMember(
+          item,
+          partition,
+          expanded ? (index === items.length - 1 ? 'last' : 'middle') : undefined,
+        ),
+      );
     }
 
     function flowControl(item: HTMLElement, order: number) {
@@ -651,6 +1162,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
       groupFor: (item: Element) => ProjectGroup | undefined,
     ) {
       setAttr(list, flowAttribute, '');
+      conversationOwners.clear();
       for (const item of flowItems.keys()) {
         if (item.parentNode !== list || item.matches(own)) releaseFlowItem(item);
       }
@@ -668,11 +1180,20 @@ export function createPartitionsUi(doc: Document): RendererModule {
       const ungrouped: Element[] = [];
       const trailing: Element[] = [];
       let block: Element[] | undefined;
+      let owner: Element | undefined;
+      let heading: Element | undefined;
       for (const { item } of children) {
-        if (rows.has(item)) {
+        if (projectsHeading(item)) {
+          heading = item;
+          block = undefined;
+          owner = undefined;
+        } else if (rows.has(item)) {
           const groupItems = groupFor(item)?.items ?? ungrouped;
           groupItems.push(item);
-          if (!trailing.length) block = groupItems;
+          if (!trailing.length) {
+            block = groupItems;
+            owner = item;
+          }
         } else if (
           trailing.length ||
           (block &&
@@ -682,23 +1203,40 @@ export function createPartitionsUi(doc: Document): RendererModule {
           trailing.push(item);
         } else if (block) {
           block.push(item);
+          if (owner) conversationOwners.set(item, owner);
         } else {
           const position =
             (item as HTMLElement).style.position ||
             doc.defaultView?.getComputedStyle?.(item).position;
           flowItem(item, 0, position !== 'sticky');
+          markMember(item);
         }
       }
       const stride = Math.max(10_000, children.length + 1);
       flowControl(toolbar, 1);
       let order = 10;
-      for (const { header, partition, items } of groups.values()) {
+      for (const group of groups.values()) {
+        const { header, items } = group;
+        markCard(group);
         flowControl(header.root, order);
-        items.forEach((item, offset) => flowItem(item, order + 1 + offset, true, partition));
+        items.forEach((item, offset) => flowItem(item, order + 1 + offset));
         order += stride;
       }
-      ungrouped.forEach((item, offset) => flowItem(item, order + offset, true));
-      trailing.forEach((item, offset) => flowItem(item, order + stride + offset, true));
+      if (groups.size) flowControl(divider, order - 2);
+      else divider.remove();
+      if (heading) {
+        const position =
+          (heading as HTMLElement).style.position ||
+          doc.defaultView?.getComputedStyle?.(heading).position;
+        flowItem(heading, order - 1, position !== 'sticky');
+        markMember(heading);
+      }
+      function ungroupedItem(item: Element, order: number) {
+        flowItem(item, order);
+        markMember(item);
+      }
+      ungrouped.forEach((item, offset) => ungroupedItem(item, order + offset));
+      trailing.forEach((item, offset) => ungroupedItem(item, order + stride + offset));
     }
 
     function renderOrdinary(
@@ -713,14 +1251,25 @@ export function createPartitionsUi(doc: Document): RendererModule {
         if (!item) continue;
         const group = groupFor(item);
         if (group) group.items.push(item);
-        else if (slot.nextSibling !== item) list.insertBefore(item, slot.nextSibling);
-        setAttr(item, collapsedAttribute, group?.partition.collapsed ? '' : null);
+        else {
+          if (slot.nextSibling !== item) list.insertBefore(item, slot.nextSibling);
+          markMember(item);
+        }
       }
       const ordered: Element[] = [toolbar];
       for (const entry of groups.values()) {
+        markCard(entry);
         ordered.push(entry.header.root, ...entry.items);
       }
-      let before: Node | null = orderedSlots[0] ?? null;
+      if (groups.size) ordered.push(divider);
+      else divider.remove();
+      const heading = [...list.childNodes].find(
+        (item): item is Element =>
+          item.nodeType === 1 &&
+          !(item as Element).matches(own) &&
+          projectsHeading(item as Element),
+      );
+      let before: Node | null = heading ?? orderedSlots[0] ?? null;
       for (const item of ordered.reverse()) {
         place(item, before);
         before = item;
@@ -756,9 +1305,12 @@ export function createPartitionsUi(doc: Document): RendererModule {
       else renderOrdinary(groups, groupFor);
       const disabled = rows.size === 0;
       if (manage.disabled !== disabled) manage.disabled = disabled;
-      if (!assignment.hidden) assignmentOptions();
+      if (!assignment.hidden && !savingAssignment && !assignmentOptions()) closeAssignment();
+      const total = String(groups.size);
+      if (count.textContent !== total) count.textContent = total;
       const message = error ? '无法保存分区，已恢复' : '';
       if (status.textContent !== message) status.textContent = message;
+      syncMenu(state);
     }
 
     return {
@@ -766,13 +1318,16 @@ export function createPartitionsUi(doc: Document): RendererModule {
       list,
       isVirtualized,
       render,
+      syncMenu,
       close() {
         events.abort();
+        menuView?.close();
         for (const [item, entry] of rows) release(item, entry);
         for (const item of flowItems.keys()) releaseFlowItem(item);
         if (isVirtualized) setAttr(list, flowAttribute, null);
         for (const entry of headers.values()) entry.close();
         toolbar.remove();
+        divider.remove();
       },
     };
   }
@@ -804,7 +1359,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
       view.render(state, items, store?.error ?? false);
     } finally {
       syncing = false;
-      observer?.takeRecords();
+      if (observer?.takeRecords().length) view?.syncMenu();
     }
   }
 
@@ -834,6 +1389,8 @@ export function createPartitionsUi(doc: Document): RendererModule {
     observerSyncs = 0;
     style?.remove();
     style = undefined;
+    kitStyle?.remove();
+    kitStyle = undefined;
     view?.close();
     view = undefined;
     store = undefined;
@@ -855,15 +1412,23 @@ export function createPartitionsUi(doc: Document): RendererModule {
       };
       style = node('style', css);
       style.setAttribute('data-aether-ui', 'partition-styles');
-      doc.documentElement.append(style);
+      const styleParent = doc.head ?? doc.documentElement;
+      if (!doc.querySelector(uiKitStyle)) {
+        kitStyle = node('style', AETHER_UI_CSS);
+        kitStyle.setAttribute('data-aether-ui', 'ui-kit-styles');
+        styleParent.append(kitStyle);
+      }
+      styleParent.append(style);
       const Observer = doc.defaultView?.MutationObserver;
       if (Observer) {
         observer = new Observer((changes) => {
+          view?.syncMenu();
           if (
-            changes.some(({ type, target, addedNodes, removedNodes }) => {
+            changes.some(({ type, target, attributeName, addedNodes, removedNodes }) => {
               if (view?.container.isConnected && !view.container.contains(target)) return false;
               if (target.nodeType === 1 && (target as Element).closest(own)) return false;
-              if (type === 'attributes') return true;
+              if (type === 'attributes')
+                return attributeName !== null && sidebarProjectAttributes.includes(attributeName);
               return [...addedNodes, ...removedNodes].some(
                 (node) => node.nodeType === 1 && !(node as Element).matches(own),
               );
@@ -875,7 +1440,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
           subtree: true,
           childList: true,
           attributes: true,
-          attributeFilter: sidebarProjectAttributes,
+          attributeFilter: [...new Set([...sidebarProjectAttributes, ...menuAttributes])],
         });
       }
     }

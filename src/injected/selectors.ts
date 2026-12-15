@@ -57,7 +57,24 @@ const menuRoles = [
   "[role='menuitemradio']",
   "[role='menuitemcheckbox']",
 ];
-const menuContext = [...menuRoles, "[role='listbox']", "[role='tooltip']", 'label'];
+const radixMenuRoots = [
+  '[data-radix-menu-content]',
+  '[data-radix-dropdown-menu-content]',
+  '[data-radix-context-menu-content]',
+];
+export const sidebarActionMenus = [menuRoles[0], ...radixMenuRoots].join(', ');
+export const sidebarActionItems = [...menuRoles.slice(1), '[data-radix-collection-item]'].join(
+  ', ',
+);
+export const sidebarActionTriggers =
+  "[aria-haspopup='menu'], [data-testid='project-header-actions'], [data-testid*='conversation-actions'], [data-testid*='conversation-row-actions'], [data-testid*='more-actions'], [data-testid*='more-options']";
+const menuContext = [
+  ...menuRoles,
+  ...radixMenuRoots,
+  "[role='listbox']",
+  "[role='tooltip']",
+  'label',
+];
 const controlContext = [
   ...menuContext,
   "[role='combobox']",
@@ -112,9 +129,33 @@ const controlLabels = new Set(
     'Themes',
   ].map((label) => label.toLowerCase()),
 );
+const sidebarMenuLabels = new Set([
+  'rename',
+  'split',
+  'split right',
+  'split left',
+  'split down',
+  'split up',
+  'open in split',
+  'open in new window',
+  'pin',
+  'unpin',
+  'archive',
+  'unarchive',
+  'duplicate',
+  'delete',
+  'remove',
+  'copy title',
+  'copy path',
+  'reveal in finder',
+  'add to group',
+  'move to group',
+  'remove from group',
+]);
 
 export function isI18nLabelInScope(element: Element, label: string) {
   const text = label.trim().toLowerCase();
+  if (sidebarMenuLabels.has(text) && isSidebarProjectTitle(element)) return false;
   if (menuLabels.has(text)) return element.closest(menuSelector) !== null;
   if (controlLabels.has(text)) return element.closest(controlSelector) !== null;
   return true;
@@ -124,6 +165,7 @@ const conversationRows =
   "[data-testid='conversation-row-sidebar'], [data-testid='conversation-row-history']";
 const conversationActions = [
   ...menuRoles,
+  ...radixMenuRoots,
   "[role='tooltip']",
   "[aria-haspopup='menu']",
   "[data-testid*='actions']",
@@ -200,9 +242,57 @@ export function findTitlebar(root: Pick<ParentNode, 'querySelector'> = document)
   return findAnchor(root, titlebars);
 }
 
-export function findTitlebarActions(root: Pick<ParentNode, 'querySelector'> = document) {
-  const explicit = findAnchor(root, titlebarActions);
-  return explicit ?? findTitlebar(root)?.querySelector('.titlebar-right') ?? null;
+type TitlebarViewport = Partial<Pick<Document, 'defaultView' | 'querySelectorAll'>>;
+
+export function* visibleTitlebarButtons(
+  root: TitlebarViewport,
+  inRegion: (rect: DOMRect, viewportWidth: number) => boolean,
+) {
+  const win = root.defaultView;
+  if (!win || !(win.innerWidth > 0) || !root.querySelectorAll) return;
+  for (const button of root.querySelectorAll(
+    "button, [role='button'], input[type='button'], input[type='submit']",
+  )) {
+    const rect = button.getBoundingClientRect?.();
+    if (!rect || !inRegion(rect, win.innerWidth)) continue;
+    if (button.closest("[data-aether-ui], [hidden], [aria-hidden='true']")) continue;
+    const style = win.getComputedStyle?.(button);
+    if (style?.display === 'none' || style?.visibility === 'hidden' || style?.opacity === '0')
+      continue;
+    if (button.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false)
+      continue;
+    yield { button, rect };
+  }
+}
+
+export function findTitlebarActions(
+  root: Pick<ParentNode, 'querySelector'> & TitlebarViewport = document,
+) {
+  const explicit =
+    findAnchor(root, titlebarActions) ?? findTitlebar(root)?.querySelector('.titlebar-right');
+  if (explicit) return explicit;
+  const win = root.defaultView;
+  if (!win?.getComputedStyle) return null;
+  const controls = visibleTitlebarButtons(
+    root,
+    (rect, width) =>
+      rect.top >= 0 &&
+      rect.bottom <= 60 &&
+      rect.height >= 16 &&
+      rect.height <= 48 &&
+      rect.width >= 16 &&
+      rect.right >= width - 260,
+  );
+  for (const { button } of [...controls].sort((a, b) => b.rect.right - a.rect.right)) {
+    for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+      const rect = parent.getBoundingClientRect();
+      if (rect.height > 60 || rect.width >= win.innerWidth * 0.75) continue;
+      const { display, flexDirection } = win.getComputedStyle(parent);
+      if ((display === 'flex' || display === 'inline-flex') && !flexDirection?.startsWith('column'))
+        return parent;
+    }
+  }
+  return null;
 }
 
 const composerTelemetry = [
@@ -857,10 +947,22 @@ const projectLinkSelector = 'a[href]';
 const projectUuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const projectRoute = /(?:^|\/)(?:p|projects?)\/([^/]+)(?:\/|$)/i;
 const conversationRoute = /(?:^|\/)(?:c|conversations?|cascade)(?:\/|$)/i;
-const sidebarConversationRows =
-  "[data-testid='conversation-row-sidebar'], [data-testid='conversation-row-history']";
+export const sidebarConversationRows = conversationRows;
 export const sidebarSectionHeaders =
   "[data-testid='section-header'], [data-sidebar-section-drop-id='main-section-header'], [data-sidebar-section-drop-id='standalone']";
+export const sidebarProjectsHeading = "[data-sidebar-section-drop-id='main-section-header']";
+export const sidebarDensityRoots = ["[data-testid='sidebar']", ...sidebarContainers].join(', ');
+export const sidebarDensityProjectRows = [
+  ...projectItems.filter((selector) => !selector.includes('container')),
+  '[data-project-card]',
+].join(', ');
+export const sidebarDensitySections = [
+  "[data-testid='section-header']",
+  "[data-testid='sidebar-project-list']",
+  "[data-testid='sidebar-projects']",
+  "[data-testid='sidebar-workspace-list']",
+  "[data-testid='conversation-list-sidebar']",
+].join(', ');
 export const sidebarProjectAttributes = [
   'data-testid',
   'role',
@@ -975,6 +1077,26 @@ export function getSidebarProjectLabel(item: Element) {
     item.getAttribute('data-project-label')?.trim() ||
     item.querySelector('[data-project-label]')?.getAttribute('data-project-label')?.trim()
   );
+}
+
+function isSidebarProjectTitle(element: Element) {
+  if (element.closest(`${sidebarActionMenus}, ${sidebarActionItems}, ${sidebarActionTriggers}`))
+    return false;
+  if (element.closest("[data-testid='project-name'], [data-testid='workspace-name']")) return true;
+  const row = element.closest(projectItemSelector);
+  if (row && !element.closest(sidebarConversationRows)) return true;
+  const link = element.closest(projectLinkSelector);
+  return !!link && !!link.closest(sidebarDensityRoots) && !!projectIdFromLink(link);
+}
+
+export function getSidebarConversationProjectKeys(row: Element): string[] {
+  const link = row.matches('a[href]') ? row : row.querySelector('a[href]');
+  const href = link?.getAttribute('href');
+  const query = href ? URL.parse(href, 'https://aether.invalid')?.searchParams : undefined;
+  return [
+    ...projectIdentityAttributes.map((name) => row.getAttribute(name)?.trim()),
+    ...['project', 'projectId', 'project_id'].map((name) => query?.get(name)?.trim()),
+  ].filter(isSafePartitionKey);
 }
 
 const homeSurfaces = [

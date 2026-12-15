@@ -5,10 +5,12 @@ import {
   ACTIVITY_HOLD_MS,
   ACTIVITY_SLEEP_MS,
   clampMascotRatio,
+  createRippleField,
   deriveActivityPhase,
   hasActiveRipples,
   resolveDualMascotPositions,
   rippleFieldIntensity,
+  shouldEmitMoveRipple,
   stepRipples,
   type ActivitySignals,
   type ActivityState,
@@ -58,6 +60,44 @@ test('ripples expand and decay to zero deterministically without mutating impuls
   assert.equal(hasActiveRipples(ripples, 3000), false);
   assert.deepEqual(stepRipples(ripples, 3000), []);
   assert.equal(rippleFieldIntensity(600, 30, ripples, 3000), 0);
+});
+
+test('the two ripple crests travel outward with ease-out and fade over time', () => {
+  const ripple = { x: 0, y: 0, startedAt: 0, strength: 0.8, maxRadius: 200 };
+  function sample(now: number) {
+    const intensity = createRippleField([ripple], now);
+    return Array.from({ length: 240 }, (_, distance) => intensity(distance, 0));
+  }
+  const early = sample(300);
+  const middle = sample(600);
+  const late = sample(900);
+  const peak = (values: number[]) => values.indexOf(Math.max(...values));
+  const peaks = middle.flatMap((value, distance) =>
+    value > (middle[distance - 1] ?? 0) && value > (middle[distance + 1] ?? 0) ? [distance] : [],
+  );
+  assert.equal(peaks.length, 2);
+  assert.equal(peaks[1], peak(middle));
+  assert.ok((peaks[1] ?? 0) - (peaks[0] ?? 0) >= 30);
+  const firstAdvance = peak(middle) - peak(early);
+  const secondAdvance = peak(late) - peak(middle);
+  assert.ok(firstAdvance > secondAdvance && secondAdvance > 0);
+  assert.ok(Math.max(...early) > Math.max(...middle) && Math.max(...middle) > Math.max(...late));
+  assert.equal(createRippleField([ripple, ripple], 0)(0, 0), 1);
+  assert.equal(createRippleField([ripple], 1500)(200, 0), 0);
+  assert.equal(hasActiveRipples([ripple], 1499), true);
+  assert.equal(hasActiveRipples([ripple], 1500), false);
+});
+
+test('move ripples require both elapsed cooldown and displacement from the last impulse', () => {
+  assert.equal(shouldEmitMoveRipple(0, 0, 0, 0, -Infinity, 0), true);
+  assert.equal(shouldEmitMoveRipple(0, 0, 100, 0, 10, 189), false);
+  assert.equal(shouldEmitMoveRipple(0, 0, 31.9, 0, 10, 190), false);
+  assert.equal(shouldEmitMoveRipple(0, 0, -32, 0, 10, 190), true);
+  assert.equal(shouldEmitMoveRipple(0, 0, 24, 24, 10, 200), true);
+  assert.equal(shouldEmitMoveRipple(2, 3, 5, 7, 10, 59, 5, 50), false);
+  assert.equal(shouldEmitMoveRipple(2, 3, 5, 7, 10, 60, 5, 50), true);
+  assert.equal(shouldEmitMoveRipple(0, 0, Infinity, 0, -Infinity, 0), false);
+  assert.equal(shouldEmitMoveRipple(0, NaN, 32, 0, 0, 180), false);
 });
 
 test('effects config and mascot placement honor their lower and upper bounds', () => {

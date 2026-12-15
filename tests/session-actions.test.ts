@@ -8,6 +8,7 @@ import {
   getUserStepIndex,
 } from '../src/injected/selectors.ts';
 import { createSessionActions } from '../src/injected/session-actions.ts';
+import { createTelemetryUi } from '../src/injected/telemetry-ui.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { BINDING, decodeRequest, type RpcRequest } from '../src/shared/protocol.ts';
 import { EMPTY_QUOTA } from '../src/shared/telemetry.ts';
@@ -59,7 +60,9 @@ function fixture(t: TestContext) {
   const calls: { name: string; args: unknown[] }[] = [];
   const log = (name: string, ...args: unknown[]) => calls.push({ name, args });
   const conversationService = {
-    forkConversation(...args: unknown[]) {
+    forkConversation(
+      ...args: unknown[]
+    ): { newCascadeId: string; newProjectId: string } | Promise<never> {
       assert.equal(this, conversationService);
       log('fork', ...args);
       return { newCascadeId: forkId, newProjectId: 'project-1' };
@@ -127,7 +130,7 @@ function fixture(t: TestContext) {
   function click(marker: string, text?: string) {
     const node = ui(marker);
     const control = text
-      ? node?.querySelectorAll('button').find((button) => button.textContent === text)
+      ? node?.querySelectorAll('button').find((button) => button.innerText === text)
       : node;
     assert.ok(control, `${marker} ${text ?? ''}`);
     control.click();
@@ -173,7 +176,7 @@ function fixture(t: TestContext) {
 
 test('injects a distinct branch action alongside native actions and telemetry and forks once', async (t) => {
   const f = fixture(t);
-  assert.equal(f.ui('branch-action')?.textContent, '分支会话');
+  assert.equal(f.ui('branch-action')?.innerText, '分支会话');
   assert.equal(f.ui('branch-action')?.parentElement, f.response);
   assert.equal(f.nativeAction.parentElement, f.response);
   assert.equal(f.footer.parentElement, f.response);
@@ -188,6 +191,58 @@ test('injects a distinct branch action alongside native actions and telemetry an
     { name: 'rename', args: [forkId, 'Original title (分支)'] },
     { name: 'navigate', args: [forkId, 'project-1'] },
   ]);
+});
+
+test('shows the fork loading state and disables other actions until a failed request settles', async (t) => {
+  const f = fixture(t);
+  let rejectFork: (error: Error) => void = () => {};
+  const pending = new Promise<never>((_resolve, reject) => {
+    rejectFork = reject;
+  });
+  f.conversationService.forkConversation = (...args) => {
+    f.log('fork', ...args);
+    return pending;
+  };
+  const branch = f.click('branch-action');
+  assert.equal(branch.getAttribute('data-variant'), 'ghost');
+  assert.equal(branch.getAttribute('data-loading'), 'true');
+  assert.equal(branch.getAttribute('aria-busy'), 'true');
+  assert.equal(branch.disabled, false);
+  assert.equal(branch.querySelector('.aether-spinner')?.hidden, false);
+  assert.equal(f.ui('edit-action')?.disabled, true);
+  f.click('branch-action');
+  await until(() => f.calls.length > 0);
+  rejectFork(new Error('fork unavailable'));
+  await until(() => !!f.ui('session-toast'));
+  assert.equal(f.calls.length, 1);
+  assert.equal(branch.getAttribute('data-loading'), null);
+  assert.equal(branch.getAttribute('aria-disabled'), null);
+  assert.equal(branch.querySelector('.aether-spinner')?.hidden, true);
+  assert.equal(f.ui('edit-action')?.disabled, false);
+});
+
+test('shares one UI kit stylesheet with telemetry through either module lifecycle', (t) => {
+  const f = fixture(t);
+  const telemetry = createTelemetryUi(f.document);
+  const shared = () => f.doc.querySelectorAll('style[data-aether-ui="ui-kit-style"]');
+  const initial = shared()[0];
+  assert.match(initial?.textContent ?? '', /aether-button/);
+  telemetry.mount(f.state(), {
+    document: f.document,
+    bridge: f.bridge,
+    listFonts: async () => [],
+    refreshAssets: async () => {},
+    refreshQuota: async () => EMPTY_QUOTA,
+  });
+  t.after(telemetry.unmount);
+  assert.deepEqual(shared(), [initial]);
+  f.session.update(f.state(false, false));
+  assert.deepEqual(shared(), [initial]);
+  f.session.update(f.state());
+  telemetry.unmount();
+  assert.deepEqual(shared(), [initial]);
+  f.session.unmount();
+  assert.equal(shared().length, 0);
 });
 
 test('promotes subagent conversations through a side question, cleans up, and preserves an existing suffix', async (t) => {
@@ -538,6 +593,44 @@ test('edits in place, restores the original node on cancel, then reverts convers
   assert.equal(f.content.hidden, false);
 });
 
+test('shows the resend loading state and restores the form when revert fails', async (t) => {
+  const f = fixture(t);
+  let rejectRevert: (error: Error) => void = () => {};
+  const pending = new Promise<void>((_resolve, reject) => {
+    rejectRevert = reject;
+  });
+  f.stepHandler.revertToIndex = (...args) => {
+    f.log('revert', ...args);
+    return pending;
+  };
+  f.click('edit-action');
+  const field = f.area() as unknown as HTMLTextAreaElement;
+  assert.equal(field.className, 'aether-input');
+  const submit = f.click('edit-inline', '重发');
+  assert.equal(submit.getAttribute('data-variant'), 'primary');
+  assert.equal(submit.getAttribute('aria-busy'), 'true');
+  assert.equal(submit.querySelector('.aether-spinner')?.hidden, false);
+  assert.equal(f.ui('branch-action')?.disabled, true);
+  assert.equal(field.readOnly, true);
+  assert.equal(f.click('edit-inline', '取消').disabled, true);
+  f.key('Escape');
+  f.key('Enter', { metaKey: true });
+  assert.ok(f.ui('edit-inline'));
+
+  rejectRevert(new Error('revert unavailable'));
+  await until(() => !!f.ui('session-toast'));
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['revert'],
+  );
+  assert.equal(submit.getAttribute('aria-busy'), null);
+  assert.equal(submit.querySelector('.aether-spinner')?.hidden, true);
+  assert.equal(field.readOnly, false);
+  assert.equal(f.ui('branch-action')?.disabled, false);
+  f.click('edit-inline', '取消');
+  assert.equal(f.ui('edit-inline'), null);
+});
+
 test('blocks opening and submitting edits while streaming or running tools, and rejects blank text alone', (t) => {
   const f = fixture(t);
   const spinner = f.element('span', 'status-loading-spinner');
@@ -575,7 +668,10 @@ test('retains failed resend with attachments, restores above the composer, and r
   await until(() => f.ui('edit-draft-banner') !== null);
   assert.equal(f.content.hidden, false);
   assert.equal(f.ui('edit-draft-banner')?.nextSibling, f.composer);
-  f.click('edit-draft-banner', '恢复未发送的修改');
+  assert.equal(
+    f.click('edit-draft-banner', '恢复未发送的修改').getAttribute('data-variant'),
+    'secondary',
+  );
   assert.equal(f.area().value, 'Recovered text');
   f.key('Escape');
   await until(() => f.ui('edit-draft-banner') !== null);
@@ -598,7 +694,7 @@ test('discarding a draft or disabling editing clears the recovery banner and its
   f.click('edit-action');
   f.key('Enter', { metaKey: true });
   await until(() => !!f.ui('edit-draft-banner'));
-  f.click('edit-draft-banner', '丢弃');
+  assert.equal(f.click('edit-draft-banner', '丢弃').getAttribute('data-variant'), 'danger');
   assert.equal(f.ui('edit-draft-banner'), null);
   f.click('edit-action');
   f.key('Enter', { metaKey: true });

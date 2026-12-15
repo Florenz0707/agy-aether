@@ -129,7 +129,9 @@ function startRenderer(host: Window) {
     }
     mounted = true;
 
-    if (config.telemetry.enabled && config.telemetry.showQuotaRing) startQuotaPolling();
+    const { telemetry } = config;
+    if (telemetry.enabled && (telemetry.showQuota5h || telemetry.showQuotaWeekly))
+      startQuotaPolling();
     else stopQuotaPolling();
     if (!partitionsRequested && !m2.partitions && config.workflow.projectPartitions) {
       partitionsRequested = true;

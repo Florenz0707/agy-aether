@@ -320,6 +320,70 @@ test('preserves conversation and project titles while localizing separate sideba
   engine.unmount();
 });
 
+test('localizes newly opened sidebar menus and preserves matching conversation and project names', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const labels = {
+    Rename: '重命名',
+    Split: '分屏打开',
+    Pin: '置顶',
+    Unpin: '取消置顶',
+    Delete: '删除',
+    Archive: '归档',
+    Duplicate: '复制',
+  };
+  const sidebar = doc.createElement('div');
+  sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
+  doc.body.append(sidebar);
+  const cases = Object.entries(labels).flatMap(([label, translation]) =>
+    (
+      [
+        ['project-header-container', 'project-name', 'menu'],
+        ['conversation-row-sidebar', 'conversation-title', 'menuitem'],
+      ] as const
+    ).map(([rowId, titleId, role]) => {
+      const row = doc.createElement('div');
+      row.setAttribute('data-testid', rowId);
+      const title = doc.createElement('span');
+      title.setAttribute('data-testid', titleId);
+      title.setAttribute('title', label);
+      title.append(doc.createTextNode(label));
+      row.append(title);
+      sidebar.append(row);
+
+      const menu = doc.createElement('div');
+      menu.setAttribute('role', role);
+      const action = doc.createElement('span');
+      action.setAttribute('aria-label', label);
+      action.append(doc.createTextNode(label));
+      menu.append(action);
+      return { row, role, title, menu, action, label, translation };
+    }),
+  );
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+
+  for (const { row, menu } of cases) {
+    row.append(menu);
+    dom.mutation({ type: 'childList', target: row, addedNodes: [menu] });
+  }
+  dom.deliver();
+  dom.flushFrame();
+  for (const { role, title, action, label, translation } of cases) {
+    assert.equal(action.innerText, translation, `${role}: ${label}`);
+    assert.equal(action.getAttribute('aria-label'), translation);
+    assert.equal(title.innerText, label);
+    assert.equal(title.getAttribute('title'), label);
+  }
+
+  engine.unmount();
+  for (const { action, label } of cases) {
+    assert.equal(action.innerText, label);
+    assert.equal(action.getAttribute('aria-label'), label);
+  }
+});
+
 test('scopes ambiguous text and attributes to menus or controls and restores them on scope changes', () => {
   const dom = rendererDom();
   const { doc } = dom;

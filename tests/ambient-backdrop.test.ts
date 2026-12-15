@@ -8,7 +8,7 @@ import { rendererDom } from './renderer-dom-stub.ts';
 
 function fixture() {
   const dom = rendererDom();
-  Object.assign(dom.window, { getComputedStyle: () => ({ color: '#6073b0' }) });
+  Object.assign(dom.window, { getComputedStyle: () => ({ color: 'rgb(0, 0, 0)' }) });
   dom.window.history.replaceState({}, '', '/?project=1234');
   const home = dom.doc.createElement('div');
   home.setAttribute('data-testid', 'overview-panel-host');
@@ -35,8 +35,8 @@ function fixture() {
     mount,
     glow: () => dom.doc.querySelector('[data-aether-ui="ambient-glow"]'),
     canvas: () => dom.doc.querySelector('[data-aether-ui="ambient-ripple"]'),
-    pointer(target = pane, type: 'pointermove' | 'pointerdown' = 'pointerdown') {
-      assert.equal(dom.pointer(target, type).defaultPrevented, false);
+    pointer(target = pane, type: 'pointermove' | 'pointerdown' = 'pointerdown', x = 100, y = 110) {
+      assert.equal(dom.pointer(target, type, x, y).defaultPrevented, false);
     },
     close() {
       module.unmount();
@@ -52,13 +52,19 @@ test('switches from the configured Home backdrop to the conversation ripple and 
   assert.ok(f.activity.getSnapshot().isHome);
   assert.equal(f.activity.getSnapshot().surface, f.home);
   assert.equal(f.glow()?.parentNode, f.home);
-  assert.match(f.glow()?.style.cssText ?? '', /z-index:-1/);
+  assert.match(f.glow()?.style.cssText ?? '', /z-index:-2/);
   assert.match(f.glow()?.style.cssText ?? '', /pointer-events:none/);
   assert.equal(f.home.getAttribute('data-aether-ambient-surface'), '');
-  assert.ok(f.doc.querySelector('[data-aether-ui="ambient-backdrop"]'));
-  assert.equal(f.glow()?.style.background.match(/radial-gradient/g)?.length, 2);
-  assert.match(f.glow()?.style.background ?? '', /light-dark\(/);
-  assert.equal(Number(f.glow()?.style.opacity), 0.7 * 0.36);
+  const css = f.doc.querySelector('[data-aether-ui="ambient-backdrop"]')?.textContent ?? '';
+  assert.equal(css.match(/radial-gradient/g)?.length, 3);
+  assert.equal(css.match(/light-dark\(/g)?.length, 3);
+  assert.match(css, /animation-play-state: paused/);
+  assert.deepEqual(
+    f.glow()?.children.map((orb) => orb.getAttribute('data-orb')),
+    ['indigo', 'cyan', 'lavender'],
+  );
+  assert.equal(f.glow()?.getAttribute('data-drifting'), '');
+  assert.equal(Number(f.glow()?.style.opacity), 0.7);
   assert.equal(f.canvas()?.parentNode, f.home);
   assert.equal(f.canvas()?.width, 800);
   assert.equal(f.canvas()?.height, 600);
@@ -121,6 +127,51 @@ test('falls back to rectangles when the canvas context has no fillText', (t) => 
   assert.equal(context.glyphs.length, 0);
 });
 
+test('applies the trigger mode and requires both movement thresholds in the backdrop', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const register = t.mock.method(f.home, 'addEventListener');
+  const remove = t.mock.method(f.home, 'removeEventListener');
+  const state = f.mount({ rippleTrigger: 'click-only' });
+  assert.deepEqual(
+    register.mock.calls.map(({ arguments: [name] }) => name),
+    ['pointerdown'],
+  );
+  f.pointer(f.pane, 'pointermove');
+  assert.equal(f.frames.size, 0);
+  f.pointer();
+  assert.equal(f.frames.size, 1);
+  f.flushFrame(1500);
+  assert.equal(f.frames.size, 0);
+
+  f.module.update({
+    ...state,
+    config: {
+      ...state.config,
+      effects: { ...state.config.effects, rippleTrigger: 'click-and-move' },
+    },
+  });
+  f.pointer(f.pane, 'pointermove');
+  assert.equal(f.frames.size, 1);
+  f.setTime(1679);
+  f.pointer(f.pane, 'pointermove', 200, 110);
+  f.setTime(1680);
+  f.pointer(f.pane, 'pointermove', 131, 110);
+  f.flushFrame(3000);
+  assert.equal(f.frames.size, 0);
+  f.pointer(f.pane, 'pointermove', 132, 110);
+  assert.equal(f.frames.size, 1);
+  assert.deepEqual(
+    register.mock.calls.map(({ arguments: [name] }) => name),
+    ['pointerdown', 'pointermove'],
+  );
+  f.module.update(state);
+  assert.ok(remove.mock.calls.some(({ arguments: [name] }) => name === 'pointermove'));
+  f.flushFrame(4500);
+  f.pointer(f.pane, 'pointermove', 200, 110);
+  assert.equal(f.frames.size, 0);
+});
+
 test('ripples stop at zero and suspension removes listeners and cancels queued frames immediately', (t) => {
   const f = fixture();
   t.after(f.close);
@@ -163,12 +214,15 @@ test('ripples stop at zero and suspension removes listeners and cancels queued f
   assert.equal(f.frames.size, 0);
   assert.equal(f.canvas(), null);
   assert.ok(f.glow());
+  assert.equal(f.glow()?.getAttribute('data-drifting'), null);
   f.pointer();
   assert.equal(f.frames.size, 0);
   f.setHidden(false);
+  assert.equal(f.glow()?.getAttribute('data-drifting'), '');
 
   f.pointer();
   f.setFocus(false);
+  assert.equal(f.glow()?.getAttribute('data-drifting'), null);
   assert.equal(f.canvas(), null);
   assert.equal(f.frames.size, 0);
   f.setFocus(true);
@@ -176,6 +230,7 @@ test('ripples stop at zero and suspension removes listeners and cancels queued f
 
   f.pointer();
   f.setReducedMotion(true);
+  assert.equal(f.glow()?.getAttribute('data-drifting'), null);
   assert.equal(f.canvas(), null);
   assert.equal(f.frames.size, 0);
   f.setReducedMotion(false);
@@ -193,4 +248,41 @@ test('ripples stop at zero and suspension removes listeners and cancels queued f
   );
   f.pointer();
   assert.equal(f.frames.size, 0);
+});
+
+test('scales the aurora smoothly and shifts fading ripples from indigo toward cyan', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const state = f.mount({ ambientIntensity: 100 });
+  const glow = f.glow();
+  assert.equal(glow?.style.opacity, '1');
+  f.module.update({
+    ...state,
+    config: { ...state.config, effects: { ...state.config.effects, ambientIntensity: 25 } },
+  });
+  assert.equal(f.glow(), glow);
+  assert.equal(glow?.style.opacity, '0.25');
+
+  Object.assign(f.window, { getComputedStyle: () => ({ color: 'rgb(255, 255, 255)' }) });
+  const context = f.canvas()?.canvasContext;
+  assert.ok(context);
+  f.pointer();
+  f.flushFrame(40);
+  const earlyColor = context.fillStyle;
+  const earlyAlpha = Math.max(...context.glyphs.map(({ alpha }) => alpha));
+  assert.match(earlyColor, /^hsla\(22\d, 80%/);
+  context.glyphs.length = 0;
+  f.flushFrame(650);
+  assert.match(context.fillStyle, /^hsla\(19\d, 80%/);
+  assert.ok(context.glyphs.length);
+  assert.ok(Math.max(...context.glyphs.map(({ alpha }) => alpha)) < earlyAlpha);
+  f.flushFrame(1500);
+  assert.equal(f.frames.size, 0);
+
+  f.module.update({
+    ...state,
+    config: { ...state.config, effects: { ...state.config.effects, ambientIntensity: 0 } },
+  });
+  assert.equal(f.glow(), null);
+  assert.ok(f.canvas());
 });
