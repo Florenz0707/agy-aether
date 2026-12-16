@@ -76,6 +76,7 @@
   - [docs/m1-plan.md](docs/m1-plan.md) — M1 详细执行计划与子切片验收矩阵
   - [docs/m3-plan.md](docs/m3-plan.md) — M3 详细执行计划与子切片验收矩阵
   - [docs/m4-plan.md](docs/m4-plan.md) — M4 详细执行计划与子切片验收矩阵
+  - [docs/m5-plan.md](docs/m5-plan.md) — M5 详细执行计划与子切片验收矩阵（热重载、遥测与自定义、聊天增强、模型选择器、平滑光标、桌宠 2.0）
 
 ### 4.2 `CHANGE.md` 与版本号自动确定规范
 

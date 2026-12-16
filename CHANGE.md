@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 文档
+
+- 新增 [docs/m5-plan.md](docs/m5-plan.md)（M5 详细执行计划），拆解 M5.1–M5.6 六个独立切片（全链路热重载重构、单次聊天遥测修复与自定义、侧栏与聊天工作流增强、2D 模型选择器与独立思考强度滑块、阻尼平滑光标、桌宠 2.0），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
+
 ---
 
 ## [v0.2.0] - 2026-12-16
