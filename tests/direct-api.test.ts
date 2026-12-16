@@ -393,7 +393,10 @@ test('run_command confines writes to the workspace or fails closed when the OS s
   if (existsSync(created)) {
     assert.equal(readFileSync(created, 'utf8'), 'local');
     assert.deepEqual(tools.touchedFiles(), ['created.txt']);
-    assert.match(result.output, /denied|not permitted|read-only|no such file/i);
+    assert.match(
+      result.output,
+      /denied|not permitted|read-only|no such file|directory nonexistent/i,
+    );
   } else {
     assert.match(
       result.output,
