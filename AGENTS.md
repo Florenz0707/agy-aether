@@ -30,8 +30,10 @@
 2. **禁止擅自 Git 写操作**：
    - **未经用户明确授权**，严禁执行 `git commit`、`git merge`、`git rebase`、`git push`、`git tag` 或覆盖/丢弃用户未提交改动。
    - 每次任务开始必须实时核对 `git status -sb && git branch -vv && git worktree list`。
-3. **多代理分工**：
+3. **多代理分工与项目规范 Skill**：
    - 遵循 [.agents/skills/codex-delegation/SKILL.md](.agents/skills/codex-delegation/SKILL.md)：主代理负责规划、纯文档、Git 管理与独立审校；Codex CLI 仅在隔离 worktree `/tmp/codex-wt/agy-aether` 内实施实质性代码与测试改动。
+   - 所有提交必须遵循 Conventional Commits（`<type>(<scope>)[!]: <subject>`），以便按 [docs/versioning.md](docs/versioning.md) 自动推导版本号。
+   - 涉及渲染端前端界面、控件、通知、侧栏、聊天栏或宿主样式覆盖的改动，必须先遵循 [.agents/skills/aether-ui-standards/SKILL.md](.agents/skills/aether-ui-standards/SKILL.md)。
 
 ---
 
@@ -69,12 +71,13 @@
   - [docs/architecture.md](docs/architecture.md) — 系统总体架构与分层模块设计
   - [docs/workflow.md](docs/workflow.md) — 核心业务流程、数据流与边界降级
   - [docs/roadmap.md](docs/roadmap.md) — 里程碑执行计划与验收标准
+  - [docs/versioning.md](docs/versioning.md) — SemVer 2.0.0 与 Conventional Commits 自动定版及发版清单
   - [docs/m1-plan.md](docs/m1-plan.md) — M1 详细执行计划与子切片验收矩阵
   - [docs/m3-plan.md](docs/m3-plan.md) — M3 详细执行计划与子切片验收矩阵
   - [docs/m4-plan.md](docs/m4-plan.md) — M4 详细执行计划与子切片验收矩阵
 
-### 4.2 `CHANGE.md` 更新规范
+### 4.2 `CHANGE.md` 与版本号自动确定规范
 
-- 当前目标版本为 **`v0.1.0`**，状态为 **`未发布`**。
-- 每次改动必须追加记录到 `CHANGE.md` 顶部的未发布分区（按 `新增 / 变更 / 修复 / 文档` 分类）。
-- **当且仅当用户明确宣布发布新版本时**，才汇总未发布改动归档到正式版本号章节，并开启下一版本的未发布分区。
+- 版本号遵循 **SemVer 2.0.0 + Conventional Commits** 自动推导规则，详见 [docs/versioning.md](docs/versioning.md)，**禁止随意指定或提前预设版本号**。
+- 开发期每次改动均须追加记录到 `CHANGE.md` 顶部的 `## [Unreleased]` 分区（按 `新增 / 变更 / 修复 / 文档` 分类），不得修改 `package.json`、`plugin.json` 或 `src/shared/protocol.ts` 中的版本号。
+- **当且仅当用户明确宣布发布新版本时**，按 `docs/versioning.md` 从 `git log <last-tag>..HEAD --no-merges` 自动推导唯一目标版本号，同步更新 3 处版本真源并归档 `CHANGE.md` 后再打 Tag。
