@@ -1,3 +1,5 @@
+import { chat } from './selectors.ts';
+
 export const AETHER_UI_CSS = `
 .aether-ui {
   --aether-ui-bg: var(--background, light-dark(#f6f8fc, #171b24));
@@ -5,12 +7,15 @@ export const AETHER_UI_CSS = `
   --aether-ui-popover: var(--popover, light-dark(#fcfdff, #1c202b));
   --aether-ui-fg: var(--foreground, light-dark(#151926, #eef1f8));
   --aether-ui-muted: var(--muted-foreground, light-dark(#515b72, #a1abc0));
-  --aether-ui-border: var(--border, light-dark(#d7dfed, #3a4255));
-  --aether-ui-accent: var(--primary, light-dark(#4361ee, #91a7ff));
-  --aether-ui-on-accent: var(--primary-foreground, light-dark(#fff, #151926));
-  --aether-ui-danger: light-dark(#b7273d, #fb8895);
+  --aether-ui-border: var(--border, light-dark(#dfe5ef, #353d4e));
+  --aether-ui-accent: light-dark(#6482f6, #9ab7ff);
+  --aether-ui-on-accent: light-dark(#ffffff, #141926);
+  --aether-ui-info: light-dark(#2a8cd8, #7cc4ff);
+  --aether-ui-success: light-dark(#1a9b68, #63d8a3);
+  --aether-ui-warning: light-dark(#c57b14, #f0be63);
+  --aether-ui-danger: light-dark(#cc3d50, #f58a96);
   --aether-ui-track: color-mix(in srgb, var(--aether-ui-muted) 17%, var(--aether-ui-bg));
-  --aether-ui-tint: color-mix(in srgb, var(--aether-ui-accent) 16%, var(--aether-ui-card));
+  --aether-ui-shadow: 0 10px 28px light-dark(#23355b1a, #0005), 0 2px 6px light-dark(#23355b0d, #0003);
   --aether-ui-ease: cubic-bezier(.2, .7, .24, 1);
   color: var(--aether-ui-fg);
   font: 500 12.5px/1.35 system-ui, sans-serif;
@@ -30,27 +35,31 @@ export const AETHER_UI_CSS = `
   position: relative; display: inline-grid; place-items: center;
   min-block-size: 32px; padding: 0 12px; border: 1px solid var(--aether-ui-border);
   border-radius: 8px; background: var(--aether-ui-card); color: var(--aether-ui-fg);
-  box-shadow: 0 1px 3px light-dark(#16223e14, #0005);
+  box-shadow: 0 1px 2px light-dark(#23355b0d, #0003);
   cursor: pointer; transition: background 150ms ease, transform 130ms var(--aether-ui-ease);
 }
 .aether-button[data-size="sm"] { min-block-size: 26px; padding-inline: 9px; }
 .aether-button[data-size="icon"] { inline-size: 32px; padding: 0; }
 .aether-button[data-variant="primary"] {
-  background: var(--aether-ui-accent); color: var(--aether-ui-on-accent); border-color: transparent;
+  background: color-mix(in srgb, var(--aether-ui-fg) 6%, var(--aether-ui-card));
+  color: var(--aether-ui-fg);
+  border-color: color-mix(in srgb, var(--aether-ui-fg) 22%, var(--aether-ui-border));
+  font-weight: 600;
 }
 .aether-button[data-variant="ghost"] { background: transparent; border-color: transparent; box-shadow: none; }
 .aether-button[data-variant="danger"] {
-  color: var(--aether-ui-danger);
-  background: color-mix(in srgb, var(--aether-ui-danger) 11%, var(--aether-ui-card));
+  color: light-dark(#a12d3d, var(--aether-ui-danger));
+  background: color-mix(in srgb, var(--aether-ui-danger) 6%, var(--aether-ui-card));
 }
 .aether-button:enabled:not([data-loading]):hover {
-  background: color-mix(in srgb, var(--aether-ui-accent) 13%, var(--aether-ui-card));
+  background: color-mix(in srgb, var(--aether-ui-fg) 6%, var(--aether-ui-card));
 }
 .aether-button[data-variant="primary"]:enabled:not([data-loading]):hover {
-  background: color-mix(in srgb, var(--aether-ui-accent) 85%, var(--aether-ui-on-accent));
+  background: color-mix(in srgb, var(--aether-ui-fg) 10%, var(--aether-ui-card));
+  border-color: color-mix(in srgb, var(--aether-ui-fg) 30%, var(--aether-ui-border));
 }
 .aether-button[data-variant="danger"]:enabled:not([data-loading]):hover {
-  background: color-mix(in srgb, var(--aether-ui-danger) 20%, var(--aether-ui-card));
+  background: color-mix(in srgb, var(--aether-ui-danger) 9%, var(--aether-ui-card));
 }
 .aether-button:enabled:not([data-loading]):active { transform: scale(.96); }
 .aether-button-label { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
@@ -102,7 +111,7 @@ export const AETHER_UI_CSS = `
 .aether-segmented-option:enabled:hover { color: var(--aether-ui-fg); }
 .aether-segmented-option[aria-checked="true"] {
   background: var(--aether-ui-card); color: var(--aether-ui-fg);
-  box-shadow: 0 1px 4px light-dark(#16223e26, #0006);
+  box-shadow: 0 1px 3px light-dark(#23355b15, #0004);
 }
 
 .aether-select, .aether-combobox { position: relative; display: inline-block; min-inline-size: 148px; }
@@ -111,6 +120,10 @@ export const AETHER_UI_CSS = `
   border: 1px solid var(--aether-ui-border); border-radius: 8px;
   background: var(--aether-ui-bg); color: var(--aether-ui-fg);
 }
+.aether-field-error { color: var(--aether-ui-danger); font-size: 11.5px; margin: 2px 0 0; }
+.aether-field-error[hidden] { display: none; }
+.aether-input[aria-invalid="true"] { border-color: var(--aether-ui-danger); }
+.aether-input[aria-invalid="true"]:focus-visible { outline-color: var(--aether-ui-danger); }
 .aether-input::placeholder, .aether-select-trigger[data-placeholder] { color: var(--aether-ui-muted); }
 .aether-select-trigger {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -133,11 +146,14 @@ export const AETHER_UI_CSS = `
   border: 1px solid var(--aether-ui-border); border-radius: 11px;
   background: var(--aether-ui-popover);
   color: var(--popover-foreground, var(--aether-ui-fg));
-  box-shadow: light-dark(0 12px 30px #16223e24, 0 14px 36px #0009);
+  box-shadow: var(--aether-ui-shadow);
 }
 .aether-listbox[hidden], .aether-combobox-clear[hidden], .aether-spinner[hidden] { display: none; }
 .aether-listbox-option { padding: 7px 8px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
-.aether-listbox-option[aria-selected="true"] { background: var(--aether-ui-tint); }
+.aether-listbox-option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--aether-ui-fg) 7%, transparent);
+  color: var(--aether-ui-fg); font-weight: 600;
+}
 .aether-listbox-option:is(:hover, [data-active]) {
   background: var(--aether-ui-track); box-shadow: inset 0 0 0 1px var(--aether-ui-border);
 }
@@ -189,9 +205,124 @@ export const AETHER_UI_CSS = `
 .aether-stacked-bar { display: flex; }
 .aether-stacked-segment { flex: none; block-size: 100%; }
 .aether-crest { flex: none; vertical-align: middle; }
+
+.aether-tooltip, .aether-popconfirm {
+  position: fixed; max-inline-size: calc(100vw - 16px);
+  border-radius: 10px; overflow-wrap: anywhere; box-shadow: var(--aether-ui-shadow);
+}
+.aether-tooltip {
+  z-index: 10003; display: flex; align-items: center; gap: 6px;
+  padding: 5px 9px; pointer-events: none; font-size: 11.5px;
+  --aether-tooltip-bg: light-dark(#293249, #343e56);
+  background: var(--aether-tooltip-bg); color: #f5f7ff;
+  animation: aether-ui-enter 120ms ease-out;
+}
+.aether-tooltip-kbd {
+  flex: none; padding: 1px 5px; border-radius: 4px;
+  background: #ffffff26; font: 10px ui-monospace, monospace;
+}
+.aether-tooltip-arrow, .aether-popconfirm-arrow {
+  position: absolute; inline-size: 8px; block-size: 8px; pointer-events: none;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.aether-tooltip-arrow { background: var(--aether-tooltip-bg); }
+.aether-tooltip[data-side="top"] .aether-tooltip-arrow,
+.aether-popconfirm[data-side="top"] .aether-popconfirm-arrow { top: 100%; }
+.aether-tooltip[data-side="bottom"] .aether-tooltip-arrow,
+.aether-popconfirm[data-side="bottom"] .aether-popconfirm-arrow { top: 0; }
+.aether-tooltip[data-side="left"] .aether-tooltip-arrow { left: 100%; }
+.aether-tooltip[data-side="right"] .aether-tooltip-arrow { left: 0; }
+
+:is(.aether-toast, .aether-alert, .aether-popconfirm)[data-tone="info"] { --aether-tone: var(--aether-ui-info); }
+:is(.aether-toast, .aether-alert, .aether-popconfirm)[data-tone="success"] { --aether-tone: var(--aether-ui-success); }
+:is(.aether-toast, .aether-alert, .aether-popconfirm)[data-tone="warning"] { --aether-tone: var(--aether-ui-warning); }
+:is(.aether-toast, .aether-alert, .aether-popconfirm)[data-tone="error"],
+.aether-popconfirm[data-tone="danger"] { --aether-tone: var(--aether-ui-danger); }
+.aether-notice-icon {
+  display: grid; place-items: center; align-self: flex-start; flex: none;
+  inline-size: 22px; block-size: 22px; border-radius: 50%; color: var(--aether-tone);
+  background: color-mix(in srgb, var(--aether-tone) 11%, transparent);
+}
+.aether-toast-stack {
+  position: fixed; z-index: 10002; top: 52px; right: 16px;
+  inline-size: min(380px, calc(100vw - 32px));
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
+}
+.aether-toast {
+  position: relative; display: flex; align-items: center; gap: 9px; overflow: hidden;
+  max-inline-size: 100%; padding: 8px 12px; pointer-events: auto; overflow-wrap: anywhere;
+  border: 1px solid var(--aether-ui-border); border-radius: 10px;
+  background: color-mix(in srgb, var(--aether-ui-popover) 94%, transparent);
+  backdrop-filter: blur(14px); box-shadow: var(--aether-ui-shadow);
+  animation: aether-ui-enter 160ms var(--aether-ui-ease);
+}
+.aether-toast-progress {
+  position: absolute; inset: auto 0 0; block-size: 2px; opacity: .58;
+  background: var(--aether-tone); transform-origin: left;
+  animation: aether-ui-countdown linear forwards;
+}
+.aether-toast[data-paused] .aether-toast-progress { animation-play-state: paused; }
+@keyframes aether-ui-countdown { to { transform: scaleX(0); } }
+@keyframes aether-ui-enter { from { opacity: 0; } }
+
+.aether-alert {
+  display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px;
+  padding: 10px 12px; border-radius: 10px; overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, var(--aether-tone) 24%, transparent);
+  background: color-mix(in srgb, var(--aether-tone) 8%, var(--aether-ui-card));
+}
+.aether-alert[data-compact] { padding: 6px 9px; align-items: center; }
+.aether-alert-body { flex: 1; min-inline-size: 0; }
+.aether-alert-title { display: block; }
+.aether-alert-message { color: var(--aether-ui-muted); }
+.aether-alert-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-inline-start: auto; }
+
+.aether-modal-scrim {
+  position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 16px;
+  background: light-dark(#26344f36, #10141e7a); backdrop-filter: blur(6px);
+  animation: aether-ui-enter 160ms ease-out;
+}
+.aether-modal {
+  display: flex; flex-direction: column; width: 460px; max-width: 100%; max-height: 100%;
+  overflow: hidden; background: var(--aether-ui-popover); border: 1px solid var(--aether-ui-border);
+  border-radius: 16px; box-shadow: 0 18px 52px light-dark(#23355b26, #0007);
+}
+.aether-modal-header {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 14px 16px; border-block-end: 1px solid var(--aether-ui-border);
+}
+.aether-modal-title { margin: 0; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.aether-modal-subtitle { margin: 3px 0 0; color: var(--aether-ui-muted); overflow-wrap: anywhere; }
+.aether-modal-close { flex: none; }
+.aether-modal-body { min-block-size: 0; padding: 16px; overflow: auto; }
+.aether-modal-footer {
+  display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
+  padding: 11px 16px; border-block-start: 1px solid var(--aether-ui-border);
+  background: color-mix(in srgb, var(--aether-ui-bg) 55%, var(--aether-ui-popover));
+}
+
+.aether-popconfirm {
+  z-index: 10001; inline-size: 268px; border: 1px solid var(--aether-ui-border);
+  background: var(--aether-ui-popover); animation: aether-ui-enter 140ms ease-out;
+}
+.aether-popconfirm-arrow { background: inherit; border: inherit; }
+.aether-popconfirm[data-side="bottom"] .aether-popconfirm-arrow { border-right: 0; border-bottom: 0; }
+.aether-popconfirm[data-side="top"] .aether-popconfirm-arrow { border-left: 0; border-top: 0; }
+.aether-popconfirm-content {
+  display: flex; flex-direction: column; gap: 10px; padding: 11px 12px;
+  max-block-size: calc(100vh - 18px); overflow: auto;
+}
+.aether-popconfirm-header { display: flex; align-items: flex-start; gap: 8px; }
+.aether-popconfirm-title { margin: 0; font-size: inherit; font-weight: 650; }
+.aether-popconfirm-description { margin: 3px 0 0; color: var(--aether-ui-muted); }
+.aether-popconfirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.aether-alert-title[hidden], .aether-tooltip-kbd[hidden], .aether-toast-progress[hidden],
+.aether-modal-subtitle[hidden], .aether-modal-scrim[hidden] { display: none; }
+
 @media (prefers-reduced-motion: reduce) {
   .aether-ui, .aether-ui *, .aether-ui *::after { animation: none !important; transition: none !important; }
   .aether-button:enabled:not([data-loading]):active { transform: none; }
+  .aether-toast-progress { display: none; }
 }
 @media (forced-colors: active) {
   .aether-switch-track, .aether-checkbox-mark, .aether-slider-track,
@@ -220,6 +351,19 @@ function uiElement<K extends keyof HTMLElementTagNameMap>(
   const element = doc.createElement(tag);
   element.className = nested ? className : `aether-ui ${className}`;
   return element;
+}
+
+export function createFieldError(doc: Document) {
+  const element = uiElement(doc, 'p', 'aether-field-error', true);
+  element.setAttribute('role', 'alert');
+  element.hidden = true;
+  return {
+    element,
+    setMessage(message = '') {
+      element.hidden = !message;
+      element.textContent = message;
+    },
+  };
 }
 
 interface AccessibleOptions {
@@ -271,9 +415,8 @@ export function createAetherCrestSvg(
     gradient.setAttribute('x2', '85%');
     gradient.setAttribute('y2', '92%');
     for (const [offset, color] of [
-      ['0%', '#7c98ff'],
-      ['55%', '#4dd2e8'],
-      ['100%', '#a78bfa'],
+      ['0%', '#6482f6'],
+      ['100%', '#43d9c8'],
     ] as const) {
       const stop = doc.createElementNS(svgNamespace, 'stop');
       stop.setAttribute('offset', offset);
@@ -288,15 +431,15 @@ export function createAetherCrestSvg(
   arch.setAttribute('d', 'M5.5 19 C7.5 13.2 9.6 8.4 12 4.5 C14.4 8.4 16.5 13.2 18.5 19');
   arch.setAttribute('fill', 'none');
   arch.setAttribute('stroke', paint);
-  arch.setAttribute('stroke-width', '2');
+  arch.setAttribute('stroke-width', '2.1');
   arch.setAttribute('stroke-linecap', 'round');
   arch.setAttribute('stroke-linejoin', 'round');
   const core = doc.createElementNS(svgNamespace, 'circle');
   core.setAttribute('class', 'aether-crest-core');
   core.setAttribute('cx', '12');
-  core.setAttribute('cy', '15.2');
-  core.setAttribute('r', '2.2');
-  core.setAttribute('fill', paint);
+  core.setAttribute('cy', '15.4');
+  core.setAttribute('r', '2.3');
+  core.setAttribute('fill', options.gradient ? '#a882ff' : 'currentColor');
   crest.append(arch, core);
   return crest;
 }
@@ -926,4 +1069,785 @@ export function createStackedBar(doc: Document, options: StackedBarOptions = {})
   }
   setSegments(options.segments ?? []);
   return { element, setSegments };
+}
+
+const uiKitStyleSelector = 'style[data-aether-ui="ui-kit-style"]';
+
+export function ensureUiKitStyle(doc: Document, target?: ParentNode): HTMLStyleElement {
+  const scope = target ?? doc;
+  const existing = scope.querySelector<HTMLStyleElement>(uiKitStyleSelector);
+  if (existing) {
+    if (existing.textContent !== AETHER_UI_CSS) existing.textContent = AETHER_UI_CSS;
+    return existing;
+  }
+
+  const style = doc.createElement('style');
+  style.setAttribute('data-aether-ui', 'ui-kit-style');
+  style.textContent = AETHER_UI_CSS;
+  const mount = scope === doc ? (doc.head ?? doc.documentElement) : scope;
+  mount.append(style);
+  return style;
+}
+
+function overlayContainer(doc: Document, container?: ParentNode): ParentNode {
+  return container ?? doc.body ?? doc.documentElement;
+}
+
+function ensureOverlayStyle(doc: Document, container: ParentNode) {
+  const root = container.getRootNode?.() ?? container;
+  ensureUiKitStyle(doc, root.nodeType === 11 ? (root as DocumentFragment) : undefined);
+}
+
+type VerticalPlacement = 'top' | 'bottom';
+export type TooltipPlacement = VerticalPlacement | 'left' | 'right';
+
+const oppositePlacement = {
+  top: 'bottom',
+  bottom: 'top',
+  left: 'right',
+  right: 'left',
+} as const;
+
+function clampOverlayCoordinate(value: number, size: number, margin: number) {
+  const inset = Math.min(margin, Math.max(0, size / 2));
+  return Math.min(Math.max(value, inset), Math.max(inset, size - inset));
+}
+
+function placeOverlay(
+  doc: Document,
+  anchor: HTMLElement,
+  overlay: HTMLElement,
+  arrow: HTMLElement,
+  preferred: TooltipPlacement,
+) {
+  const margin = 8;
+  const gap = 8;
+  const viewportWidth = doc.documentElement.clientWidth || doc.defaultView?.innerWidth || 0;
+  const viewportHeight = doc.documentElement.clientHeight || doc.defaultView?.innerHeight || 0;
+  const rect = anchor.getBoundingClientRect();
+  overlay.style.left = '0px';
+  overlay.style.top = '0px';
+  const { width, height } = overlay.getBoundingClientRect();
+  const vertical = preferred === 'top' || preferred === 'bottom';
+  const room = {
+    top: rect.top,
+    bottom: viewportHeight - rect.bottom,
+    left: rect.left,
+    right: viewportWidth - rect.right,
+  };
+  const opposite = oppositePlacement[preferred];
+  const side =
+    room[preferred] < (vertical ? height : width) + margin + gap && room[opposite] > room[preferred]
+      ? opposite
+      : preferred;
+  const centerX = (rect.left + rect.right) / 2;
+  const centerY = (rect.top + rect.bottom) / 2;
+  const left = clampOverlayCoordinate(
+    side === 'left'
+      ? rect.left - width - gap
+      : side === 'right'
+        ? rect.right + gap
+        : centerX - width / 2,
+    viewportWidth - width,
+    margin,
+  );
+  const top = clampOverlayCoordinate(
+    side === 'top'
+      ? rect.top - height - gap
+      : side === 'bottom'
+        ? rect.bottom + gap
+        : centerY - height / 2,
+    viewportHeight - height,
+    margin,
+  );
+  overlay.setAttribute('data-side', side);
+  overlay.style.left = `${left}px`;
+  overlay.style.top = `${top}px`;
+  arrow.style.left = vertical ? `${clampOverlayCoordinate(centerX - left, width, 10)}px` : '';
+  arrow.style.top = vertical ? '' : `${clampOverlayCoordinate(centerY - top, height, 10)}px`;
+}
+
+function watchOverlayPosition(doc: Document, position: () => void, signal: AbortSignal) {
+  doc.defaultView?.addEventListener('resize', position, { signal });
+  doc.defaultView?.addEventListener('scroll', position, { capture: true, passive: true, signal });
+}
+
+function describeTarget(target: HTMLElement, id: string, describe: boolean) {
+  const ids = new Set(target.getAttribute('aria-describedby')?.match(/\S+/g));
+  if (describe) ids.add(id);
+  else ids.delete(id);
+  if (ids.size) target.setAttribute('aria-describedby', [...ids].join(' '));
+  else target.removeAttribute('aria-describedby');
+}
+
+export interface TooltipOptions {
+  text: string;
+  shortcut?: string | null;
+  placement?: TooltipPlacement;
+  delayMs?: number;
+  container?: ParentNode;
+}
+
+export interface Tooltip {
+  update(options: Partial<TooltipOptions>): void;
+  hide(): void;
+  destroy(): void;
+}
+
+export function attachTooltip(
+  doc: Document,
+  target: HTMLElement,
+  options: TooltipOptions,
+): Tooltip {
+  const tooltip = uiElement(doc, 'div', 'aether-tooltip');
+  const text = doc.createElement('span');
+  const shortcut = uiElement(doc, 'kbd', 'aether-tooltip-kbd', true);
+  const arrow = uiElement(doc, 'span', 'aether-tooltip-arrow', true);
+  const id = `aether-tooltip-${++nextId}`;
+  tooltip.setAttribute('id', id);
+  tooltip.setAttribute('role', 'tooltip');
+  arrow.setAttribute('aria-hidden', 'true');
+  tooltip.append(text, shortcut, arrow);
+
+  const listeners = new AbortController();
+  let positionListeners: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let hovered = false;
+  let focused = false;
+  let settings = options;
+
+  function position() {
+    placeOverlay(doc, target, tooltip, arrow, settings.placement ?? 'top');
+  }
+
+  function mount() {
+    const container = overlayContainer(doc, settings.container);
+    ensureOverlayStyle(doc, container);
+    if (tooltip.parentNode !== container) container.append(tooltip);
+    position();
+  }
+
+  function hide() {
+    clearTimeout(timer);
+    timer = undefined;
+    positionListeners?.abort();
+    if (positionListeners) {
+      tooltip.remove();
+      describeTarget(target, id, false);
+      positionListeners = undefined;
+    }
+  }
+
+  function show() {
+    timer = undefined;
+    if (!target.isConnected) return;
+    mount();
+    describeTarget(target, id, true);
+    positionListeners = new AbortController();
+    const { signal } = positionListeners;
+    watchOverlayPosition(doc, position, signal);
+    doc.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
+          event.preventDefault();
+          hide();
+        }
+      },
+      { signal },
+    );
+  }
+
+  function schedule() {
+    if (timer !== undefined || positionListeners) return;
+    const delay = finiteOr(settings.delayMs, 350);
+    if (delay <= 0) show();
+    else timer = setTimeout(show, delay);
+  }
+
+  function update(next: Partial<TooltipOptions>) {
+    if (listeners.signal.aborted) return;
+    settings = { ...settings, ...next };
+    text.textContent = settings.text;
+    shortcut.textContent = settings.shortcut ?? '';
+    shortcut.hidden = !settings.shortcut;
+    if (positionListeners) mount();
+  }
+
+  const listenerOptions = { signal: listeners.signal };
+  target.addEventListener(
+    'mouseenter',
+    () => {
+      hovered = true;
+      schedule();
+    },
+    listenerOptions,
+  );
+  target.addEventListener(
+    'mouseleave',
+    () => {
+      hovered = false;
+      if (!focused) hide();
+    },
+    listenerOptions,
+  );
+  target.addEventListener(
+    'focus',
+    () => {
+      focused = true;
+      schedule();
+    },
+    listenerOptions,
+  );
+  target.addEventListener(
+    'blur',
+    () => {
+      focused = false;
+      if (!hovered) hide();
+    },
+    listenerOptions,
+  );
+  target.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      if (positionListeners) event.preventDefault();
+      hide();
+    },
+    listenerOptions,
+  );
+  update({});
+
+  return {
+    update,
+    hide,
+    destroy() {
+      listeners.abort();
+      hide();
+    },
+  };
+}
+
+export type NoticeTone = 'info' | 'success' | 'warning' | 'error';
+
+const noticeSymbols: Record<NoticeTone | 'danger', string> = {
+  info: 'ℹ',
+  success: '✓',
+  warning: '!',
+  error: '×',
+  danger: '!',
+};
+
+function setNoticeTone(element: HTMLElement, icon: HTMLElement, tone: NoticeTone | 'danger') {
+  element.setAttribute('data-tone', tone);
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = noticeSymbols[tone];
+}
+
+function setContent(element: HTMLElement, content?: string | Node) {
+  element.replaceChildren();
+  element.textContent = typeof content === 'string' ? content : '';
+  if (content && typeof content !== 'string') element.append(content);
+}
+
+export interface ToastOptions {
+  message: string | Node;
+  tone?: NoticeTone;
+  key?: string;
+  durationMs?: number;
+}
+
+export interface ToastManager {
+  show(options: ToastOptions): HTMLDivElement | undefined;
+  clear(): void;
+  destroy(): void;
+}
+
+interface SharedStack {
+  element: HTMLDivElement;
+  references: number;
+  update(): void;
+  disconnectIfEmpty(): void;
+}
+
+const toastStacks = new WeakMap<Document, SharedStack>();
+
+function createToastStack(doc: Document, customContainer?: ParentNode): SharedStack {
+  const element = uiElement(doc, 'div', 'aether-toast-stack');
+  element.setAttribute('data-aether-ui', 'toast-stack');
+  const view = doc.defaultView;
+  let listening = false;
+  let observed: Element | undefined;
+  let observer: ResizeObserver | undefined;
+
+  function position() {
+    if (!element.childElementCount) return;
+    let anchor: Element | undefined;
+    let bounds: DOMRect | undefined;
+    for (const candidate of doc.querySelectorAll(chat.conversation)) {
+      anchor ??= candidate;
+      const rect = candidate.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        anchor = candidate;
+        bounds = rect;
+        break;
+      }
+    }
+    if (anchor !== observed) {
+      observer?.disconnect();
+      observer = undefined;
+      observed = anchor;
+      if (anchor && view?.ResizeObserver) {
+        observer = new view.ResizeObserver(position);
+        observer.observe(anchor);
+      }
+    }
+    const viewportWidth = view?.innerWidth ?? doc.documentElement.clientWidth;
+    element.style.top = bounds ? `${Math.max(Math.round(bounds.top) + 12, 52)}px` : '';
+    element.style.right = bounds
+      ? `${Math.max(16, Math.round(viewportWidth - bounds.right) + 16)}px`
+      : '';
+    element.style.inlineSize = bounds ? `${Math.min(380, Math.max(220, bounds.width - 32))}px` : '';
+  }
+
+  return {
+    element,
+    references: 0,
+    update() {
+      const container = overlayContainer(doc, customContainer);
+      ensureOverlayStyle(doc, container);
+      if (element.parentNode !== container) container.append(element);
+      if (!listening && view) {
+        view.addEventListener('resize', position);
+        listening = true;
+      }
+      position();
+    },
+    disconnectIfEmpty() {
+      if (element.childElementCount) return;
+      if (listening) view?.removeEventListener('resize', position);
+      listening = false;
+      observer?.disconnect();
+      observer = undefined;
+      observed = undefined;
+    },
+  };
+}
+
+export function createToastManager(
+  doc: Document,
+  options: { container?: ParentNode; defaultDurationMs?: number } = {},
+): ToastManager {
+  const shared = options.container === undefined;
+  const stack =
+    (shared ? toastStacks.get(doc) : undefined) ?? createToastStack(doc, options.container);
+  if (shared) toastStacks.set(doc, stack);
+  ++stack.references;
+  const dismissals = new Set<() => void>();
+  const keyed = new Map<string, () => void>();
+  const defaultDuration = finiteOr(options.defaultDurationMs, 4000);
+  let destroyed = false;
+
+  function clear() {
+    for (const dismiss of dismissals) dismiss();
+  }
+
+  function show({ message, tone = 'info', key, durationMs }: ToastOptions) {
+    if (destroyed) return;
+
+    const toast = uiElement(doc, 'div', 'aether-toast', true);
+    const icon = uiElement(doc, 'span', 'aether-notice-icon', true);
+    const content = doc.createElement('span');
+    const progress = uiElement(doc, 'span', 'aether-toast-progress', true);
+    setNoticeTone(toast, icon, tone);
+    setContent(content, message);
+    toast.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+    progress.setAttribute('aria-hidden', 'true');
+    toast.append(icon, content, progress);
+
+    const duration = Math.max(0, Math.min(finiteOr(durationMs, defaultDuration), 2_147_483_647));
+    progress.hidden = duration === 0;
+    progress.style.animationDuration = `${duration}ms`;
+    let remaining = duration;
+    let started = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const listeners = new AbortController();
+    const now = () => (doc.defaultView?.performance ?? performance).now();
+
+    function dismiss() {
+      clearTimeout(timer);
+      listeners.abort();
+      toast.remove();
+      dismissals.delete(dismiss);
+      if (key !== undefined) keyed.delete(key);
+      stack.disconnectIfEmpty();
+    }
+
+    function resume() {
+      started = now();
+      timer = setTimeout(dismiss, remaining);
+    }
+
+    if (duration > 0) {
+      toast.addEventListener(
+        'mouseenter',
+        () => {
+          if (timer === undefined) return;
+          clearTimeout(timer);
+          timer = undefined;
+          remaining = Math.max(0, remaining - (now() - started));
+          toast.setAttribute('data-paused', '');
+        },
+        listeners,
+      );
+      toast.addEventListener(
+        'mouseleave',
+        () => {
+          if (timer !== undefined) return;
+          toast.removeAttribute('data-paused');
+          resume();
+        },
+        listeners,
+      );
+      resume();
+    }
+
+    stack.element.append(toast);
+    if (key !== undefined) {
+      keyed.get(key)?.();
+      keyed.set(key, dismiss);
+    }
+    dismissals.add(dismiss);
+    stack.update();
+    return toast;
+  }
+
+  return {
+    show,
+    clear,
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      clear();
+      if (--stack.references === 0) {
+        stack.element.remove();
+        if (shared) toastStacks.delete(doc);
+      }
+    },
+  };
+}
+
+export interface AlertOptions {
+  message: string | Node;
+  title?: string;
+  tone?: NoticeTone;
+  compact?: boolean;
+  actions?: readonly Node[];
+}
+
+export interface Alert {
+  element: HTMLDivElement;
+  setMessage(message: string | Node): void;
+  setTitle(title?: string): void;
+  setTone(tone: NoticeTone): void;
+}
+
+export function createAlert(doc: Document, options: AlertOptions): Alert {
+  ensureUiKitStyle(doc);
+  const element = uiElement(doc, 'div', 'aether-alert');
+  const icon = uiElement(doc, 'span', 'aether-notice-icon', true);
+  const body = uiElement(doc, 'div', 'aether-alert-body', true);
+  const title = uiElement(doc, 'strong', 'aether-alert-title', true);
+  const message = uiElement(doc, 'div', 'aether-alert-message', true);
+  body.append(title, message);
+  element.append(icon, body);
+  if (options.compact) element.setAttribute('data-compact', '');
+  if (options.actions?.length) {
+    const actions = uiElement(doc, 'div', 'aether-alert-actions', true);
+    actions.append(...options.actions);
+    element.append(actions);
+  }
+
+  function setMessage(content: string | Node) {
+    setContent(message, content);
+  }
+  function setTitle(content?: string) {
+    title.textContent = content ?? '';
+    title.hidden = !content;
+  }
+  function setTone(tone: NoticeTone) {
+    setNoticeTone(element, icon, tone);
+    element.setAttribute('role', tone === 'warning' || tone === 'error' ? 'alert' : 'status');
+  }
+  setMessage(options.message);
+  setTitle(options.title);
+  setTone(options.tone ?? 'info');
+  return { element, setMessage, setTitle, setTone };
+}
+
+function focusedElement(doc: Document, container: ParentNode): Element | null {
+  const scope = container.getRootNode?.();
+  let active = scope && 'host' in scope ? (scope as ShadowRoot).activeElement : doc.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+function restoreFocus(element: Element | null) {
+  if (element?.isConnected && 'focus' in element && typeof element.focus === 'function') {
+    element.focus({ preventScroll: true });
+  }
+}
+
+export interface ModalOptions {
+  title: string;
+  subtitle?: string;
+  body?: string | Node;
+  footer?: readonly Node[];
+  container?: ParentNode;
+  closeLabel?: string;
+  onClose?: () => void;
+}
+
+export interface Modal {
+  root: HTMLDivElement;
+  dialog: HTMLDivElement;
+  open(): void;
+  close(): void;
+  isOpen(): boolean;
+  setTitle(title: string): void;
+}
+
+export function createModal(doc: Document, options: ModalOptions): Modal {
+  const root = uiElement(doc, 'div', 'aether-modal-scrim');
+  const dialog = uiElement(doc, 'div', 'aether-modal', true);
+  const header = uiElement(doc, 'div', 'aether-modal-header', true);
+  const heading = doc.createElement('div');
+  const title = uiElement(doc, 'h2', 'aether-modal-title', true);
+  const subtitle = uiElement(doc, 'p', 'aether-modal-subtitle', true);
+  const body = uiElement(doc, 'div', 'aether-modal-body', true);
+  const id = `aether-modal-${++nextId}`;
+  const closeLabel = options.closeLabel ?? '关闭';
+  const closeButton = createButton(doc, {
+    label: '×',
+    variant: 'ghost',
+    size: 'icon',
+    ariaLabel: closeLabel,
+    onClick: close,
+  }).element;
+  closeButton.className += ' aether-modal-close';
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', `${id}-title`);
+  dialog.tabIndex = -1;
+  title.setAttribute('id', `${id}-title`);
+  heading.append(title);
+  if (options.subtitle) {
+    subtitle.setAttribute('id', `${id}-subtitle`);
+    subtitle.textContent = options.subtitle;
+    dialog.setAttribute('aria-describedby', `${id}-subtitle`);
+    heading.append(subtitle);
+  }
+  header.append(heading, closeButton);
+  setContent(body, options.body);
+  dialog.append(header, body);
+  if (options.footer?.length) {
+    const footer = uiElement(doc, 'div', 'aether-modal-footer', true);
+    footer.append(...options.footer);
+    dialog.append(footer);
+  }
+  root.hidden = true;
+  root.append(dialog);
+
+  const container = overlayContainer(doc, options.container);
+  let listeners: AbortController | undefined;
+  let previousFocus: Element | null = null;
+
+  function setTitle(next: string) {
+    title.textContent = next;
+  }
+
+  function open() {
+    if (listeners) return;
+    ensureOverlayStyle(doc, container);
+    previousFocus = focusedElement(doc, container) ?? doc.activeElement;
+    listeners = new AbortController();
+    root.hidden = false;
+    container.append(root);
+    dialog.focus({ preventScroll: true });
+    doc.addEventListener('keydown', onKeyDown, listeners);
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close();
+    } else if (event.key === 'Tab') {
+      const items = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]',
+        ),
+      ).filter(
+        (item) =>
+          item.tabIndex >= 0 &&
+          !item.matches(':disabled') &&
+          !item.closest('[hidden], [inert]') &&
+          (item.getClientRects?.().length ?? 1) > 0,
+      );
+      const active = focusedElement(doc, container);
+      const index = items.findIndex((item) => item === active);
+      if (index === -1 || (event.shiftKey ? index === 0 : index === items.length - 1)) {
+        event.preventDefault();
+        ((event.shiftKey ? items.at(-1) : items[0]) ?? dialog).focus();
+      }
+    }
+  }
+
+  function close() {
+    if (!listeners) return;
+    listeners.abort();
+    listeners = undefined;
+    root.hidden = true;
+    root.remove();
+    const focus = previousFocus;
+    previousFocus = null;
+    restoreFocus(focus);
+    options.onClose?.();
+  }
+
+  root.addEventListener('click', (event) => {
+    if (event.target === root) close();
+  });
+  setTitle(options.title);
+  return { root, dialog, open, close, isOpen: () => listeners !== undefined, setTitle };
+}
+
+export interface PopConfirmOptions {
+  anchor: HTMLElement;
+  title: string;
+  description?: string | Node;
+  tone?: 'warning' | 'danger';
+  placement?: VerticalPlacement;
+  container?: ParentNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  onConfirm: () => void | Promise<void>;
+}
+
+export interface PopConfirm {
+  element: HTMLDivElement;
+  close(): void;
+}
+
+export function createPopConfirm(doc: Document, options: PopConfirmOptions): PopConfirm {
+  const element = uiElement(doc, 'div', 'aether-popconfirm');
+  const arrow = uiElement(doc, 'span', 'aether-popconfirm-arrow', true);
+  const content = uiElement(doc, 'div', 'aether-popconfirm-content', true);
+  const header = uiElement(doc, 'div', 'aether-popconfirm-header', true);
+  const icon = uiElement(doc, 'span', 'aether-notice-icon', true);
+  const heading = doc.createElement('div');
+  const title = uiElement(doc, 'h3', 'aether-popconfirm-title', true);
+  const actions = uiElement(doc, 'div', 'aether-popconfirm-actions', true);
+  const error = createFieldError(doc);
+  const tone = options.tone ?? 'warning';
+  const { anchor } = options;
+  const container = overlayContainer(doc, options.container);
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  const id = `aether-popconfirm-${++nextId}`;
+
+  function close(restoreAnchor = true) {
+    if (signal.aborted) return;
+    listeners.abort();
+    const focusInside = element.contains(focusedElement(doc, container));
+    element.remove();
+    if (restoreAnchor && focusInside) restoreFocus(anchor);
+  }
+
+  const cancel = createButton(doc, {
+    label: options.cancelLabel ?? '取消',
+    variant: 'ghost',
+    size: 'sm',
+    signal,
+    onClick: () => close(),
+  });
+  const confirm = createButton(doc, {
+    label: options.confirmLabel ?? '确认',
+    variant: tone === 'danger' ? 'danger' : 'primary',
+    size: 'sm',
+    signal,
+    onClick: () => void runConfirmation(),
+  });
+
+  async function runConfirmation() {
+    error.setMessage();
+    confirm.setLoading(true);
+    try {
+      await options.onConfirm();
+      close();
+    } catch {
+      if (!signal.aborted) {
+        error.setMessage('操作失败，请重试。');
+        position();
+      }
+    } finally {
+      confirm.setLoading(false);
+    }
+  }
+
+  setNoticeTone(element, icon, tone);
+  element.setAttribute('role', 'dialog');
+  element.setAttribute('aria-labelledby', `${id}-title`);
+  title.setAttribute('id', `${id}-title`);
+  title.textContent = options.title;
+  heading.append(title);
+  if (options.description !== undefined) {
+    const description = uiElement(doc, 'p', 'aether-popconfirm-description', true);
+    description.setAttribute('id', `${id}-description`);
+    setContent(description, options.description);
+    heading.append(description);
+    element.setAttribute('aria-describedby', `${id}-description`);
+  }
+  arrow.setAttribute('aria-hidden', 'true');
+  header.append(icon, heading);
+  actions.append(cancel.element, confirm.element);
+  content.append(header, error.element, actions);
+  element.append(arrow, content);
+
+  function position() {
+    if (!anchor.isConnected) close(false);
+    else placeOverlay(doc, anchor, element, arrow, options.placement ?? 'bottom');
+  }
+
+  function dismissOutside(event: Event) {
+    const path = event.composedPath();
+    const target = event.target;
+    if (path.includes(element) || path.includes(anchor)) return;
+    if (
+      target &&
+      'nodeType' in target &&
+      (element.contains(target as Node) || anchor.contains(target as Node))
+    ) {
+      return;
+    }
+    close(false);
+  }
+
+  ensureOverlayStyle(doc, container);
+  container.append(element);
+  position();
+  cancel.element.focus({ preventScroll: true });
+  watchOverlayPosition(doc, position, signal);
+  doc.addEventListener('pointerdown', dismissOutside, { capture: true, signal });
+  doc.addEventListener('click', dismissOutside, { capture: true, signal });
+  doc.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      close();
+    },
+    { capture: true, signal },
+  );
+  return { element, close: () => close() };
 }

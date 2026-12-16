@@ -27,6 +27,7 @@ export interface CliRunOptions extends CliBackendOptions {
   timeoutMs?: number;
   idleTimeoutMs?: number;
   signal?: AbortSignal;
+  onSpawn?: (pid: number) => void;
 }
 
 export interface CliRunResult {
@@ -161,6 +162,7 @@ export async function invokeCli(
     timeoutMs: options.timeoutMs ?? 300_000,
     idleTimeoutMs: options.idleTimeoutMs ?? 120_000,
     maxOutputBytes: 2 * 1024 * 1024,
+    onSpawn: options.onSpawn,
   });
   if (result.status !== 'exited') throw new Error(kind + ' CLI ' + result.status);
   if (result.code !== 0)

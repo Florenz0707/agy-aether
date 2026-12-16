@@ -8,6 +8,7 @@ import {
   type RpcResults,
 } from '../shared/protocol.ts';
 import type { Transport } from './cdp-client.ts';
+import { installNativeMenuHook } from './native-menu-hook.ts';
 import { isEligibleTarget, type Target } from './port-discovery.ts';
 
 export interface Bundle {
@@ -18,16 +19,26 @@ export type Handler = (request: RpcRequest) => Promise<RpcResults[keyof RpcResul
 type State = 'DISCONNECTED' | 'ATTACHING' | 'INJECTING' | 'ACTIVE';
 
 const cleanup = `${dispatchExpression({ event: 'runtime:teardown' })}; window.__aether?.teardown()`;
+const menuRetryMs = 500;
+const menuMaxRetries = 8;
+
+interface MenuProbe {
+  context: number;
+  retry?: ReturnType<typeof setTimeout>;
+}
 
 export function createTargetFsm(
   target: Target,
   connect: (url: string) => Promise<Transport>,
   handle: Handler,
   report: (error: unknown) => void,
+  onInfo?: (message: string) => void,
 ) {
   let state: State = 'DISCONNECTED';
   let client: Transport | undefined;
   let contextId: number | undefined;
+  let menuHookContext: number | undefined;
+  let menuProbe: MenuProbe | undefined;
   const contexts = new Map<number, string>();
   let desired: Bundle;
   let installed: string | undefined;
@@ -35,10 +46,40 @@ export function createTargetFsm(
   let queue = Promise.resolve();
 
   function disconnect() {
+    clearMenuProbe();
     state = 'DISCONNECTED';
     client = undefined;
-    installed = contextId = undefined;
+    installed = contextId = menuHookContext = undefined;
     contexts.clear();
+  }
+
+  function clearMenuProbe() {
+    clearTimeout(menuProbe?.retry);
+    menuProbe = undefined;
+  }
+
+  function startMenuProbe(socket: Transport, main: number) {
+    if (menuHookContext === main || menuProbe?.context === main) return;
+    clearMenuProbe();
+    const probe: MenuProbe = { context: main };
+    menuProbe = probe;
+    const isCurrent = () =>
+      !stopped && client === socket && contextId === main && menuProbe === probe;
+    async function attempt(retries: number) {
+      if (!isCurrent()) return;
+      const result = await installNativeMenuHook(socket, main);
+      if (!isCurrent()) return;
+      if (result.reason === 'anchor_missing' && retries < menuMaxRetries) {
+        probe.retry = setTimeout(() => {
+          delete probe.retry;
+          void attempt(retries + 1);
+        }, menuRetryMs);
+        return;
+      }
+      if (result.hooked) menuHookContext = main;
+      onInfo?.(`Native menu hook: ${result.reason}${result.detail ? ` (${result.detail})` : ''}`);
+    }
+    void attempt(0);
   }
 
   function enqueue(task: () => Promise<void>) {
@@ -98,12 +139,17 @@ export function createTargetFsm(
     if (main === undefined) throw new Error('Missing main context');
     if (installed && main === contextId)
       await socket.send('Runtime.evaluate', { expression: cleanup, contextId: main });
-    if (stopped || socket !== client) return;
+    if (stopped || socket !== client || !contexts.has(main)) return;
+    if (main !== contextId) {
+      clearMenuProbe();
+      menuHookContext = undefined;
+    }
     contextId = main;
     await socket.send('Runtime.evaluate', { expression: bundle.code, contextId: main });
-    if (socket !== client) return;
+    if (stopped || socket !== client || contextId !== main) return;
     installed = bundle.bundleHash;
     state = 'ACTIVE';
+    startMenuProbe(socket, main);
   }
 
   function attach(bundle: Bundle) {
@@ -118,7 +164,9 @@ export function createTargetFsm(
         return;
       }
       client = socket;
-      socket.on('close', disconnect);
+      socket.on('close', () => {
+        if (client === socket) disconnect();
+      });
       socket.on('Inspector.detached', () => socket.close());
       socket.on('Runtime.executionContextCreated', ({ context }) => {
         if (!isRecord(context) || typeof context.id !== 'number') return;
@@ -129,10 +177,13 @@ export function createTargetFsm(
       socket.on('Runtime.executionContextDestroyed', ({ executionContextId }) => {
         if (typeof executionContextId === 'number') contexts.delete(executionContextId);
         if (contextId === executionContextId) contextId = undefined;
+        if (menuHookContext === executionContextId) menuHookContext = undefined;
+        if (menuProbe?.context === executionContextId) clearMenuProbe();
       });
       socket.on('Runtime.executionContextsCleared', () => {
+        clearMenuProbe();
         contexts.clear();
-        contextId = undefined;
+        contextId = menuHookContext = undefined;
       });
       socket.on('Page.loadEventFired', () => enqueue(() => inject(true)));
       socket.on('Runtime.bindingCalled', (params) => {
@@ -160,6 +211,7 @@ export function createTargetFsm(
     teardown() {
       if (stopped) return queue;
       stopped = true;
+      clearMenuProbe();
       return enqueue(async () => {
         if (client && contextId !== undefined)
           await client.send('Runtime.evaluate', { expression: cleanup, contextId });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createI18nEngine } from '../src/injected/i18n-engine.ts';
+import { createI18nEngine, localizeNativeMenuItems } from '../src/injected/i18n-engine.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import type { Assets } from '../src/shared/protocol.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
@@ -12,6 +12,303 @@ const localized = (
 ) => ({
   config: DEFAULT_CONFIG,
   assets: { customI18n: { path: '/assets/custom-i18n.json', bytes: 32, content, status } },
+});
+
+test('translates host menus inside protected reply roots and retains translations across pruning', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const reply = doc.createElement('div');
+  reply.setAttribute('data-testid', 'planner-response-text');
+  const markdown = doc.createElement('div');
+  markdown.setAttribute('data-markdown-root', '');
+  markdown.className = 'post-md';
+  const prose = doc.createTextNode('Rename');
+  const popup = doc.createElement('div');
+  popup.setAttribute('data-testid', 'context-menu-popup');
+  const mainItem = doc.createElement('button');
+  const label = doc.createTextNode('Rename');
+  mainItem.setAttribute('title', 'Rename');
+  mainItem.append(label);
+  const submenu = doc.createElement('div');
+  submenu.setAttribute('data-testid', 'context-menu-submenu-popup');
+  const subItem = doc.createElement('div');
+  subItem.setAttribute('tabindex', '0');
+  const subLabel = doc.createTextNode('Split Right');
+  subItem.append(subLabel);
+  submenu.append(subItem);
+  const fenced = doc.createElement('pre');
+  const code = doc.createElement('code');
+  const pluginUi = doc.createElement('div');
+  pluginUi.setAttribute('data-aether-ui', '');
+  for (const content of [fenced, code, pluginUi]) {
+    content.append(doc.createTextNode('Rename'));
+    content.setAttribute('aria-label', 'Rename');
+  }
+  const fakePopup = doc.createElement('div');
+  fakePopup.setAttribute('data-testid', 'context-menu-popup');
+  const protectedItem = doc.createElement('button');
+  protectedItem.append(doc.createTextNode('Rename'));
+  fakePopup.append(protectedItem);
+  fenced.append(fakePopup);
+  popup.append(mainItem, code, pluginUi, fenced, submenu);
+  markdown.append(prose, popup);
+  reply.append(markdown);
+  doc.body.append(reply);
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+  assert.equal(label.data, '重命名');
+  assert.equal(mainItem.getAttribute('title'), '重命名');
+  assert.equal(subLabel.data, '向右分屏');
+  assert.equal(prose.data, 'Rename');
+  for (const content of [code, pluginUi, fenced])
+    assert.equal(content.getAttribute('aria-label'), 'Rename');
+  assert.equal(code.innerText, 'Rename');
+  assert.equal(pluginUi.innerText, 'Rename');
+  assert.equal(protectedItem.innerText, 'Rename');
+
+  prose.remove();
+  dom.mutation({ type: 'childList', target: markdown, removedNodes: [prose] });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, '重命名');
+  assert.equal(mainItem.getAttribute('title'), '重命名');
+  assert.equal(subLabel.data, '向右分屏');
+
+  popup.removeAttribute('data-testid');
+  dom.mutation({ type: 'attributes', target: popup, attributeName: 'data-testid' });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, 'Rename');
+  assert.equal(mainItem.getAttribute('title'), 'Rename');
+  assert.equal(subLabel.data, '向右分屏');
+
+  popup.setAttribute('data-testid', 'context-menu-popup');
+  dom.mutation({ type: 'attributes', target: popup, attributeName: 'data-testid' });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, '重命名');
+
+  submenu.remove();
+  dom.mutation({ type: 'childList', target: popup, removedNodes: [submenu] });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(subLabel.data, 'Split Right');
+  markdown.append(submenu);
+  dom.mutation({ type: 'childList', target: markdown, addedNodes: [submenu] });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(subLabel.data, '向右分屏');
+
+  markdown.className = 'monaco-editor';
+  dom.mutation({
+    type: 'attributes',
+    target: markdown,
+    attributeName: 'class',
+    oldValue: 'post-md',
+  });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, 'Rename');
+  assert.equal(subLabel.data, 'Split Right');
+
+  markdown.className = 'post-md';
+  dom.mutation({
+    type: 'attributes',
+    target: markdown,
+    attributeName: 'class',
+    oldValue: 'monaco-editor',
+  });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, '重命名');
+  assert.equal(subLabel.data, '向右分屏');
+
+  engine.unmount();
+  assert.equal(label.data, 'Rename');
+  assert.equal(subLabel.data, 'Split Right');
+});
+
+test('localizes native labels recursively with copy-on-write and escaped Electron ampersands', () => {
+  const separator = Object.freeze({ type: 'separator' });
+  const custom = Object.freeze({ label: 'Unmapped native label' });
+  const launch = () => {};
+  const items = [
+    Object.freeze({
+      label: 'Rename',
+      launch,
+      items: [custom],
+      submenu: [{ label: 'Split Right', subItems: [{ label: '&Open' }] }],
+      subItems: [{ label: '' }, { label: 'Plugins' }],
+    }),
+    separator,
+    null,
+  ];
+  const translations = new Map([
+    ['Rename', '重命名 & 编辑'],
+    ['Split Right', '向右分屏'],
+    ['&Open', '&打开'],
+    ['Plugins', '插件'],
+  ]);
+  assert.equal(
+    localizeNativeMenuItems(items, (label) => label),
+    items,
+  );
+  const translated = localizeNativeMenuItems(items, (label) => {
+    assert.notEqual(label, '');
+    return translations.get(label) ?? label;
+  }) as typeof items;
+  assert.notEqual(translated, items);
+  assert.deepEqual(translated, [
+    {
+      label: '重命名 && 编辑',
+      launch,
+      items: [custom],
+      submenu: [{ label: '向右分屏', subItems: [{ label: '&打开' }] }],
+      subItems: [{ label: '' }, { label: '插件' }],
+    },
+    separator,
+    null,
+  ]);
+  const translatedItem = translated[0];
+  assert.ok(translatedItem && 'items' in translatedItem);
+  const originalItem = items[0];
+  assert.ok(originalItem && 'items' in originalItem);
+  assert.equal(translatedItem.items, originalItem.items);
+  assert.equal(translated[1], separator);
+  assert.equal(originalItem.label, 'Rename');
+
+  type Nested = { label: string; submenu?: Nested[] };
+  const nested: Nested[] = [{ label: 'Rename' }];
+  for (let ancestor = 0; ancestor < 8; ancestor++)
+    nested.unshift({ label: 'Rename', submenu: nested.splice(0) });
+  let current = localizeNativeMenuItems(nested, () => '重命名') as Nested[];
+  for (let depth = 0; depth < 8; depth++) {
+    assert.equal(current[0]?.label, '重命名');
+    current = current[0]?.submenu ?? [];
+  }
+  assert.equal(current[0]?.label, 'Rename');
+});
+
+test('localizes wrapped native menus and sublabels without copying unchanged branches', () => {
+  const unchanged = Object.freeze({ items: [Object.freeze({ label: 'Custom', sublabel: '' })] });
+  const item = Object.freeze({
+    label: 'Rename',
+    sublabel: 'Edit & view details',
+    submenu: Object.freeze({
+      items: [Object.freeze({ label: 'Split Right', sublabel: 'Preview' })],
+    }),
+    children: [
+      Object.freeze({ label: '&Open', sublabel: '&Preview' }),
+      Object.freeze({ label: 'Other', submenu: unchanged }),
+    ],
+  });
+  const items = Object.freeze([item]);
+  const translations = new Map([
+    ['Rename', '重命名'],
+    ['Edit & view details', '编辑 & 查看详情'],
+    ['Split Right', '向右分屏'],
+    ['Preview', '预览 & 查看'],
+    ['&Open', '&打开'],
+    ['&Preview', '&预览'],
+  ]);
+  for (const field of ['items', 'menu', 'template', 'submenu', 'subItems', 'children']) {
+    const wrapped = Object.freeze({ [field]: items, marker: unchanged });
+    assert.equal(
+      localizeNativeMenuItems(wrapped, (label) => label),
+      wrapped,
+    );
+    const localized = localizeNativeMenuItems(wrapped, (label) => {
+      assert.notEqual(label, '');
+      return translations.get(label) ?? label;
+    }) as typeof wrapped;
+    assert.notEqual(localized, wrapped);
+    assert.deepEqual(localized, {
+      [field]: [
+        {
+          label: '重命名',
+          sublabel: '编辑 & 查看详情',
+          submenu: { items: [{ label: '向右分屏', sublabel: '预览 && 查看' }] },
+          children: [{ label: '&打开', sublabel: '&预览' }, item.children[1]],
+        },
+      ],
+      marker: unchanged,
+    });
+    assert.equal((localized[field] as typeof items)[0]?.children[1], item.children[1]);
+    assert.equal(localized.marker, unchanged);
+  }
+});
+
+test('proxies a writable native menu and restores the method and callback across config changes', () => {
+  const dom = rendererDom();
+  const calls: { owner: unknown; args: unknown[] }[] = [];
+  const response = { choice: 1 };
+  function showContextMenu(this: unknown, ...args: unknown[]) {
+    calls.push({ owner: this, args });
+    return response;
+  }
+  const api = { showContextMenu };
+  Object.defineProperty(api, 'showContextMenu', { configurable: false });
+  const descriptor = Object.getOwnPropertyDescriptor(api, 'showContextMenu');
+  const view = Object.assign(dom.window, { electronNative: api }) as typeof dom.window & {
+    __aetherNativeMenuTranslate?: (items: unknown) => unknown;
+  };
+  const items = [{ label: 'Rename', submenu: [{ label: 'Pin' }] }];
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  assert.notEqual(api.showContextMenu, showContextMenu);
+  assert.equal(api.showContextMenu(items, { x: 4 }), response);
+  assert.deepEqual(calls.at(-1), {
+    owner: api,
+    args: [[{ label: '重命名', submenu: [{ label: '置顶' }] }], { x: 4 }],
+  });
+  const options = { x: 4 };
+  assert.equal(api.showContextMenu(options, { template: items }), response);
+  assert.deepEqual(calls.at(-1)?.args, [
+    options,
+    { template: [{ label: '重命名', submenu: [{ label: '置顶' }] }] },
+  ]);
+  assert.deepEqual(view.__aetherNativeMenuTranslate?.(items), [
+    { label: '重命名', submenu: [{ label: '置顶' }] },
+  ]);
+
+  engine.update(localized({ Rename: '改名 & 编辑' }));
+  api.showContextMenu(items);
+  assert.deepEqual(calls.at(-1)?.args[0], [
+    { label: '改名 && 编辑', submenu: [{ label: '置顶' }] },
+  ]);
+  engine.update({ ...original, config: { ...original.config, locale: 'native' } });
+  assert.equal(view.__aetherNativeMenuTranslate, undefined);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(api, 'showContextMenu'), descriptor);
+  assert.equal(api.showContextMenu(items), response);
+  assert.equal(calls.at(-1)?.args[0], items);
+
+  engine.update(original);
+  engine.update({ ...original, config: { ...original.config, enabled: false } });
+  assert.equal(api.showContextMenu, showContextMenu);
+  assert.equal(view.__aetherNativeMenuTranslate, undefined);
+  engine.update(original);
+  engine.unmount();
+  assert.equal(api.showContextMenu, showContextMenu);
+  assert.equal(view.__aetherNativeMenuTranslate, undefined);
+});
+
+test('registers only a translation callback when Electron freezes its native method', () => {
+  const dom = rendererDom();
+  const api = Object.freeze({ showContextMenu() {} });
+  const view = Object.assign(dom.window, { electronNative: api }) as typeof dom.window & {
+    __aetherNativeMenuTranslate?: (items: unknown) => unknown;
+  };
+  const show = api.showContextMenu;
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  assert.equal(api.showContextMenu, show);
+  assert.deepEqual(view.__aetherNativeMenuTranslate?.([{ label: 'Link Settings' }]), [
+    { label: '链接设置' },
+  ]);
+  engine.unmount();
+  assert.equal(view.__aetherNativeMenuTranslate, undefined);
 });
 
 test('translates nested labels and UI attributes in batches without modifying input values', () => {
@@ -331,6 +628,9 @@ test('localizes newly opened sidebar menus and preserves matching conversation a
     Delete: '删除',
     Archive: '归档',
     Duplicate: '复制',
+    'Mark Unread': '标为未读',
+    'Mark Read': '标为已读',
+    Plugins: '插件',
   };
   const sidebar = doc.createElement('div');
   sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
@@ -382,6 +682,221 @@ test('localizes newly opened sidebar menus and preserves matching conversation a
     assert.equal(action.innerText, label);
     assert.equal(action.getAttribute('aria-label'), label);
   }
+});
+
+test('translates split sidebar actions in host popovers without translating icons, shortcuts or titles', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const row = doc.createElement('div');
+  row.setAttribute('data-testid', 'conversation-row-sidebar');
+  const link = doc.createElement('a');
+  link.setAttribute('href', '/c/sidebar');
+  const title = doc.createElement('span');
+  title.setAttribute('data-testid', 'conversation-title');
+  title.append(doc.createTextNode('Mark Unread'));
+  link.append(title);
+  const project = doc.createElement('span');
+  project.setAttribute('data-testid', 'project-name');
+  project.append(doc.createTextNode('Manage Plugins'));
+  row.append(link, project);
+  doc.body.append(row);
+
+  const cases = [
+    ['data-radix-popper-content-wrapper', '', ['Re', 'name'], '重命名'],
+    ['data-floating-ui-portal', '', ['Copy ', 'Conversation ID'], '复制会话 ID'],
+    ['role', 'dialog', ['Mark', 'Unread'], '标为未读'],
+    ['data-slot', 'dropdown-menu-content', ['Mark ', 'as ', 'Read'], '标为已读'],
+    ['data-slot', 'context-menu-content', ['Split', 'Right'], '向右分屏'],
+    ['role', 'menu', ['Manage', 'Plugins'], '管理插件'],
+    ['role', 'dialog', ['Archive'], '归档'],
+    ['role', 'tooltip', ['Pin'], '置顶'],
+  ] as const;
+  const items = cases.map(([attribute, value, label, translation], index) => {
+    const popover = doc.createElement('div');
+    popover.setAttribute(attribute, value);
+    const button = value === 'tooltip' ? popover : doc.createElement('button');
+    if (value === 'menu') button.setAttribute('role', 'menuitem');
+    const icon = doc.createElement('span');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.append(doc.createTextNode('Archive'));
+    button.append(icon);
+    const parts = label.map((text, partIndex) => {
+      const part = doc.createTextNode(text);
+      const wrapper = doc.createElement('span');
+      if (partIndex % 2 === 0) button.append(part);
+      else {
+        wrapper.append(part);
+        button.append(wrapper);
+      }
+      return part;
+    });
+    const key = doc.createElement(index % 2 === 0 ? 'kbd' : 'span');
+    key.setAttribute('data-slot', 'dropdown-menu-shortcut');
+    key.append(doc.createTextNode('⌘R'));
+    button.append(key);
+    if (button !== popover) popover.append(button);
+    (index < 3 ? row : doc.body).append(popover);
+    return { label, translation, parts, icon, key };
+  });
+  const inline = doc.createElement('button');
+  const inlineLabel = doc.createTextNode('Split  Ctrl+K');
+  inline.append(inlineLabel);
+  link.append(inline);
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+  assert.equal(title.innerText, 'Mark Unread');
+  assert.equal(project.innerText, 'Manage Plugins');
+  assert.equal(inlineLabel.data, '分屏打开  Ctrl+K');
+  for (const { parts, translation, icon, key } of items) {
+    assert.equal(
+      parts
+        .map(({ data }) => data)
+        .join('')
+        .trim(),
+      translation,
+    );
+    assert.equal(icon.innerText, 'Archive');
+    assert.equal(key.innerText, '⌘R');
+  }
+
+  const changed = items[2]?.parts[1];
+  assert.ok(changed);
+  changed.data = 'Read';
+  dom.mutation({ type: 'characterData', target: changed });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(items[2]?.parts[0]?.data, '标为已读');
+  assert.equal(changed.data, '');
+
+  engine.unmount();
+  for (const [index, { label, parts }] of items.entries())
+    assert.deepEqual(
+      parts.map(({ data }) => data),
+      index === 2 ? ['Mark', 'Read'] : [...label],
+    );
+  assert.equal(inlineLabel.data, 'Split  Ctrl+K');
+});
+
+test('localizes nested menu items through hidden wrappers while preserving ornaments and whitespace', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const outer = doc.createElement('div');
+  outer.setAttribute('aria-hidden', 'true');
+  outer.setAttribute('data-slot', 'context-menu-content');
+  const submenu = doc.createElement('div');
+  submenu.setAttribute('data-radix-context-menu-sub-content', '');
+  const trigger = doc.createElement('div');
+  trigger.setAttribute('data-slot', 'context-menu-sub-trigger');
+  trigger.setAttribute('aria-hidden', 'true');
+  const name = doc.createTextNode('  Open in ');
+  const fragment = doc.createTextNode('Split Pane  ');
+  const icon = doc.createElement('span');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.append(doc.createTextNode('Archive'));
+  const short = doc.createTextNode('⌘ ⇧ P');
+  const mark = doc.createTextNode('›');
+  trigger.append(icon, name, fragment, short, mark);
+  submenu.append(trigger);
+  outer.append(submenu);
+
+  const labels = [
+    ['Rename...', '重命名…'],
+    ['Rename…', '重命名…'],
+    ['Split Right  ⌘\\', '向右分屏  ⌘\\'],
+    ['Split Right Ctrl + K', '向右分屏 Ctrl + K'],
+    ['Unarchive Conversation ⌦ ✓', '取消归档会话 ⌦ ✓'],
+    ['Move to Project▸', '移至项目▸'],
+  ];
+  const items = labels.map(([before]) => {
+    const item = doc.createElement('div');
+    item.setAttribute('tabindex', '0');
+    const text = doc.createTextNode(before ?? '');
+    item.append(text);
+    submenu.append(item);
+    return text;
+  });
+  const paragraph = doc.createElement('p');
+  const prose = doc.createTextNode('Split Right Ctrl + K');
+  paragraph.append(prose);
+  doc.body.append(outer, paragraph);
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+  assert.equal(name.data, '  在分屏窗格中打开  ');
+  assert.equal(fragment.data, '');
+  assert.equal(short.data, '⌘ ⇧ P');
+  assert.equal(mark.data, '›');
+  assert.equal(icon.innerText, 'Archive');
+  assert.deepEqual(
+    items.map(({ data }) => data),
+    labels.map(([, after]) => after),
+  );
+  assert.equal(prose.data, 'Split Right Ctrl + K');
+  engine.unmount();
+  assert.equal(name.data, '  Open in ');
+  assert.equal(fragment.data, 'Split Pane  ');
+  assert.deepEqual(
+    items.map(({ data }) => data),
+    labels.map(([before]) => before),
+  );
+});
+
+test('rescans opened resident popovers and observes translated open shadow roots', () => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const host = doc.createElement('div');
+  const shadow = (host as unknown as HTMLElement).attachShadow({ mode: 'open' });
+  const protectedHost = doc.createElement('div');
+  protectedHost.setAttribute('data-aether-ui', 'settings');
+  const protectedShadow = (protectedHost as unknown as HTMLElement).attachShadow({ mode: 'open' });
+  const protectedText = doc.createTextNode('Rename');
+  protectedShadow.append(protectedText as unknown as Node);
+  const popover = doc.createElement('div');
+  popover.setAttribute('data-slot', 'popover-content');
+  popover.setAttribute('data-state', 'closed');
+  const link = doc.createElement('a');
+  link.setAttribute('href', '#actions');
+  const label = doc.createTextNode('Open');
+  link.append(label);
+  popover.append(link);
+  shadow.append(popover as unknown as Node);
+  doc.body.append(host, protectedHost);
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  dom.flushFrame();
+  assert.equal(protectedText.data, 'Rename');
+  assert.ok(dom.observers[0]?.targets.has(shadow));
+  assert.equal(dom.observers[0]?.targets.has(protectedShadow), false);
+  label.data = 'Open in Terminal';
+  popover.setAttribute('data-state', 'open');
+  dom.mutation({ type: 'attributes', target: popover, attributeName: 'data-state' });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, '在终端中打开');
+
+  popover.setAttribute('data-state', 'closed');
+  dom.mutation({ type: 'attributes', target: popover, attributeName: 'data-state' });
+  dom.deliver();
+  assert.equal(dom.frames.size, 0);
+
+  label.data = 'Copy Conversation Link';
+  popover.removeAttribute('hidden');
+  dom.mutation({ type: 'attributes', target: popover, attributeName: 'hidden', oldValue: '' });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, '复制会话链接');
+
+  host.setAttribute('data-aether-ui', '');
+  dom.mutation({ type: 'attributes', target: host, attributeName: 'data-aether-ui' });
+  dom.deliver();
+  dom.flushFrame();
+  assert.equal(label.data, 'Copy Conversation Link');
+  assert.equal(dom.observers[0]?.targets.has(shadow), false);
+  engine.unmount();
 });
 
 test('scopes ambiguous text and attributes to menus or controls and restores them on scope changes', () => {

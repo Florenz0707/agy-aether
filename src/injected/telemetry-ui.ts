@@ -20,10 +20,11 @@ import {
 } from './selectors.ts';
 
 import {
-  AETHER_UI_CSS,
+  attachTooltip,
   createButton,
   createProgressBar,
   createStackedBar,
+  ensureUiKitStyle,
   type StackedBarSegment,
 } from './ui-kit.ts';
 
@@ -77,7 +78,7 @@ const css = `
   flex: none; inline-size: 28px; min-block-size: 28px; color: var(--aether-ui-muted);
 }
 .aether-telemetry .aether-button[aria-expanded="true"] {
-  color: var(--aether-ui-accent); background: var(--aether-ui-tint);
+  color: var(--aether-ui-fg); background: color-mix(in srgb, var(--aether-ui-fg) 8%, transparent);
 }
 .aether-telemetry.aether-telemetry-popover {
   position: fixed; z-index: 2147483640; left: 8px; bottom: 8px;
@@ -95,9 +96,10 @@ const css = `
   display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px;
 }
 .aether-telemetry-note { color: var(--aether-ui-muted); }
+.aether-telemetry-note[data-tone="warning"] { color: var(--aether-ui-warning); }
 .aether-telemetry-status {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
-  color: var(--telemetry-tone); background: color-mix(in srgb, var(--telemetry-tone) 12%, transparent);
+  color: var(--aether-ui-fg); background: color-mix(in srgb, var(--aether-ui-fg) 7%, transparent);
 }
 .aether-telemetry-card {
   display: grid; gap: 8px; min-inline-size: 0; padding: 10px 11px; border-radius: 11px;
@@ -319,7 +321,8 @@ export function createTelemetryUi(doc: Document): RendererModule {
       onClick: () => setOpen(details.hidden),
       signal,
     });
-    button.title = dashboardTitle;
+    const tooltip = attachTooltip(doc, button, { text: dashboardTitle, placement: 'top' });
+    signal.addEventListener('abort', tooltip.destroy, { once: true });
     button.setAttribute('aria-controls', details.id);
     button.setAttribute('aria-expanded', 'false');
     root.append(button, metrics);
@@ -345,6 +348,16 @@ export function createTelemetryUi(doc: Document): RendererModule {
       badge.append(styled('span', 'dot'), element('span', status.label));
 
       const quotas = card('模型配额');
+      if (quota?.offline || quota?.stale) {
+        const message = quota.offline
+          ? quota.groups.length
+            ? '配额服务离线，正在显示最近缓存的数据。'
+            : '配额服务离线，暂无缓存数据。'
+          : '配额暂未更新，正在显示最近缓存的数据。';
+        const note = styled('p', 'note', message);
+        note.setAttribute('data-tone', 'warning');
+        quotas.append(note);
+      }
       for (const group of quota?.groups ?? []) {
         const groupNode = styled('div', 'quota-group');
         const grid = styled('div', 'grid');
@@ -449,6 +462,7 @@ export function createTelemetryUi(doc: Document): RendererModule {
 
     function setOpen(open: boolean) {
       if (open === !details.hidden) return;
+      tooltip.hide();
       details.hidden = !open;
       button.setAttribute('aria-expanded', String(open));
       if (open) {
@@ -466,6 +480,7 @@ export function createTelemetryUi(doc: Document): RendererModule {
         clearInterval(timer);
         timer = undefined;
         countdowns = [];
+        details.replaceChildren();
       }
     }
 
@@ -482,8 +497,8 @@ export function createTelemetryUi(doc: Document): RendererModule {
       (event) => {
         if (event.defaultPrevented || event.key !== 'Escape' || details.hidden) return;
         event.preventDefault();
-        setOpen(false);
         button.focus();
+        setOpen(false);
       },
       { signal },
     );
@@ -669,11 +684,7 @@ export function createTelemetryUi(doc: Document): RendererModule {
     style = element('style', css);
     style.setAttribute('data-aether-ui', 'telemetry-styles');
     const head = doc.head ?? doc.documentElement;
-    if (!doc.querySelector(uiStyleSelector)) {
-      const shared = element('style', AETHER_UI_CSS);
-      shared.setAttribute('data-aether-ui', 'ui-kit-style');
-      head.append(shared);
-    }
+    ensureUiKitStyle(doc);
     head.append(style);
     const win = doc.defaultView;
     const onRoute = () => sync();
@@ -752,7 +763,11 @@ export function createTelemetryUi(doc: Document): RendererModule {
     observer = undefined;
     style?.remove();
     style = undefined;
-    if (!doc.querySelector('style[data-aether-ui="session-actions-style"]'))
+    if (
+      !doc.querySelector(
+        'style[data-aether-ui="session-actions-style"], style[data-aether-ui="settings-trigger-style"]',
+      )
+    )
       doc.querySelector(uiStyleSelector)?.remove();
     view?.close();
     view = undefined;

@@ -101,7 +101,11 @@ interface WireReply {
   result?: unknown;
 }
 
-function startStdio(t: TestContext, subagents: Partial<AetherConfig['subagents']> = {}) {
+function startStdio(
+  t: TestContext,
+  subagents: Partial<AetherConfig['subagents']> = {},
+  preload?: string,
+) {
   const home = tempDir(t);
   const env = {
     HOME: home,
@@ -121,6 +125,7 @@ function startStdio(t: TestContext, subagents: Partial<AetherConfig['subagents']
         "const fs = require('node:fs');",
         'const args = process.argv.slice(2);',
         "if (args[0] === '--version') { console.log('codex 1.2.3'); process.exit(); }",
+        "if (args[0] === 'mcp') { console.log('[]'); process.exit(); }",
         "const prompt = fs.readFileSync(0, 'utf8');",
         "if (prompt === 'hold') {",
         "  process.on('SIGTERM', () => {});",
@@ -136,7 +141,8 @@ function startStdio(t: TestContext, subagents: Partial<AetherConfig['subagents']
   );
 
   const bundle = fileURLToPath(new URL('../dist/mcp/server.mjs', import.meta.url));
-  const child = spawn(process.execPath, [bundle], { cwd: home, env, stdio: 'pipe' });
+  const args = preload ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : [];
+  const child = spawn(process.execPath, [...args, bundle], { cwd: home, env, stdio: 'pipe' });
   const closed = once(child, 'close');
   const frames: string[] = [];
   const stdout = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -168,7 +174,17 @@ function startStdio(t: TestContext, subagents: Partial<AetherConfig['subagents']
     return receive(id);
   }
 
-  return { home, child, closed, frames, request, receive, sent, diagnostics: () => diagnostics };
+  return {
+    home,
+    paths,
+    child,
+    closed,
+    frames,
+    request,
+    receive,
+    sent,
+    diagnostics: () => diagnostics,
+  };
 }
 
 function toolPayload<T>(reply: WireReply): T {
@@ -285,6 +301,18 @@ test('bundled stdio MCP negotiates, lists exactly four tools and enforces locked
   mcp.child.stdin.end();
   assert.deepEqual(await mcp.closed, [0, null]);
   assert.equal(mcp.diagnostics(), '');
+  const lines = readFileSync(mcp.paths.mcpLog, 'utf8').trim().split('\n');
+  const events = lines.map((line) => JSON.parse(line));
+  assert.equal(events[0]?.event, 'server_start');
+  assert.equal(events.at(-1)?.event, 'server_stop');
+  for (const event of [events[0], events.at(-1)]) {
+    assert.equal(event?.pid, mcp.child.pid);
+    assert.equal(event?.ppid, process.pid);
+    assert.ok(event?.rssMb > 0);
+    assert.ok(event?.heapUsedMb > 0);
+    assert.ok(event?.externalMb >= 0);
+  }
+  assert.doesNotMatch(lines.join('\n'), /Locked-Model|mcp-test-thread|review/);
 });
 
 test('bundled stdio MCP rejects disabled backend operations and exits after stdin closes', async (t) => {
@@ -300,7 +328,7 @@ test('bundled stdio MCP rejects disabled backend operations and exits after stdi
   assert.equal(mcp.diagnostics(), '');
 });
 
-for (const shutdown of ['SIGINT', 'SIGTERM', 'stdin close'] as const) {
+for (const shutdown of ['SIGINT', 'SIGTERM', 'SIGHUP', 'stdin close'] as const) {
   test('bundled stdio MCP cleans up pending workers on ' + shutdown, async (t) => {
     const mcp = startStdio(t, { enabled: true, nativeWakeup: false });
     mcp.sent(rpc(0, 'tools/call', call('aether_worker_run', { prompt: 'hold', waitMs: 150_000 })));
@@ -317,3 +345,52 @@ for (const shutdown of ['SIGINT', 'SIGTERM', 'stdin close'] as const) {
     assert.equal(mcp.diagnostics(), '');
   });
 }
+
+test('bundled stdio MCP stops an active single-turn ask when stdin closes', async (t) => {
+  const mcp = startStdio(t, { enabled: true, nativeWakeup: false });
+  mcp.sent(rpc(0, 'tools/call', call('aether_ask', { prompt: 'hold' })));
+  const started = join(mcp.home, 'active-codex');
+  await until(() => existsSync(started));
+  const pid = Number(readFileSync(started, 'utf8'));
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.closed, [0, null]);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('bundled stdio MCP exits and records a timeout when a backend ignores shutdown', async (t) => {
+  const mcp = startStdio(
+    t,
+    { enabled: true, nativeWakeup: false },
+    `import { writeFileSync } from 'node:fs';
+     globalThis.fetch = () => {
+       writeFileSync('direct-fetch-started', '');
+       return new Promise(() => {});
+     };`,
+  );
+  atomicWrite(
+    mcp.paths.providers,
+    JSON.stringify([
+      {
+        id: 'mock-direct',
+        name: 'Fixture',
+        protocol: 'openai',
+        baseUrl: 'https://test.invalid',
+        models: ['Model-X'],
+        defaultModel: 'Model-X',
+        enabled: true,
+      },
+    ]),
+  );
+  atomicWrite(mcp.paths.secrets, JSON.stringify({ 'mock-direct': null }));
+  mcp.sent(
+    rpc(0, 'tools/call', call('aether_ask', { prompt: 'hold', target: 'mock-direct::Model-X' })),
+  );
+  await until(() => existsSync(join(mcp.home, 'direct-fetch-started')));
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.closed, [0, null]);
+  const lines = readFileSync(mcp.paths.mcpLog, 'utf8').trim().split('\n');
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line).event),
+    ['server_start', 'server_stop', 'shutdown_timeout'],
+  );
+});

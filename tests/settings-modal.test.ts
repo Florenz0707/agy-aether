@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createBridge } from '../src/injected/bridge.ts';
 import type { RendererState } from '../src/injected/index.ts';
 import { createSettingsModal } from '../src/injected/settings-modal.ts';
+import { createToastManager } from '../src/injected/ui-kit.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import {
   BINDING,
@@ -110,6 +111,25 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     assert.equal(last?.method, method);
     assert.deepEqual(last && 'params' in last ? last.params : undefined, params);
   }
+  function assertNotice(message: string, tone: string) {
+    const dialog = root().querySelector('dialog');
+    const stack = dom.doc.querySelector('.aether-toast-stack');
+    const toast = stack
+      ?.querySelectorAll('.aether-toast')
+      .find((node) => node.children[1]?.textContent === message);
+    const status = dialog?.querySelector('.aether-settings-status');
+    assert.equal(status?.textContent, message);
+    assert.equal(status?.getAttribute('data-tone'), tone);
+    assert.equal(status?.getAttribute('role'), tone === 'error' ? 'alert' : 'status');
+    if (tone === 'success' || tone === 'info') {
+      assert.equal(stack?.parentNode, dom.doc.body);
+      assert.equal(dialog?.querySelector('.aether-toast-stack'), null);
+      assert.equal(toast?.getAttribute('data-tone'), tone);
+    } else {
+      assert.equal(toast, undefined);
+      assert.equal(stack?.querySelector('.aether-toast[data-tone="' + tone + '"]') ?? null, null);
+    }
+  }
   return {
     ...dom,
     modal,
@@ -122,6 +142,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     choose,
     requests,
     assertRequest,
+    assertNotice,
     fontReads: () => fontReads,
     assetReads: () => assetReads,
     forcedQuota,
@@ -310,7 +331,7 @@ test('fixed trigger clears visible host buttons and recomputes the inset after r
   assert.equal(trigger.style.insetInlineEnd, '12px');
 });
 
-test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallback', (t) => {
+test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog', (t) => {
   const f = fixture({ platform: 'Linux x86_64', shadow: false, nativeDialog: false });
   t.after(f.close);
   f.mount();
@@ -331,8 +352,53 @@ test('supports Ctrl shortcuts and keyboard focus in the light-DOM dialog fallbac
   assert.equal(f.doc.activeElement?.innerText, '在 Finder 中显示');
   assert.equal(f.key({ key: 'Tab' }).defaultPrevented, true);
   assert.equal(f.doc.activeElement, first);
+  f.click('系统与启动');
+  const dialog = f.root().querySelector('dialog');
+  const beforeReset = f.requests.length;
+  f.click('恢复默认设置');
+  assert.equal(dialog?.querySelector('.aether-popconfirm')?.parentNode, dialog);
+  f.click('取消');
+  assert.equal(f.requests.length, beforeReset);
   f.click('关闭设置');
   assert.equal(f.host(), null);
+});
+
+test('shows the titlebar tooltip with the platform shortcut and destroys it on unmount', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [platform, shortcut] of [
+    ['MacIntel', '⌘⇧,'],
+    ['Linux x86_64', 'Ctrl+Shift+,'],
+  ]) {
+    const f = fixture({ platform });
+    t.after(f.close);
+    f.mount();
+    const trigger = f.trigger();
+    assert.ok(trigger);
+    assert.equal(trigger.title, '');
+    assert.equal(trigger.getAttribute('aria-label'), 'Aether 设置');
+    assert.equal(trigger.querySelector('defs'), null);
+
+    trigger.dispatchEvent(new Event('mouseenter'));
+    t.mock.timers.tick(350);
+    const tooltip = f.doc.querySelector('[role="tooltip"]');
+    assert.ok(tooltip);
+    assert.equal(tooltip.innerText, 'Aether 设置' + shortcut);
+    assert.equal(tooltip.getAttribute('data-side'), 'bottom');
+    assert.equal(trigger.getAttribute('aria-describedby'), tooltip.getAttribute('id'));
+
+    trigger.click();
+    assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+    f.click('关闭设置');
+    trigger.dispatchEvent(new Event('focus'));
+    t.mock.timers.tick(350);
+    assert.ok(f.doc.querySelector('[role="tooltip"]'));
+    f.modal.unmount();
+    assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+    assert.equal(trigger.getAttribute('aria-describedby'), null);
+    trigger.dispatchEvent(new Event('mouseenter'));
+    t.mock.timers.tick(350);
+    assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+  }
 });
 
 test('shows all settings sections and connects language, fonts, styling, and both file actions', async (t) => {
@@ -353,7 +419,7 @@ test('shows all settings sections and connects language, fonts, styling, and bot
       '字体与排版',
       '自定义样式',
       '遥测与仪表盘',
-      '工作流与分区',
+      '工作流与分组',
       '光影与波纹',
       '像素桌宠',
       '外部子智能体',
@@ -364,13 +430,16 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   assert.equal(tabs[0]?.getAttribute('aria-current'), 'true');
   const brand = f.root().querySelector('.aether-settings-brand');
   assert.ok(brand?.querySelector('circle')?.getAttribute('class') === 'aether-crest-core');
+  assert.ok(brand?.querySelector('defs'));
   assert.equal(brand?.innerText, `Aetherv${VERSION}`);
   const dialog = f.root().querySelector('dialog');
-  const cssText = f.root().querySelector('style')?.textContent ?? '';
+  const cssText =
+    f.root().querySelector('style[data-aether-ui="settings-dialog-style"]')?.textContent ?? '';
   assert.match(cssText, /width: min\(780px, 92vw\)/);
   assert.match(cssText, /height: min\(560px, 86vh\)/);
   assert.match(cssText, /grid-template-columns: 184px minmax\(0, 1fr\)/);
-  assert.match(cssText, /\.aether-slider-range\s*\{[^}]*opacity: 0/);
+  const kitCss = f.root().querySelector('style[data-aether-ui="ui-kit-style"]')?.textContent ?? '';
+  assert.match(kitCss, /\.aether-slider-range\s*\{[^}]*opacity: 0/);
   for (const page of ['自定义样式', '光影与波纹', '外部子智能体', '常规与汉化']) {
     f.click(page);
     assert.equal(f.root().querySelector('dialog'), dialog);
@@ -399,7 +468,7 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   f.fail();
   await flush();
   assert.equal(checked(enabled), true);
-  assert.match(f.root().innerText, /无法保存设置/);
+  f.assertNotice('无法保存设置。', 'error');
 
   f.choose('界面语言', '宿主原生');
   f.assertRequest('config:patch', { locale: 'native' });
@@ -606,7 +675,7 @@ test('patches both session action toggles from the workflow page', async (t) => 
   t.after(f.close);
   f.mount();
   f.trigger()?.click();
-  f.click('工作流与分区');
+  f.click('工作流与分组');
   f.reply({ status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null });
   const branch = f.control('启用分支会话');
   const edit = f.control('启用消息原位编辑');
@@ -632,22 +701,42 @@ test('checks Prism availability and imports partitions through the workflow page
   t.after(f.close);
   f.mount();
   f.trigger()?.click();
-  assert.equal(f.click('工作流与分区').getAttribute('aria-current'), 'true');
+  assert.equal(f.click('工作流与分组').getAttribute('aria-current'), 'true');
   f.assertRequest('partitions:prismStatus');
-  const importButton = f.click('导入分区');
+  assert.match(f.root().innerText, /正在检测 Prism 分组文件/);
+  const importButton = f.click('导入分组');
   assert.equal(importButton.disabled, true);
   f.reply({ status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null });
   await flush();
-  assert.match(f.root().innerText, /未找到 Prism 分区文件/);
+  assert.match(f.root().innerText, /未找到 Prism 分组文件/);
   assert.equal(importButton.disabled, true);
 
-  const enabled = f.control('启用项目分区');
+  for (const [status, message] of [
+    ['invalid', 'Prism 分组文件格式无效'],
+    ['unreadable', '无法读取 Prism 分组文件'],
+  ] as const) {
+    f.click('工作流与分组');
+    f.assertRequest('partitions:prismStatus');
+    f.reply({ status, projectCount: 0, partitionCount: 0, sourcePath: null });
+    await flush();
+    assert.ok(f.root().innerText.includes(message));
+    assert.equal(importButton.disabled, true);
+  }
+
+  f.click('工作流与分组');
+  f.assertRequest('partitions:prismStatus');
+  f.fail();
+  await flush();
+  assert.match(f.root().innerText, /无法检测 Prism 分组文件/);
+  assert.equal(importButton.disabled, true);
+
+  const enabled = f.control('启用项目分组');
   enabled.click();
   f.assertRequest('config:patch', { workflow: { projectPartitions: false } });
   f.reply({ ...state.config, workflow: { ...state.config.workflow, projectPartitions: false } });
 
   f.click('常规与汉化');
-  f.click('工作流与分区');
+  f.click('工作流与分组');
   const available = {
     status: 'available',
     projectCount: 1,
@@ -656,7 +745,7 @@ test('checks Prism availability and imports partitions through the workflow page
   } as const;
   f.reply(available);
   await flush();
-  assert.match(f.root().innerText, /从 Obsidian Prism 一键导入分区1 个分区 · 1 个项目/);
+  assert.match(f.root().innerText, /从 Obsidian Prism 一键导入分组1 个分组 · 1 个项目/);
   assert.ok(f.root().innerText.includes(available.sourcePath));
   assert.equal(importButton.disabled, false);
 
@@ -670,12 +759,31 @@ test('checks Prism availability and imports partitions through the workflow page
   };
   f.reply({ state: imported, importedPartitions: 1, importedProjects: 1 });
   await flush();
-  assert.match(f.root().innerText, /已导入 1 个分区、1 个项目/);
+  f.assertNotice('已导入 1 个分组、1 个项目。', 'success');
   f.assertRequest('partitions:prismStatus');
   f.reply(available);
   await flush();
   assert.equal(importButton.disabled, false);
   assert.equal(loading(importButton), null);
+
+  importButton.click();
+  f.assertRequest('partitions:migratePrism');
+  f.fail();
+  await flush();
+  f.assertNotice('无法导入 Prism 分组。', 'error');
+  f.assertRequest('partitions:prismStatus');
+  f.reply(available);
+  await flush();
+
+  importButton.click();
+  f.reply({ state: imported, importedPartitions: 0, importedProjects: 0 });
+  await flush();
+  f.assertNotice('没有可导入的新分组或项目。', 'info');
+
+  const dialog = f.root().querySelector('dialog');
+  f.click('关闭设置');
+  assert.equal(dialog?.querySelector('.aether-toast-stack'), null);
+  assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
 });
 
 test('imports a chosen local JSON before Prism file discovery completes', async (t) => {
@@ -683,7 +791,7 @@ test('imports a chosen local JSON before Prism file discovery completes', async 
   t.after(f.close);
   f.mount();
   f.trigger()?.click();
-  f.click('工作流与分区');
+  f.click('工作流与分组');
   const statusRequest = f.requests.at(-1);
   f.assertRequest('partitions:prismStatus');
   const picker = f.root().querySelector("input[type='file']");
@@ -710,14 +818,14 @@ test('imports a chosen local JSON before Prism file discovery completes', async 
   };
   f.reply({ state: imported, importedPartitions: 1, importedProjects: 0 });
   await until(() => loading(button) === null);
-  assert.match(f.root().innerText, /已导入 1 个分区、0 个项目/);
+  assert.match(f.root().innerText, /已导入 1 个分组、0 个项目/);
   assert.equal(button.disabled, false);
   f.reply(
     { status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null },
     statusRequest,
   );
   await flush();
-  assert.match(f.root().innerText, /未找到 Prism 分区文件/);
+  assert.match(f.root().innerText, /未找到 Prism 分组文件/);
 });
 
 test('loads runtime and launcher status and wires launcher management and reset', async (t) => {
@@ -760,16 +868,48 @@ test('loads runtime and launcher status and wires launcher management and reset'
   f.reply({ ...state.config, runtime: { autoRelaunchWithDebugPort: false } });
   await flush();
   assert.equal(loading(remove), null);
+  const beforeReset = f.requests.length;
   const reset = f.click('恢复默认设置');
-  assert.equal(loading(reset), 'true');
+  const dialog = f.root().querySelector('dialog');
+  const popup = () => dialog?.querySelector('.aether-popconfirm');
+  assert.equal(popup()?.parentNode, dialog);
+  assert.equal(popup()?.getAttribute('data-tone'), 'warning');
+  assert.match(popup()?.innerText ?? '', /恢复默认设置？所有外观、遥测与动效开关将重置为默认值。/);
+  assert.equal(f.requests.length, beforeReset);
+  f.click('取消');
+  assert.equal(popup(), null);
+  assert.equal(f.requests.length, beforeReset);
+
+  reset.click();
+  assert.equal(f.key({ key: 'Escape' }).defaultPrevented, true);
+  assert.equal(popup(), null);
+  assert.ok(f.host());
+  assert.equal(f.requests.length, beforeReset);
+
+  reset.click();
+  const confirm = f.click('确认重置');
+  assert.equal(loading(confirm), 'true');
+  f.assertRequest('config:reset');
+  confirm.click();
+  assert.equal(f.requests.length, beforeReset + 1);
+  f.fail();
+  await flush();
+  f.assertNotice('无法恢复默认设置。', 'error');
+  assert.equal(popup(), null);
+
+  reset.click();
+  assert.equal(loading(f.click('确认重置')), 'true');
   f.assertRequest('config:reset');
   f.reply(DEFAULT_CONFIG);
   await flush();
   assert.equal(checked(auto), true);
-  assert.match(f.root().innerText, /已恢复默认设置/);
+  f.assertNotice('已恢复默认设置。', 'success');
+  assert.equal(popup(), null);
   assert.equal(loading(reset), null);
 
   f.key({ key: 'Escape' });
+  assert.equal(dialog?.querySelector('.aether-toast-stack'), null);
+  assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
   f.trigger()?.click();
   f.click('系统与启动');
   f.reply(
@@ -791,12 +931,75 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   f.trigger()?.click();
   f.click('系统与启动');
   const oldView = f.root();
+  f.click('恢复默认设置');
+  const confirm = f.click('确认重置');
+  const reset = f.requests.at(-1);
+  f.assertRequest('config:reset');
   f.modal.unmount();
   f.reply({ version: '99', mode: 'dev', connected: true, circuitOpen: true }, f.requests[0]);
-  f.fail();
+  f.fail(f.requests[1]);
+  f.reply(DEFAULT_CONFIG, reset);
   await flush();
   assert.equal(f.host(), null);
+  assert.equal(oldView.querySelector('.aether-popconfirm'), null);
+  assert.equal(oldView.querySelector('.aether-toast-stack'), null);
+  assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
+  confirm.click();
+  assert.equal(f.requests.length, 3);
   assert.doesNotMatch(oldView.innerText, /版本 99|无法读取启动器状态/);
+});
+
+test('settings shares the document toast above its scrim and restores background interaction', async (t) => {
+  const f = fixture();
+  const sessionNotices = createToastManager(f.document);
+  t.after(f.close);
+  t.after(sessionNotices.destroy);
+  const app = f.doc.createElement('main');
+  const alreadyInert = f.doc.createElement('div');
+  const lateHostOverlay = f.doc.createElement('div');
+  app.setAttribute('data-testid', 'conversation-view');
+  app.rect = { ...app.rect, right: 950, top: 55 };
+  alreadyInert.setAttribute('inert', 'prior');
+  f.doc.body.append(app, alreadyInert);
+  const sessionToast = sessionNotices.show({ message: '分支已创建', durationMs: 0 });
+  assert.ok(sessionToast);
+
+  f.mount();
+  const trigger = f.trigger();
+  trigger?.focus();
+  trigger?.click();
+  assert.equal(app.hasAttribute('inert'), true);
+  f.doc.body.append(lateHostOverlay);
+  f.mutation({ type: 'childList', target: f.doc.body, addedNodes: [lateHostOverlay] });
+  f.deliver();
+  assert.equal(lateHostOverlay.hasAttribute('inert'), true);
+  assert.equal(
+    f.root().querySelector('.aether-settings-scrim')?.querySelector('dialog')?.getAttribute('open'),
+    '',
+  );
+  const settingsStyle = f.root().querySelector('style[data-aether-ui="settings-dialog-style"]');
+  assert.match(settingsStyle?.textContent ?? '', /\.aether-settings-scrim\s*\{[^}]*z-index: 10000/);
+  f.click('系统与启动');
+  f.click('恢复默认设置');
+  f.click('确认重置');
+  f.reply(DEFAULT_CONFIG);
+  await flush();
+  f.assertNotice('已恢复默认设置。', 'success');
+
+  const stack = f.doc.querySelector('.aether-toast-stack');
+  assert.ok(stack);
+  assert.deepEqual(
+    [stack.style.top, stack.style.right, stack.style.inlineSize],
+    ['67px', '266px', '368px'],
+  );
+  assert.equal(stack.childElementCount, 2);
+  assert.equal(stack.hasAttribute('inert'), false);
+  f.click('关闭设置');
+  assert.equal(app.hasAttribute('inert'), false);
+  assert.equal(lateHostOverlay.hasAttribute('inert'), false);
+  assert.equal(alreadyInert.getAttribute('inert'), 'prior');
+  assert.equal(f.doc.activeElement, trigger);
+  assert.deepEqual(stack.children, [sessionToast]);
 });
 
 test('external subagent settings discover targets and manage credentials without pre-filling the key', async (t) => {
@@ -927,12 +1130,29 @@ test('external subagent settings discover targets and manage credentials without
   f.reply([provider]);
   await flush();
   assert.equal(loading(refreshProviders), null);
+  const beforeDelete = f.requests.length;
   const remove = f.click('删除');
-  assert.equal(loading(remove), 'true');
+  const dialog = f.root().querySelector('dialog');
+  const popup = () => dialog?.querySelector('.aether-popconfirm');
+  assert.equal(popup()?.parentNode, dialog);
+  assert.equal(popup()?.getAttribute('data-tone'), 'danger');
+  assert.match(
+    popup()?.innerText ?? '',
+    new RegExp(`删除供应商「${provider.name}」？关联密钥也将一并安全清除。`),
+  );
+  assert.equal(f.requests.length, beforeDelete);
+  f.click('取消');
+  assert.equal(popup(), null);
+  assert.equal(f.requests.length, beforeDelete);
+
+  remove.click();
+  assert.equal(loading(f.click('确认删除')), 'true');
   f.assertRequest('subagents:deleteProvider', { id: 'gateway' });
   f.reply([]);
   await flush();
   assert.equal(loading(remove), null);
+  assert.equal(popup(), null);
+  f.assertNotice('已删除供应商。', 'success');
   assert.match(f.root().innerText, /尚未配置供应商/);
 
   const refreshStatus = f.click('刷新本机状态');
@@ -951,6 +1171,16 @@ test('external subagent settings discover targets and manage credentials without
   assert.equal(loading(refreshStatus), null);
 
   f.click('新增供应商');
+  const formError = form.querySelector('.aether-field-error');
+  assert.ok(formError);
+  const requestCount = f.requests.length;
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(f.requests.length, requestCount);
+  assert.equal(formError.hidden, false);
+  assert.equal(formError.getAttribute('role'), 'alert');
+  assert.match(formError.innerText, /请检查供应商/);
+  form.dispatchEvent(new Event('input'));
+  assert.equal(formError.hidden, true);
   f.control('供应商 ID').value = 'new';
   f.control('供应商名称').value = 'New';
   f.control('Base URL').value = 'https://example.invalid';
@@ -969,6 +1199,16 @@ test('external subagent settings discover targets and manage credentials without
     defaultModel: 'one',
     enabled: false,
   } as const;
+  f.assertRequest('subagents:saveProvider', added);
+  f.fail();
+  await flush();
+  assert.equal(form.hidden, false);
+  assert.equal(formError.hidden, false);
+  assert.equal(formError.innerText, '无法保存供应商。');
+  assert.equal(f.root().querySelector('.aether-toast[data-tone="error"]'), null);
+  form.dispatchEvent(new Event('input'));
+  assert.equal(formError.hidden, true);
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
   f.assertRequest('subagents:saveProvider', added);
   f.reply({ ...added, models: [...added.models], hasApiKey: false });
   await flush();

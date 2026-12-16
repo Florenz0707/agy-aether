@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate as flushTasks } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import type { Transport } from '../src/cdp/cdp-client.ts';
 import type { Target } from '../src/cdp/port-discovery.ts';
@@ -33,6 +34,8 @@ class MockTransport implements Transport {
   methods: string[] = [];
   evaluations: string[] = [];
   downstream: Downstream[] = [];
+  menuProbes: Record<string, unknown>[] = [];
+  menuAnchorReady = false;
   closed = false;
   url = target.url;
   on(method: string, callback: (params: Record<string, unknown>) => void) {
@@ -58,6 +61,63 @@ class MockTransport implements Transport {
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
+    if (
+      typeof params.objectGroup === 'string' &&
+      params.objectGroup.startsWith('aether-native-menu-')
+    ) {
+      if (method !== 'Runtime.evaluate') return {};
+      const expression = String(params.expression);
+      if (expression === 'globalThis.__aetherNativeMenuTrampoline')
+        return { result: { objectId: 'trampoline' } };
+      if (expression.includes('/__aether_menu_probe')) {
+        this.emit('Debugger.paused', {
+          hitBreakpoints: ['probe'],
+          callFrames: [
+            {
+              callFrameId: 'frame',
+              location: { scriptId: 'menu-script' },
+              scopeChain: [{ type: 'closure', object: { objectId: 'paused-closure' } }],
+            },
+          ],
+        });
+        return {};
+      }
+      this.menuProbes.push(params);
+      if (this.menuAnchorReady) return { result: { type: 'function', objectId: 'anchor' } };
+      return {};
+    }
+    if (method === 'Runtime.getProperties')
+      return params.objectId === 'anchor'
+        ? {
+            internalProperties: [
+              {
+                name: '[[FunctionLocation]]',
+                value: { value: { scriptId: 'menu-script', lineNumber: 0, columnNumber: 0 } },
+              },
+              { name: '[[Scopes]]', value: { objectId: 'scopes' } },
+            ],
+          }
+        : { result: [{ name: '0', value: { description: 'Closure', objectId: 'closure' } }] };
+    if (method === 'Runtime.callFunctionOn')
+      return {
+        result: {
+          value:
+            params.objectId === 'anchor'
+              ? {
+                  variableName: 'e',
+                  scopeType: 'closure',
+                  scopeIndex: 0,
+                  detail: 'function(arity=1)',
+                }
+              : params.objectId === 'paused-closure',
+        },
+      };
+    if (method === 'Debugger.setBreakpoint') return { breakpointId: 'probe' };
+    if (
+      method === 'Runtime.evaluate' &&
+      String(params.expression).startsWith('delete globalThis.__aetherNativeMenuOriginal;')
+    )
+      return { result: { value: true } };
     this.methods.push(method);
     if (method === 'Runtime.enable') this.context(1);
     if (method === 'Page.getFrameTree')
@@ -120,6 +180,129 @@ test('attach, reload, hash replacement, disconnect recovery and idempotent teard
   assert.ok(socket.closed);
   assert.equal(fsm.state, 'DISCONNECTED');
 });
+
+test('enters ACTIVE while a native menu probe is pending and does not repeat it on bundle updates', async () => {
+  const socket = new MockTransport();
+  const send = socket.send.bind(socket);
+  let releaseProbe: () => void = () => {};
+  const blocked = new Promise<void>((resolve) => {
+    releaseProbe = resolve;
+  });
+  socket.send = async (method, params) => {
+    const result = await send(method, params);
+    if (socket.menuProbes.includes(params ?? {})) await blocked;
+    return result;
+  };
+  const fsm = createTargetFsm(
+    target,
+    async () => socket,
+    async () => null,
+    fail,
+  );
+  try {
+    await fsm.attach(bundle);
+    assert.equal(fsm.state, 'ACTIVE');
+    assert.equal(socket.menuProbes.length, 1);
+    await fsm.update({ code: 'next', bundleHash: 'b' });
+    assert.equal(socket.menuProbes.length, 1);
+    assert.equal(fsm.state, 'ACTIVE');
+    releaseProbe();
+    await until(() => socket.menuProbes.length === 2);
+    assert.equal(fsm.state, 'ACTIVE');
+  } finally {
+    releaseProbe();
+    await fsm.teardown();
+  }
+});
+
+test('retries a missing native menu anchor after startup and logs success once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const socket = new MockTransport();
+  const info: string[] = [];
+  const fsm = createTargetFsm(
+    target,
+    async () => socket,
+    async () => null,
+    fail,
+    (line) => info.push(line),
+  );
+  await fsm.attach(bundle);
+  await flushTasks();
+  assert.equal(socket.menuProbes.length, 2);
+  assert.deepEqual(info, []);
+  t.mock.timers.tick(500);
+  await flushTasks();
+  assert.equal(socket.menuProbes.length, 4);
+  socket.menuAnchorReady = true;
+  t.mock.timers.tick(499);
+  assert.equal(socket.menuProbes.length, 4);
+  t.mock.timers.tick(1);
+  await flushTasks();
+  assert.equal(socket.menuProbes.length, 5);
+  assert.deepEqual(info, [
+    'Native menu hook: ok (var=e, scope=0, method=setVar, sig=function(arity=1))',
+  ]);
+  await fsm.update({ code: 'updated', bundleHash: 'b' });
+  t.mock.timers.tick(5000);
+  await flushTasks();
+  assert.equal(socket.menuProbes.length, 5);
+  await fsm.teardown();
+});
+
+test('stops after eight native menu retries and logs the final reason once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const socket = new MockTransport();
+  const info: string[] = [];
+  const fsm = createTargetFsm(
+    target,
+    async () => socket,
+    async () => null,
+    fail,
+    (line) => info.push(line),
+  );
+  await fsm.attach(bundle);
+  await flushTasks();
+  for (let i = 0; i < 8; i++) {
+    assert.deepEqual(info, []);
+    t.mock.timers.tick(500);
+    await flushTasks();
+  }
+  assert.equal(socket.menuProbes.length, 18);
+  assert.deepEqual(info, ['Native menu hook: anchor_missing']);
+  await fsm.update({ code: 'updated', bundleHash: 'b' });
+  t.mock.timers.tick(5000);
+  await flushTasks();
+  assert.equal(socket.menuProbes.length, 18);
+  await fsm.teardown();
+});
+
+for (const event of ['teardown', 'close', 'destroyed', 'cleared'] as const) {
+  test(`cancels the pending native menu retry on ${event}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const socket = new MockTransport();
+    const info: string[] = [];
+    const fsm = createTargetFsm(
+      target,
+      async () => socket,
+      async () => null,
+      fail,
+      (line) => info.push(line),
+    );
+    await fsm.attach(bundle);
+    await flushTasks();
+    assert.equal(socket.menuProbes.length, 2);
+    if (event === 'teardown') await fsm.teardown();
+    if (event === 'close') socket.close();
+    if (event === 'destroyed')
+      socket.emit('Runtime.executionContextDestroyed', { executionContextId: 1 });
+    if (event === 'cleared') socket.emit('Runtime.executionContextsCleared');
+    t.mock.timers.tick(5000);
+    await flushTasks();
+    assert.equal(socket.menuProbes.length, 2);
+    assert.deepEqual(info, []);
+    await fsm.teardown();
+  });
+}
 
 test('iframe requests are ignored and navigation to an ineligible frame blocks reinjection', async () => {
   const socket = new MockTransport();

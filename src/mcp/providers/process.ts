@@ -54,6 +54,7 @@ interface ProcessOptions {
   idleTimeoutMs?: number;
   maxOutputBytes: number;
   signal?: AbortSignal | undefined;
+  onSpawn?: ((pid: number) => void) | undefined;
 }
 
 export interface ProcessResult {
@@ -62,6 +63,57 @@ export interface ProcessResult {
   code: number | null;
   truncated: boolean;
   status: 'exited' | 'failed' | 'timeout' | 'idle-timeout' | 'aborted';
+}
+
+function createTail(limit: number) {
+  let chunks: Buffer[] = [];
+  let head = 0;
+  let totalBytes = 0;
+  let truncated = false;
+  const empty = Buffer.alloc(0);
+
+  return {
+    append(data: Buffer) {
+      if (data.length === 0) return;
+      if (data.length > limit) {
+        truncated = true;
+        chunks = limit === 0 ? [] : [Buffer.from(data.subarray(-limit))];
+        head = 0;
+        totalBytes = limit;
+        return;
+      }
+      chunks.push(data);
+      totalBytes += data.length;
+      while (totalBytes > limit) {
+        const first = chunks[head];
+        if (!first) break;
+        truncated = true;
+        const excess = totalBytes - limit;
+        if (first.length > excess) {
+          chunks[head] = first.subarray(excess);
+          totalBytes = limit;
+        } else {
+          totalBytes -= first.length;
+          chunks[head++] = empty;
+        }
+      }
+      if (head >= 32 && head * 2 >= chunks.length) {
+        chunks = chunks.slice(head);
+        head = 0;
+      }
+    },
+    finish() {
+      const output = Buffer.concat(chunks, totalBytes).toString();
+      chunks = [];
+      return { output, truncated };
+    },
+  };
+}
+
+const processKills = new Set<() => void>();
+
+export function killActiveProcessGroups() {
+  for (const kill of processKills) kill();
 }
 
 export function runProcess(
@@ -82,57 +134,81 @@ export function runProcess(
       detached: grouped,
       windowsHide: true,
     });
-    let stdout = Buffer.alloc(0);
-    let stderr = Buffer.alloc(0);
+    const stdout = createTail(options.maxOutputBytes);
+    const stderr = createTail(options.maxOutputBytes);
     let code: number | null = null;
     let status: ProcessResult['status'] = 'exited';
-    let truncated = false;
     let stopping = false;
-    let closed = false;
-    let cleaned = false;
+    let exited = false;
+    let finished = false;
     let idle: NodeJS.Timeout | undefined;
+    let escalation: NodeJS.Timeout | undefined;
     const hard = setTimeout(() => stop('timeout'), options.timeoutMs);
+    processKills.add(kill);
 
     function signalGroup(signal: NodeJS.Signals) {
-      if (!child.pid) return false;
+      const pid = child.pid;
+      if (!pid) return;
+      if (grouped) {
+        try {
+          process.kill(-pid, signal);
+          return;
+        } catch {
+          // Fall back to the child if its process group could not be reached.
+        }
+      }
+      if (exited) return;
       try {
-        return grouped ? process.kill(-child.pid, signal) : child.kill(signal);
+        process.kill(pid, signal);
       } catch {
-        return false;
+        // The child may already have exited.
       }
     }
 
+    function kill() {
+      signalGroup('SIGKILL');
+    }
+
     function finish() {
-      if (!cleaned || !closed) return;
+      if (finished) return;
+      finished = true;
+      clearTimeout(hard);
+      clearTimeout(idle);
+      clearTimeout(escalation);
+      processKills.delete(kill);
       options.signal?.removeEventListener('abort', abort);
+      child.stdout.off('data', onStdout);
+      child.stderr.off('data', onStderr);
+      const out = stdout.finish();
+      const err = stderr.finish();
       resolveResult({
-        stdout: stdout.toString(),
-        stderr: stderr.toString(),
+        stdout: out.output,
+        stderr: err.output,
         code,
-        truncated,
+        truncated: out.truncated || err.truncated,
         status,
       });
     }
 
+    function closePipes() {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }
+
     function stop(reason: ProcessResult['status']) {
-      if (stopping) return;
+      if (finished || stopping) return;
       stopping = true;
       status = reason;
       clearTimeout(hard);
       clearTimeout(idle);
-      if (signalGroup('SIGTERM')) {
-        setTimeout(() => {
-          signalGroup('SIGKILL');
-          // A descendant may have inherited the pipes.
-          child.stdout.destroy();
-          child.stderr.destroy();
-          cleaned = true;
-          finish();
-        }, 180);
-      } else {
-        cleaned = true;
+      signalGroup('SIGTERM');
+      escalation = setTimeout(() => {
+        kill();
+        // Descendants may have inherited the pipes.
         finish();
-      }
+        closePipes();
+      }, 180);
     }
 
     function abort() {
@@ -145,35 +221,49 @@ export function runProcess(
       idle = setTimeout(() => stop('idle-timeout'), options.idleTimeoutMs);
     }
 
-    function keepTail(previous: Buffer, data: Buffer) {
-      if (previous.length + data.length <= options.maxOutputBytes)
-        return Buffer.concat([previous, data]);
-      truncated = true;
-      if (data.length >= options.maxOutputBytes)
-        return Buffer.from(data.subarray(-options.maxOutputBytes));
-      return Buffer.concat([previous.subarray(-(options.maxOutputBytes - data.length)), data]);
+    function onStdout(data: Buffer) {
+      stdout.append(data);
+      activity();
+    }
+
+    function onStderr(data: Buffer) {
+      stderr.append(data);
+      activity();
     }
 
     options.signal?.addEventListener('abort', abort, { once: true });
-    child.stdout.on('data', (data: Buffer) => {
-      stdout = keepTail(stdout, data);
-      activity();
+    child.stdout.on('data', onStdout);
+    child.stderr.on('data', onStderr);
+    child.once('spawn', () => {
+      if (!child.pid || finished) return;
+      try {
+        options.onSpawn?.(child.pid);
+      } catch {
+        // Diagnostics must not affect subprocess execution.
+      }
     });
-    child.stderr.on('data', (data: Buffer) => {
-      stderr = keepTail(stderr, data);
-      activity();
+    child.once('error', () => {
+      if (finished) return;
+      if (status === 'exited') status = 'failed';
+      kill();
+      finish();
+      closePipes();
     });
-    child.stdin.on('error', () => undefined);
-    child.stdin.end(options.input);
-    child.once('error', () => stop('failed'));
     child.once('exit', (exitCode) => {
+      exited = true;
       code = exitCode;
       stop('exited');
     });
-    child.once('close', () => {
-      closed = true;
+    child.once('close', (exitCode) => {
+      if (finished) return;
+      exited = true;
+      code = exitCode;
+      // The group can still contain descendants that closed their copies of the pipes.
+      if (escalation !== undefined) kill();
       finish();
     });
+    child.stdin.on('error', () => undefined);
+    child.stdin.end(options.input);
     activity();
   });
 }

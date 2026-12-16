@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { detectClaudeBackend, runClaudeAsk, runClaudeWorker } from '../src/mcp/providers/claude.ts';
 import { detectCodexBackend, runCodexAsk, runCodexWorker } from '../src/mcp/providers/codex.ts';
+import { runProcess } from '../src/mcp/providers/process.ts';
 import { tempDir } from './helpers.ts';
 
-function fixture(t: TestContext, kind: 'codex' | 'claude') {
+function fixture(t: TestContext, kind: 'codex' | 'claude', mcpList = '[]') {
   const home = tempDir(t);
   const command = join(home, kind);
   const executable =
@@ -19,6 +24,7 @@ function fixture(t: TestContext, kind: 'codex' | 'claude') {
       'const kind = ' + JSON.stringify(kind) + ';',
       'const args = process.argv.slice(2);',
       "if (args[0] === '--version') { console.log(kind + ' 1.2.3'); process.exit(); }",
+      `if (args[0] === 'mcp') { console.log(${JSON.stringify(mcpList)}); process.exit(); }`,
       "const prompt = fs.readFileSync(0, 'utf8');",
       'const proxies = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(https?|all|no)_proxy$/i.test(name)));',
       "fs.writeFileSync('invocation.json', JSON.stringify({ args, prompt, extra: process.env.UNLISTED_VALUE, proxies: Object.keys(proxies).length ? proxies : undefined }));",
@@ -101,8 +107,11 @@ test('Codex reads model catalog verbatim and handles ask, worker and explicit re
       '--skip-git-repo-check',
       '-s',
       'read-only',
+      '--ephemeral',
       '-c',
       'approval_policy="never"',
+      '-c',
+      'mcp_servers={}',
       '-m',
       'Case-Preserved',
       '-c',
@@ -121,6 +130,8 @@ test('Codex reads model catalog verbatim and handles ask, worker and explicit re
   assert.deepEqual(resumed.slice(0, 4), ['exec', '--json', 'resume', '--skip-git-repo-check']);
   assert.ok(resumed.includes('codex-thread'));
   assert.ok(resumed.includes('sandbox_mode="workspace-write"'));
+  assert.ok(resumed.includes('mcp_servers={}'));
+  assert.ok(!resumed.includes('--ephemeral'));
   await runCodexWorker({
     ...mock,
     prompt: 'continue',
@@ -134,6 +145,116 @@ test('Codex reads model catalog verbatim and handles ask, worker and explicit re
     '-s',
     'danger-full-access',
   ]);
+  assert.ok(mock.invocation().args.includes('mcp_servers={}'));
+  assert.ok(!mock.invocation().args.includes('--ephemeral'));
+
+  await runCodexAsk({ ...mock, prompt: 'resume read-only', sessionId: 'codex-thread' });
+  assert.ok(mock.invocation().args.includes('resume'));
+  assert.ok(!mock.invocation().args.includes('--ephemeral'));
+});
+
+test('Codex disables listed MCP entries without inheriting their secrets into arguments', async (t) => {
+  const mock = fixture(
+    t,
+    'codex',
+    JSON.stringify([
+      {
+        name: 'local-tool',
+        enabled: true,
+        transport: { type: 'stdio', env: { TOKEN: 'sensitive' } },
+      },
+      {
+        name: 'remote',
+        enabled: true,
+        transport: { type: 'streamable_http', url: 'https://private.invalid' },
+      },
+      { name: 'disabled', enabled: false, transport: { type: 'stdio' } },
+    ]),
+  );
+  await runCodexAsk({ ...mock, prompt: 'review' });
+  const { args } = mock.invocation();
+  assert.deepEqual(
+    args.filter((arg) => arg.startsWith('mcp_servers')),
+    [
+      'mcp_servers={}',
+      'mcp_servers.local-tool={enabled=false, command="false"}',
+      'mcp_servers.remote={enabled=false, url="http://127.0.0.1:1"}',
+    ],
+  );
+  assert.doesNotMatch(args.join(' '), /sensitive|private\.invalid/);
+});
+
+test('Codex does not execute a prompt when its MCP configuration probe fails', async (t) => {
+  const mock = fixture(t, 'codex', 'malformed result with sensitive content');
+  await assert.rejects(runCodexAsk({ ...mock, prompt: 'review' }), {
+    message: 'Codex MCP configuration could not be checked',
+  });
+  assert.equal(existsSync(join(mock.cwd, 'invocation.json')), false);
+});
+
+test('process output queues retain exactly the trailing bytes across chunks', async (t) => {
+  const result = await runProcess(
+    process.execPath,
+    [
+      '-e',
+      `process.stdout.write('0123456789'); process.stderr.write('abc');
+       setTimeout(() => { process.stdout.write('ab'); process.stderr.write('def'); }, 30);
+       setTimeout(() => { process.stdout.write('c'); process.stderr.write('gh'); }, 60);`,
+    ],
+    { cwd: tempDir(t), env: {}, timeoutMs: 1000, maxOutputBytes: 5 },
+  );
+  assert.deepEqual(result, {
+    stdout: '89abc',
+    stderr: 'defgh',
+    code: 0,
+    truncated: true,
+    status: 'exited',
+  });
+});
+
+test('process error settles without a close event and clears abort listeners and escalation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const controller = new AbortController();
+  const removeListener = t.mock.method(controller.signal, 'removeEventListener');
+  const child = Object.assign(new EventEmitter(), {
+    pid: 2000,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  });
+  t.mock.method(childProcess, 'spawn', () => child);
+  const kill = t.mock.method(process, 'kill', () => true);
+  syncBuiltinESMExports();
+
+  try {
+    const pending = runProcess(process.execPath, [], {
+      cwd: tempDir(t),
+      env: {},
+      timeoutMs: 1000,
+      idleTimeoutMs: 500,
+      maxOutputBytes: 5,
+      signal: controller.signal,
+    });
+    child.stdout.write('123456');
+    controller.abort();
+    child.emit('error', new Error('synthetic child error'));
+    assert.deepEqual(await pending, {
+      stdout: '23456',
+      stderr: '',
+      code: null,
+      truncated: true,
+      status: 'aborted',
+    });
+    assert.equal(removeListener.mock.callCount(), 1);
+    assert.equal(child.stdout.listenerCount('data'), 0);
+    assert.equal(child.stderr.listenerCount('data'), 0);
+    assert.equal(kill.mock.callCount(), 2);
+    t.mock.timers.tick(2000);
+    assert.equal(kill.mock.callCount(), 2);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test('Claude maps read-only, writes and explicit full-access, and downgrades implicit resume', async (t) => {

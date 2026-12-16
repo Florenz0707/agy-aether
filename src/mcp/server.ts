@@ -1,12 +1,15 @@
 import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { resolvePaths } from '../core/paths.ts';
 import { isRecord, VERSION } from '../shared/protocol.ts';
 import {
   REASONING_EFFORTS,
   SUBAGENT_PERMISSIONS,
   redactSensitiveText,
 } from '../shared/subagents.ts';
+import { createMcpDiagnostics } from './diagnostics.ts';
+import { killActiveProcessGroups } from './providers/process.ts';
 import {
   createWorkerManager,
   type AskInput,
@@ -20,6 +23,8 @@ const PROTOCOL_VERSIONS: readonly string[] = [
   '2025-03-26',
   '2024-11-05',
 ];
+const SHUTDOWN_TIMEOUT_MS = 3000;
+const SHUTDOWN_LOG_GRACE_MS = 50;
 
 interface ToolManager {
   listWorkers(): unknown;
@@ -285,29 +290,49 @@ export function createMcpServer(manager: ToolManager = createWorkerManager()) {
 }
 
 function runStdio() {
-  const mcp = createMcpServer();
+  const paths = resolvePaths();
+  const diagnostics = createMcpDiagnostics(paths.mcpLog);
+  const mcp = createMcpServer(createWorkerManager({ paths, diagnostics }));
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   let stopping = false;
+  diagnostics.server('server_start');
 
   function write(response: RpcResponse) {
-    if (!process.stdout.destroyed) process.stdout.write(JSON.stringify(response) + '\n');
+    if (!process.stdout.destroyed && !process.stdout.writableEnded)
+      process.stdout.write(JSON.stringify(response) + '\n');
   }
 
   function stop() {
     if (stopping) return;
     stopping = true;
+    const watchdog = setTimeout(() => {
+      killActiveProcessGroups();
+      diagnostics.server('shutdown_timeout');
+      const exit = () => process.exit(0);
+      setTimeout(exit, SHUTDOWN_LOG_GRACE_MS);
+      void diagnostics.flush().then(exit, exit);
+    }, SHUTDOWN_TIMEOUT_MS);
+    diagnostics.server('server_stop');
     lines.close();
     process.stdin.pause();
-    void mcp.shutdown().catch(() => {
-      process.stderr.write('agy-aether MCP shutdown failed\n');
-      process.exitCode = 1;
-    });
+    void mcp
+      .shutdown()
+      .then(() => diagnostics.flush())
+      .catch(() => {
+        killActiveProcessGroups();
+        process.stderr.write('agy-aether MCP shutdown failed\n');
+        process.exitCode = 1;
+      })
+      .finally(() => clearTimeout(watchdog));
   }
 
   process.stdin.on('error', stop);
+  process.stdin.once('end', stop);
+  process.stdin.once('close', stop);
   process.stdout.on('error', stop);
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  process.on('SIGHUP', stop);
   lines.once('close', stop);
   lines.on('line', (line) => {
     if (stopping || !line.trim()) return;

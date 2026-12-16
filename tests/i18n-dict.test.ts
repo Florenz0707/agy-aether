@@ -26,15 +26,72 @@ test('translates native sidebar action menu labels', () => {
   const actions = {
     Rename: '重命名',
     Split: '分屏打开',
+    'Split Right': '向右分屏',
+    'Split Left': '向左分屏',
+    'Split Down': '向下分屏',
+    'Split Up': '向上分屏',
+    'Remove from Split': '移出拆分视图',
     Pin: '置顶',
     Unpin: '取消置顶',
+    'Pin Entire Project': '置顶整个项目',
+    'Unpin Project': '取消置顶项目',
+    'Mark Read': '标为已读',
+    'Mark Unread': '标为未读',
+    'Mark as Read': '标为已读',
+    'Mark as Unread': '标为未读',
+    Plugins: '插件',
+    'Manage Plugins': '管理插件',
+    'Show Plugins': '显示插件',
+    'Show or Hide Plugins': '显示或隐藏插件',
     Delete: '删除',
     Archive: '归档',
+    Unarchive: '取消归档',
     Duplicate: '复制',
+    'Copy Link': '复制链接',
+    'Copy Project Name': '复制项目名称',
+    'Copy Workspace Name': '复制工作区名称',
+    'Copy Conversation ID': '复制会话 ID',
+    Export: '导出',
+    'Export Conversation': '导出会话',
+    'Add to Group': '加入分组',
+    'Move to Group': '移至分组',
+    'Move to Project': '移至项目',
+    'Move to Workspace': '移动到工作区',
+    'Remove from Project': '移出项目',
+    'Remove from Workspace': '从工作区移除',
+    'Remove from Group': '移出分组',
+    'New Group': '新建分组',
+    'Edit Group': '编辑分组',
+    'Rename Group': '重命名分组',
+    'Delete Group': '删除分组',
+    'Archive Conversation': '归档对话',
+    'Restore Conversation': '恢复会话',
+    'Delete Conversation': '删除对话',
+    'Replace with New': '替换为新会话',
+    'Hide from Sidebar': '在侧栏中隐藏',
+    'Open in New Tab': '在新标签页中打开',
+    'Open in Side Panel': '在侧面板中打开',
+    'Open in Built-in Browser': '在内置浏览器中打开',
+    'Open in External Browser': '在外部浏览器中打开',
+    'Project Settings': '项目设置',
+    'Reveal in Finder': '在 Finder 中显示',
+    'Link Settings': '链接设置',
   };
   for (const [label, translation] of Object.entries(actions)) {
     assert.equal(translateI18n(label), translation, label);
   }
+});
+
+test('localizes submenu commands and uses the base dictionary for trailing ellipses', () => {
+  assert.equal(translateI18n(' Rename...  '), ' 重命名…  ');
+  assert.equal(translateI18n('Rename…'), '重命名…');
+  assert.equal(translateI18n('Rename...', { 'Rename...': '编辑名称' }), '编辑名称');
+  assert.equal(translateI18n('Rename…', { Rename: '编辑名称' }), '编辑名称…');
+  assert.equal(translateI18n('Open in Split Pane'), '在分屏窗格中打开');
+  assert.equal(translateI18n('Pin to Top'), '置顶');
+  assert.equal(translateI18n('Plugin Marketplace'), '插件市场');
+  assert.equal(translateI18n('Copy Conversation Link'), '复制会话链接');
+  assert.equal(translateI18n('Unknown submenu…'), 'Unknown submenu…');
 });
 
 test('matches singular and plural counts, elapsed time, and steps', () => {

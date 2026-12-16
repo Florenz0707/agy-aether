@@ -87,30 +87,37 @@ function fixture() {
   function context(target: typeof list) {
     return sidebarEvent(target, 'contextmenu', { clientX: 39, clientY: 50 });
   }
-  function select(label: string) {
-    const trigger = toolbar().querySelector(`[aria-label='${label}']`);
-    assert.ok(trigger?.parentElement);
-    const box = trigger.parentElement.querySelector("[role='listbox']");
-    assert.ok(box);
+  function button(label: string, root = dom.doc.body) {
+    const action = root.querySelectorAll('button').find((button) => button.innerText === label);
+    assert.ok(action, label);
+    return action;
+  }
+  function groupModal() {
+    const modal = dom.doc.querySelector("[data-aether-ui='partition-group-modal']");
+    const name = modal?.querySelector("[aria-label='分组名称']");
+    const search = modal?.querySelector("[aria-label='搜索项目']");
+    assert.ok(modal && name && search);
     return {
-      trigger,
-      selected() {
-        return trigger.firstElementChild?.textContent;
+      modal,
+      name,
+      search,
+      option(label: string) {
+        const item = modal.querySelector(`[role='checkbox'][aria-label='${label}']`);
+        assert.ok(item, label);
+        return item;
       },
-      options: () => box.children.map((option) => option.textContent),
-      choose(value: string) {
-        if (box.hidden) trigger.click();
-        const option = box.children.find((entry) => entry.textContent === value);
-        assert.ok(option, value);
-        option.click();
-      },
+      save: () => button('保存分组', modal).click(),
     };
   }
-  function submit(form: string) {
-    const dialog = toolbar().querySelector(`form[aria-label='${form}']`);
-    assert.ok(dialog);
-    assert.equal(dialog.hidden, false);
-    dialog.dispatchEvent(new Event('submit', { cancelable: true }));
+  function submenu() {
+    const floating = dom.doc.querySelector("[data-aether-ui='partition-menu-submenu']");
+    assert.ok(floating);
+    return floating;
+  }
+  function openContext(target: typeof list) {
+    assert.equal(context(target).defaultPrevented, true);
+    click('加入分组');
+    return submenu();
   }
   function save() {
     const request = requests.at(-1);
@@ -134,8 +141,10 @@ function fixture() {
     click,
     context,
     sidebarEvent,
-    select,
-    submit,
+    button,
+    groupModal,
+    submenu,
+    openContext,
     save,
     mount({ attach = true } = {}) {
       if (attach) dom.doc.body.append(list);
@@ -175,7 +184,7 @@ test('groups original sibling nodes, supports CRUD and folding, and restores ori
   );
   assert.equal(f.toolbar().querySelector('.aether-partition-count')?.textContent, '2');
   assert.equal(
-    f.toolbar().querySelector("[aria-label='新建分区']")?.getAttribute('data-variant'),
+    f.toolbar().querySelector("[aria-label='新建分组']")?.getAttribute('data-variant'),
     'ghost',
   );
   assert.equal(f.header('alpha').getAttribute('data-aether-partition-pos'), 'first');
@@ -192,36 +201,75 @@ test('groups original sibling nodes, supports CRUD and folding, and restores ori
   f.reply();
   await Promise.resolve();
 
-  f.click('重命名 Alpha');
-  const input = f.toolbar().querySelector('input');
-  assert.ok(input);
-  input.value = '  Triminfo  ';
-  f.submit('分区名称');
-  const submit = f.toolbar().querySelector("[data-loading='true']");
-  assert.equal(submit?.innerText, '保存');
+  assert.match(f.toolbar().innerText, /^分组2/);
+  assert.equal(f.toolbar().querySelectorAll('button').length, 1);
+  assert.equal(f.toolbar().querySelector('button')?.innerText, '+');
+  assert.equal(f.toolbar().querySelector('form'), null);
+  f.click('编辑 Alpha');
+  const edit = f.groupModal();
+  assert.equal(edit.modal.querySelector('.aether-modal-title')?.innerText, '编辑分组');
+  assert.equal(edit.name.value, 'Alpha');
+  assert.equal(edit.option('Project b').getAttribute('aria-checked'), 'true');
+  edit.name.value = '  Triminfo  ';
+  edit.option('Project a').click();
+  edit.option('Project b').click();
+  assert.equal(edit.modal.querySelector("[role='status']")?.innerText, '已选 1 项');
+  edit.save();
+  const submit = edit.modal.querySelector("[data-loading='true']");
+  assert.equal(submit?.innerText, '保存分组');
+  assert.equal(submit?.getAttribute('data-variant'), 'ghost');
   assert.equal(f.save().params.partitions[0]?.name, 'Triminfo');
+  assert.deepEqual(f.save().params.projectToPartition, { '/work/a': 'alpha' });
   assert.match(f.header('alpha').innerText, /Triminfo/);
   f.reply();
   await Promise.resolve();
-  assert.equal(submit?.getAttribute('data-loading'), null);
+  assert.equal(edit.modal.isConnected, false);
+  assert.match(f.doc.body.innerText, /已保存分组「Triminfo」/);
 
-  f.click('新建分区');
-  input.value = '  Tools  ';
-  f.submit('分区名称');
+  f.click('新建分组');
+  const create = f.groupModal();
+  assert.equal(create.modal.querySelector('.aether-modal-title')?.innerText, '新建分组');
+  assert.equal(create.name.value, '');
+  create.name.value = '  Tools  ';
+  assert.match(create.option('Project a').innerText, /当前：Triminfo/);
+  create.option('Project a').click();
+  create.search.value = 'project b';
+  create.search.dispatchEvent(new Event('input'));
+  assert.equal(create.option('Project a').hidden, true);
+  assert.equal(create.option('Project b').hidden, false);
+  create.option('Project b').click();
+  assert.equal(create.modal.querySelector("[role='status']")?.innerText, '已选 2 项');
+  create.save();
   const created = f.save().params.partitions.at(-1);
   assert.equal(created?.name, 'Tools');
   assert.equal(created.collapsed, false);
+  assert.deepEqual(f.save().params.projectToPartition, {
+    '/work/a': created.id,
+    '/work/b': created.id,
+  });
   assert.match(f.header(created.id).innerText, /Tools/);
   f.reply();
   await Promise.resolve();
 
-  f.click('删除 Triminfo');
-  assert.equal(f.doc.querySelector("[data-partition-id='alpha']"), null);
-  assert.equal(f.b.getAttribute('data-aether-partition-hidden'), null);
+  const last = f.save();
+  f.click('删除 Tools');
+  const confirmation = f.doc.querySelector('.aether-popconfirm');
+  assert.ok(confirmation);
+  assert.match(confirmation.innerText, /删除分组「Tools」？/);
+  assert.match(confirmation.innerText, /组内项目不会被删除，将自动移回未分组列表/);
+  assert.equal(f.save(), last);
+  const remove = f.button('删除分组', confirmation);
+  remove.click();
+  assert.equal(remove.getAttribute('data-loading'), 'true');
+  assert.equal(f.header(created.id).isConnected, true);
   assert.deepEqual(f.save().params.projectToPartition, {});
   assert.deepEqual(f.save().params.expandedProjects, ['/work/b']);
   f.reply();
   await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(confirmation.isConnected, false);
+  assert.equal(f.doc.querySelector(`[data-partition-id='${created.id}']`), null);
+  assert.match(f.doc.body.innerText, /已删除分组「Tools」/);
 
   f.ui.unmount();
   assert.deepEqual(f.list.childNodes, native);
@@ -230,6 +278,75 @@ test('groups original sibling nodes, supports CRUD and folding, and restores ori
   assert.equal(f.doc.querySelector("[data-aether-ui='partition-styles']"), null);
   assert.ok(f.observers.every(({ active }) => !active));
   assert.equal(f.key({ key: 'Escape' }).defaultPrevented, false);
+});
+
+test('keeps a failed group edit open for retry and removes overlays on teardown', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  const create = f.toolbar().querySelector("[aria-label='新建分组']");
+  const edit = f.header('alpha').querySelector("[aria-label='编辑 Alpha']");
+  const remove = f.header('alpha').querySelector("[aria-label='删除 Alpha']");
+  assert.ok(create && edit && remove);
+  for (const [button, label] of [
+    [create, '新建分组'],
+    [edit, '编辑 Alpha'],
+    [remove, '删除 Alpha'],
+  ] as const) {
+    button.dispatchEvent(new Event('mouseenter'));
+    t.mock.timers.tick(350);
+    assert.equal(f.doc.querySelector("[role='tooltip']")?.innerText, label);
+    button.dispatchEvent(new Event('mouseleave'));
+    assert.equal(f.doc.querySelector("[role='tooltip']"), null);
+  }
+
+  edit.click();
+  const dialog = f.groupModal();
+  const error = dialog.modal.querySelector('.aether-field-error');
+  assert.ok(error);
+  for (const invalid of ['', 'a'.repeat(200)]) {
+    dialog.name.value = invalid;
+    dialog.save();
+    assert.equal(f.requests.length, 0);
+    assert.equal(dialog.name.getAttribute('aria-invalid'), 'true');
+    assert.equal(f.doc.activeElement, dialog.name);
+    assert.equal(error.hidden, false);
+    assert.match(error.innerText, /请输入有效的分组名称/);
+    assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
+  }
+  dialog.name.value = 'Retry';
+  dialog.name.dispatchEvent(new Event('input'));
+  assert.equal(error.hidden, true);
+  assert.equal(dialog.name.getAttribute('aria-invalid'), null);
+  dialog.option('Project a').click();
+  dialog.save();
+  f.reply(f.save(), false);
+  await Promise.resolve();
+  assert.equal(dialog.modal.isConnected, true);
+  assert.equal(dialog.name.value, 'Retry');
+  assert.equal(dialog.option('Project a').getAttribute('aria-checked'), 'true');
+  assert.equal(dialog.modal.querySelector("[data-loading='true']"), null);
+  assert.match(f.header('alpha').innerText, /Alpha/);
+  assert.equal(error.getAttribute('role'), 'alert');
+  assert.equal(error.hidden, false);
+  assert.equal(error.innerText, '无法保存分组，请重试');
+  assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
+
+  dialog.save();
+  assert.equal(error.hidden, true);
+  const pending = f.save();
+  f.ui.unmount();
+  f.reply(pending);
+  await Promise.resolve();
+  t.mock.timers.tick(4000);
+  assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
+
+  f.mount({ attach: false });
+  f.click('删除 Alpha');
+  assert.ok(f.doc.querySelector('.aether-popconfirm'));
+  f.ui.unmount();
+  assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
 });
 
 test('gives grouped headers and native rows the same inset border box and clips long titles', (t) => {
@@ -314,11 +431,10 @@ test('mounting and editing partitions settles native DOM mutations without anoth
   assert.equal(queries.mock.callCount(), count);
   settled();
 
-  f.click('新建分区');
-  const input = f.toolbar().querySelector('input');
-  assert.ok(input);
-  input.value = 'Tools';
-  f.submit('分区名称');
+  f.click('新建分组');
+  const create = f.groupModal();
+  create.name.value = 'Tools';
+  create.save();
   const created = f.save().params.partitions.at(-1);
   assert.ok(created);
   assert.match(f.header(created.id).innerText, /Tools/);
@@ -327,9 +443,10 @@ test('mounting and editing partitions settles native DOM mutations without anoth
   await Promise.resolve();
   settled();
 
-  f.click('重命名 Alpha');
-  input.value = 'Triminfo';
-  f.submit('分区名称');
+  f.click('编辑 Alpha');
+  const edit = f.groupModal();
+  edit.name.value = 'Triminfo';
+  edit.save();
   assert.equal(alpha.getAttribute('aria-label'), 'Triminfo');
   settled();
   f.reply();
@@ -344,9 +461,7 @@ test('mounting and editing partitions settles native DOM mutations without anoth
   await Promise.resolve();
   settled();
 
-  f.context(f.b);
-  f.select('选择分区').choose('Tools');
-  f.submit('归组项目');
+  f.button('Tools', f.openContext(f.b)).click();
   assert.equal(f.save().params.projectToPartition['/work/b'], created.id);
   assert.equal(f.header(created.id).nextSibling, f.b);
   assert.equal(f.b.getAttribute('data-aether-partition-hidden'), null);
@@ -396,23 +511,16 @@ test('assigns with a context menu, moves via HTML drag-and-drop, and unassigns t
   const f = fixture();
   t.after(f.close);
   f.mount();
-  assert.equal(f.context(f.a).defaultPrevented, true);
-  const panel = f.toolbar().querySelector("form[aria-label='归组项目']");
-  assert.ok(panel);
-  assert.equal(panel.getAttribute('data-context'), '');
-  const project = f.select('选择项目');
-  const group = f.select('选择分区');
-  assert.equal(panel.querySelector('select'), null);
-  assert.equal(project.selected(), 'Project a');
-  assert.equal(f.doc.activeElement, group.trigger);
-  group.choose('Alpha');
-  f.submit('归组项目');
-  assert.equal(panel.querySelector("[data-loading='true']")?.innerText, '应用');
+  const floating = f.openContext(f.a);
+  assert.equal(floating.parentElement, f.doc.body);
+  assert.equal(f.doc.activeElement, f.button('Alpha', floating));
+  f.button('Alpha', floating).click();
+  assert.equal(floating.isConnected, false);
   assert.equal(f.save().params.projectToPartition['/work/a'], 'alpha');
   assert.equal(f.header('alpha').nextSibling, f.a);
   f.reply();
   await Promise.resolve();
-  assert.equal(panel.hidden, true);
+  assert.match(f.doc.body.innerText, /已将「Project a」加入分组「Alpha」/);
 
   const data = new Map<string, string>();
   const dataTransfer = {
@@ -437,18 +545,16 @@ test('assigns with a context menu, moves via HTML drag-and-drop, and unassigns t
   f.reply();
   await Promise.resolve();
 
-  f.click('归组项目');
-  assert.equal(panel.getAttribute('data-context'), null);
-  project.choose('Project a');
-  assert.equal(group.selected(), 'Beta');
-  group.choose('未分组');
-  f.submit('归组项目');
+  const removeMenu = f.openContext(f.a);
+  assert.equal(removeMenu.querySelector("[aria-checked='true']")?.innerText, '✓Beta');
+  f.button('移出分组', removeMenu).click();
   assert.deepEqual(f.save().params.projectToPartition, { '/work/b': 'alpha' });
   f.reply();
   await Promise.resolve();
 });
 
-test('adds a grouping action to the native project menu and removes it on close and unmount', async (t) => {
+test('opens the project grouping submenu on hover and keyboard, with a grace period and viewport clamping', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const f = fixture();
   t.after(f.close);
   const { doc } = f;
@@ -478,7 +584,7 @@ test('adds a grouping action to the native project menu and removes it on close 
     const root = menu.querySelector("[data-aether-ui='partition-menu']");
     const action = root?.querySelector("[role='menuitem']");
     assert.ok(root && action);
-    assert.equal(action.innerText, '加入分组');
+    assert.equal(action.innerText, '加入分组▸');
     assert.deepEqual(menu.childNodes, [rename, root]);
     return { root, action };
   }
@@ -486,27 +592,58 @@ test('adds a grouping action to the native project menu and removes it on close 
   assert.deepEqual(menu.childNodes, [rename]);
   setMenuOpen(true);
   const { root, action } = groupingAction();
-  const choices = root.querySelector("[role='group']");
-  assert.ok(choices?.hidden);
-  action.click();
+  action.rect = { left: 50, right: 250, top: 40, bottom: 66, width: 200, height: 26 };
+  action.dispatchEvent(new Event('pointerenter'));
+  const choices = f.submenu();
+  assert.equal(choices.parentElement, doc.body);
+  assert.equal(choices.style.left, '256px');
+  assert.equal('top' in choices.style && choices.style.top, '40px');
   assert.equal(action.getAttribute('aria-expanded'), 'true');
-  const beta = choices.querySelectorAll("[role='menuitemradio']")[1];
-  assert.ok(beta);
-  assert.equal(beta.innerText, 'Beta');
-  beta.click();
+  assert.ok(choices.querySelector("[role='separator']"));
+
+  action.dispatchEvent(new Event('pointerleave'));
+  t.mock.timers.tick(149);
+  assert.equal(choices.isConnected, true);
+  choices.dispatchEvent(new Event('pointerenter'));
+  t.mock.timers.tick(1);
+  assert.equal(choices.isConnected, true);
+  choices.dispatchEvent(new Event('pointerleave'));
+  t.mock.timers.tick(149);
+  assert.equal(choices.isConnected, true);
+  t.mock.timers.tick(1);
+  assert.equal(choices.isConnected, false);
+
+  action.rect = { left: 1000, right: 1180, top: 780, bottom: 806, width: 180, height: 26 };
+  function menuEvent(target: typeof action, type: string, init = {}) {
+    const event = Object.assign(new Event(type, { cancelable: true }), init);
+    Object.defineProperty(event, 'target', { value: target });
+    menu.dispatchEvent(event);
+    return event;
+  }
+  assert.equal(menuEvent(action, 'keydown', { key: 'ArrowRight' }).defaultPrevented, true);
+  assert.equal(choices.style.left, '802px');
+  assert.equal('top' in choices.style && choices.style.top, '686px');
+  assert.equal(doc.activeElement, f.button('Alpha', choices));
+  menuEvent(rename, 'pointerover');
+  assert.equal(choices.isConnected, false);
+
+  assert.equal(menuEvent(action, 'keydown', { key: 'Enter' }).defaultPrevented, true);
+  const beta = f.button('Beta', choices);
+  t.mock.method(beta, 'focus', () => action.focus());
+  assert.equal(menuEvent(action, 'keydown', { key: 'ArrowDown' }).defaultPrevented, true);
+  assert.equal(doc.activeElement, action);
+  assert.equal(action.getAttribute('aria-activedescendant'), beta.getAttribute('id'));
+  assert.equal(menuEvent(action, 'keydown', { key: 'Enter' }).defaultPrevented, true);
   assert.equal(f.header('beta').nextSibling, f.a);
   assert.equal(f.save().params.projectToPartition['/work/a'], 'beta');
-  assert.equal(choices.hidden, true);
+  assert.equal(choices.isConnected, false);
   assert.equal(doc.activeElement, action);
   f.reply();
   await Promise.resolve();
 
-  action.click();
+  action.dispatchEvent(new Event('pointerenter'));
   assert.equal(choices.querySelector("[aria-checked='true']")?.innerText, '✓Beta');
-  const remove = choices.querySelectorAll("[role='menuitemradio']").at(-1);
-  assert.ok(remove);
-  assert.equal(remove.innerText, '移出分组');
-  remove.click();
+  f.button('移出分组', choices).click();
   assert.equal(f.a.getAttribute('data-aether-partition-member'), null);
   assert.deepEqual(f.save().params.projectToPartition, start.projectToPartition);
   f.reply();
@@ -517,7 +654,12 @@ test('adds a grouping action to the native project menu and removes it on close 
   setMenuOpen(true);
   const reopened = groupingAction();
   assert.notEqual(reopened.root, root);
+  reopened.action.dispatchEvent(new Event('pointerenter'));
+  reopened.action.dispatchEvent(new Event('pointerleave'));
+  const overlay = f.submenu();
   f.ui.unmount();
+  t.mock.timers.tick(150);
+  assert.equal(overlay.isConnected, false);
   assert.equal(f.list.childNodes.length, native.length);
   for (const [index, node] of f.list.childNodes.entries()) {
     assert.equal(node, native[index]);
@@ -550,7 +692,7 @@ test('serializes optimistic edits, rolls back rejected writes, and applies newer
     [false, true],
   );
   assert.equal(f.b.getAttribute('data-aether-partition-hidden'), null);
-  assert.match(f.toolbar().innerText, /无法保存分区，已恢复/);
+  assert.match(f.doc.querySelector("[role='alert']")?.innerText ?? '', /无法保存分组，已恢复/);
 
   const external: ProjectPartitionsState = {
     ...next.params,
@@ -621,11 +763,9 @@ test('groups native row wrappers by an imported path alias and clears every mapp
     partitions: { ...start, projectToPartition: { '/work/b': 'alpha', 'workspace-b': 'beta' } },
   });
   assert.equal(f.header('beta').nextSibling, wrapper);
-  f.context(wrapper);
-  const group = f.select('选择分区');
-  assert.equal(group.selected(), 'Beta');
-  group.choose('未分组');
-  f.submit('归组项目');
+  const floating = f.openContext(wrapper);
+  assert.equal(floating.querySelector("[aria-checked='true']")?.innerText, '✓Beta');
+  f.button('移出分组', floating).click();
   assert.deepEqual(f.save().params.projectToPartition, {});
   f.reply();
   await Promise.resolve();
@@ -843,22 +983,19 @@ test('groups Antigravity virtual project blocks through the menu, context menu a
   );
   assert.equal(f.aether.item.getAttribute('data-aether-partition-pos'), null);
   assert.equal(f.list.querySelector("[data-aether-ui='partition-divider']")?.style.order, '20008');
-  f.click('归组项目');
-  const project = f.select('选择项目');
-  const group = f.select('选择分区');
-  assert.deepEqual(project.options(), ['agy-aether', 'triminfo-market']);
-  group.choose('Beta');
-  f.submit('归组项目');
+  f.click('编辑 Beta');
+  const edit = f.groupModal();
+  edit.option('agy-aether').click();
+  assert.match(edit.option('triminfo-market').innerText, /当前：Alpha/);
+  edit.save();
   assert.equal(f.save().params.projectToPartition[f.aether.id], 'beta');
   f.reply();
   await Promise.resolve();
   orders([aetherBlock, ['10011', '10012']]);
 
-  assert.equal(f.context(f.market.item).defaultPrevented, true);
-  assert.equal(project.selected(), 'triminfo-market');
-  assert.equal(group.selected(), 'Alpha');
-  group.choose('Beta');
-  f.submit('归组项目');
+  const floating = f.openContext(f.market.item);
+  assert.equal(floating.querySelector("[aria-checked='true']")?.innerText, '✓Alpha');
+  f.button('Beta', floating).click();
   assert.equal(f.save().params.projectToPartition['triminfo-market'], 'beta');
   f.reply();
   await Promise.resolve();
@@ -927,9 +1064,8 @@ test('groups the owning project from a virtual sidebar conversation menu opened 
   doc.body.append(unrelatedMenu);
   f.sidebarEvent(trigger, 'keydown', { key: 'ArrowDown' });
   const menu = doc.createElement('div');
-  menu.setAttribute('role', 'menu');
-  const archive = doc.createElement('div');
-  archive.setAttribute('role', 'menuitem');
+  menu.setAttribute('data-slot', 'dropdown-menu-content');
+  const archive = doc.createElement('button');
   archive.textContent = 'Archive';
   menu.append(archive);
   doc.body.append(menu);
@@ -939,11 +1075,11 @@ test('groups the owning project from a virtual sidebar conversation menu opened 
   const root = menu.querySelector("[data-aether-ui='partition-menu']");
   const action = root?.querySelector("[role='menuitem']");
   assert.ok(root && action);
-  assert.equal(action.innerText, '加入分组');
+  assert.equal(action.innerText, '加入分组▸');
   assert.deepEqual(menu.childNodes, [archive, root]);
   assert.deepEqual(unrelatedMenu.childNodes, [unrelatedAction]);
   action.click();
-  const alpha = root.querySelector("[role='menuitemradio']");
+  const alpha = f.submenu().querySelector("[role='menuitemradio']");
   assert.ok(alpha);
   assert.equal(alpha.innerText, 'Alpha');
   alpha.click();

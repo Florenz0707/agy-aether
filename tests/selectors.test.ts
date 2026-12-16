@@ -4,6 +4,9 @@ import {
   findActiveConversationId,
   findComposerTelemetryAnchor,
   findComposerTelemetryPlacement,
+  i18nSidebarAction,
+  isI18nConversationTitle,
+  isI18nLabelInScope,
   telemetryAnchorSelector,
 } from '../src/injected/selectors.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
@@ -106,5 +109,76 @@ test('resolves host React Fiber props from the composer, mounted root, and body'
       [key]: target === 'root' ? { stateNode: { current: { child: fiber } } } : { return: fiber },
     });
     assert.equal(findActiveConversationId(document), uuid, target);
+  }
+});
+
+test('recognizes floating menu and row controls while protecting conversation and project titles', () => {
+  const { doc } = rendererDom();
+  const row = doc.createElement('div');
+  row.setAttribute('data-testid', 'conversation-row-sidebar');
+  const title = doc.createElement('span');
+  title.setAttribute('data-testid', 'conversation-title');
+  const button = doc.createElement('button');
+  title.append(button);
+  row.append(title);
+  doc.body.append(row);
+  assert.equal(isI18nConversationTitle(title as unknown as Element), true);
+  assert.equal(isI18nConversationTitle(button as unknown as Element), false);
+  assert.equal(i18nSidebarAction(button as unknown as Element), button);
+
+  const project = doc.createElement('span');
+  project.setAttribute('data-testid', 'workspace-name');
+  const projectAction = doc.createElement('button');
+  project.append(projectAction);
+  assert.equal(isI18nLabelInScope(project as unknown as Element, 'Plugins'), false);
+  assert.equal(isI18nLabelInScope(project as unknown as Element, 'Mark Unread'), false);
+  assert.equal(isI18nLabelInScope(projectAction as unknown as Element, 'Plugins'), true);
+
+  for (const [attribute, value] of [
+    ['data-radix-popper-content-wrapper', ''],
+    ['data-floating-ui-portal', ''],
+    ['data-slot', 'dropdown-menu-content'],
+    ['data-slot', 'context-menu-content'],
+    ['data-radix-dropdown-menu-sub-content', ''],
+    ['data-radix-context-menu-sub-content', ''],
+    ['data-radix-menu-sub-content', ''],
+    ['data-radix-popover-content', ''],
+    ['data-slot', 'dropdown-menu-sub-content'],
+    ['data-slot', 'context-menu-sub-content'],
+    ['data-slot', 'popover-content'],
+    ['data-slot', 'menubar-content'],
+    ['data-slot', 'menubar-sub-content'],
+    ['data-testid', 'context-menu-popup'],
+    ['data-testid', 'context-menu-submenu-popup'],
+    ['popover', ''],
+    ['role', 'menubar'],
+    ['data-menu-content', ''],
+    ['data-popover-content', ''],
+    ['role', 'dialog'],
+    ['role', 'menu'],
+    ['role', 'tooltip'],
+  ] as const) {
+    const popup = doc.createElement('div');
+    const action = doc.createElement('button');
+    const label = doc.createElement('span');
+    popup.setAttribute(attribute, value);
+    popup.append(action);
+    action.append(label);
+    row.append(popup);
+    const element = label as unknown as Element;
+    assert.equal(isI18nConversationTitle(element), false);
+    assert.equal(i18nSidebarAction(element), action);
+    for (const text of [
+      'Rename',
+      'Pin',
+      'Mark Unread',
+      'Mark Read',
+      'Split',
+      'Plugins',
+      'Archive',
+      'Move Up',
+    ]) {
+      assert.equal(isI18nLabelInScope(element, text), true, `${attribute}: ${text}`);
+    }
   }
 });

@@ -12,13 +12,27 @@ import {
   getSidebarProjectLabel,
   sidebarActionItems,
   sidebarActionMenus,
+  sidebarActionPopovers,
   sidebarActionTriggers,
   sidebarConversationRows,
   sidebarProjectAttributes,
   sidebarProjectsHeading,
   sidebarSectionHeaders,
 } from './selectors.ts';
-import { AETHER_UI_CSS, createButton, createInput, createSelect, type UiOption } from './ui-kit.ts';
+import {
+  attachTooltip,
+  createButton,
+  createCheckbox,
+  createInput,
+  createModal,
+  createPopConfirm,
+  createFieldError,
+  createToastManager,
+  ensureUiKitStyle,
+  type Modal,
+  type PopConfirm,
+  type ToastOptions,
+} from './ui-kit.ts';
 
 const own = '[data-aether-ui]';
 const collapsedAttribute = 'data-aether-partition-hidden';
@@ -26,7 +40,11 @@ const flowAttribute = 'data-aether-partition-flow';
 const flowItemAttribute = 'data-aether-flow-item';
 const memberAttribute = 'data-aether-partition-member';
 const positionAttribute = 'data-aether-partition-pos';
-const uiKitStyle = "[data-aether-ui='ui-kit-styles']";
+const uiKitStyle = "[data-aether-ui='ui-kit-style']";
+const menuRoots = `${sidebarActionMenus}, ${sidebarActionPopovers}`;
+const menuItems = `${sidebarActionItems}, button, [role='button']`;
+const saveError = '无法保存分组，已恢复';
+const submenuLeaveMs = 150;
 const menuVisibility = "[hidden], [inert], [aria-hidden='true'], [data-state='closed'], .hidden";
 const menuAttributes = [
   'hidden',
@@ -42,6 +60,10 @@ const menuAttributes = [
   'data-radix-menu-content',
   'data-radix-context-menu-content',
   'data-radix-dropdown-menu-content',
+  'data-radix-popper-content-wrapper',
+  'data-floating-ui-portal',
+  'data-slot',
+  'role',
 ];
 const menuOpeningMs = 400;
 const dragType = 'application/x-aether-project';
@@ -66,7 +88,7 @@ const css = `
 }
 [data-aether-ui='partition-toolbar'] {
   position: relative; background: transparent;
-  padding-inline: 8px; padding-block: 1px; flex-wrap: wrap;
+  padding-inline: 8px; padding-block: 1px;
   margin-block-end: var(--aether-partition-header-padding, 4px);
 }
 .aether-partition-title { font-size: 11.5px; font-weight: 600; }
@@ -99,6 +121,15 @@ const css = `
   inline-size: var(--aether-partition-button-size, 26px);
   min-block-size: var(--aether-partition-button-size, 26px); border-radius: 6px;
 }
+.aether-partition-trash {
+  position: relative; inline-size: 9px; block-size: 8px; margin-block-start: 3px;
+  border: 1px solid currentColor; border-block-start: 0; border-radius: 0 0 2px 2px;
+}
+.aether-partition-trash::before, .aether-partition-trash::after {
+  content: ''; position: absolute; inset-inline: -2px; inset-block-start: -2px;
+  border-block-start: 1px solid currentColor;
+}
+.aether-partition-trash::after { inset-inline: 2px; inset-block-start: -4px; }
 [data-aether-ui='partition-toolbar'] > .aether-partition-actions .aether-button,
 [data-aether-ui='partition-header'] .aether-partition-actions .aether-button {
   background: transparent; color: inherit;
@@ -152,55 +183,69 @@ const css = `
   margin-block: 0 var(--aether-partition-section-gap, 9px);
   background: color-mix(in srgb, var(--foreground, CanvasText) 11%, transparent);
 }
-[data-aether-ui='partition-toolbar']:has(form:not([hidden])) { z-index: 5; }
-[data-aether-ui='partition-toolbar'] form {
-  display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 4px; min-inline-size: 0;
+[data-aether-ui='partition-group-form'] { display: grid; gap: 8px; }
+[data-aether-ui='partition-group-form'] .aether-input { inline-size: 100%; }
+.aether-partition-picker-heading {
+  display: flex; justify-content: space-between; align-items: baseline;
+  gap: 8px; margin-block-start: 6px;
 }
-[data-aether-ui='partition-toolbar'] form[hidden] { display: none; }
-[data-aether-ui='partition-toolbar'] form[data-context] {
-  position: fixed; z-index: 30; padding: 8px; inline-size: min(224px, 100vw);
-  background: var(--aether-ui-popover); border: 1px solid var(--aether-ui-border);
-  border-radius: 9px; box-shadow: 0 5px 16px #0003;
+.aether-partition-picker {
+  display: grid; align-content: start; gap: 2px; max-block-size: min(36vh, 260px);
+  overflow: auto; padding: 4px; border: 1px solid var(--aether-ui-border); border-radius: 8px;
 }
-.aether-partition-fields { display: grid; gap: 4px; flex: 0 0 100%; min-inline-size: 0; }
-.aether-partition-fields .aether-select { min-inline-size: 0; }
-.aether-partition-fields .aether-select-trigger > span:first-child {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.aether-partition-picker .aether-checkbox {
+  inline-size: 100%; min-inline-size: 0; text-align: start; padding: 5px 6px;
 }
-[data-aether-ui='partition-toolbar'] [role='status']:not(:empty) { flex: 0 0 100%; }
-[data-aether-ui='partition-menu'] { min-inline-size: 0; color: inherit; font: inherit; }
-[data-aether-ui='partition-menu'] .aether-button {
+.aether-partition-picker .aether-checkbox[hidden] { display: none; }
+.aether-partition-picker-name, .aether-partition-current {
+  min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.aether-partition-current {
+  margin-inline-start: auto; max-inline-size: 45%; padding-inline: 6px;
+  color: var(--muted-foreground, GrayText); border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent); font-size: 11px;
+}
+[data-aether-ui='partition-menu'],
+[data-aether-ui='partition-menu-submenu'] { min-inline-size: 0; color: inherit; font: inherit; }
+[data-aether-ui='partition-menu-submenu'],
+[data-aether-ui='partition-context-menu'] {
+  position: fixed; z-index: 9999; box-sizing: border-box; pointer-events: auto;
+  inline-size: min(192px, calc(100vw - 16px)); max-block-size: calc(100vh - 16px);
+  overflow: auto; padding: 5px; border: 1px solid var(--aether-ui-border);
+  border-radius: 9px; background: var(--aether-ui-popover);
+  color: var(--foreground, CanvasText); box-shadow: 0 6px 20px #0003;
+}
+[data-aether-ui='partition-context-menu']:has([aria-expanded='true']) { overflow: visible; }
+[data-aether-ui='partition-menu'] .aether-button,
+[data-aether-ui='partition-menu-submenu'] .aether-button {
   display: flex; inline-size: 100%; min-block-size: 26px;
   justify-content: start; padding: 3px 8px; border-radius: 5px;
   color: inherit; text-align: start;
 }
-[data-aether-ui='partition-menu'] .aether-button:is(:enabled:hover, :focus-visible) {
-  background: var(--accent, color-mix(in srgb, currentColor 9%, transparent));
-  color: var(--accent-foreground, inherit);
+:is([data-aether-ui='partition-menu'], [data-aether-ui='partition-menu-submenu'])
+  .aether-button:is(:enabled:hover, :focus-visible, [data-active], [aria-expanded='true']) {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: inherit;
 }
-[data-aether-ui='partition-menu'] [role='group'] {
-  max-block-size: min(220px, 40vh); overflow: auto; padding-inline-start: 8px;
+[data-aether-ui='partition-menu'] .aether-button-label,
+[data-aether-ui='partition-menu-submenu'] .aether-button-label {
+  min-inline-size: 0; overflow-wrap: anywhere;
 }
-[data-aether-ui='partition-menu'] [role='group'][hidden] { display: none; }
-[data-aether-ui='partition-menu'] .aether-button-label { min-inline-size: 0; overflow-wrap: anywhere; }
+.aether-partition-submenu-caret { margin-inline-start: auto; }
 .aether-partition-menu-mark { min-inline-size: 1em; }
+[data-aether-ui='partition-menu-submenu'] [role='separator'] {
+  block-size: 1px; margin: 3px 4px; background: var(--aether-ui-border);
+}
 `;
 
 type Change = (value: ProjectPartitionsState) => ProjectPartitionsState;
-type PendingChange = { change: Change; onSettled?: (saved: boolean) => void };
+type PendingChange = {
+  change: Change;
+  onSettled?: (saved: boolean) => void;
+  optimistic: boolean;
+  inlineError: boolean;
+};
 type CardPosition = 'single' | 'first' | 'middle' | 'last';
-
-function replaceOptions(options: UiOption[], next: UiOption[]) {
-  if (
-    options.length === next.length &&
-    options.every(
-      ({ label, value }, index) => label === next[index]?.label && value === next[index]?.value,
-    )
-  )
-    return false;
-  options.splice(0, options.length, ...next);
-  return true;
-}
 
 function projectsHeading(item: Element) {
   if (item.matches(sidebarProjectsHeading) || item.querySelector(sidebarProjectsHeading))
@@ -325,13 +370,13 @@ export function createPartitionsUi(doc: Document): RendererModule {
   let style: HTMLStyleElement | undefined;
   let kitStyle: HTMLStyleElement | undefined;
   let view: ReturnType<typeof createView> | undefined;
+  let toasts: ReturnType<typeof createToastManager> | undefined;
   let store:
     | {
         committed: ProjectPartitionsState;
         pending: PendingChange[];
         saving: boolean;
         revision: number;
-        error: boolean;
       }
     | undefined;
   let stateSource: ProjectPartitionsState | undefined;
@@ -343,17 +388,23 @@ export function createPartitionsUi(doc: Document): RendererModule {
   }
 
   function current() {
-    return store?.pending.reduce((state, entry) => entry.change(state), store.committed);
+    return store?.pending.reduce(
+      (state, entry) => (entry.optimistic ? entry.change(state) : state),
+      store.committed,
+    );
   }
 
-  function apply(change: Change, onSettled?: (saved: boolean) => void) {
+  function apply(
+    change: Change,
+    onSettled?: (saved: boolean) => void,
+    { optimistic = true, inlineError = false } = {},
+  ) {
     const previous = current();
     if (!store || !previous || change(previous) === previous) {
       onSettled?.(true);
       return;
     }
-    store.error = false;
-    store.pending.push(onSettled ? { change, onSettled } : { change });
+    store.pending.push({ change, optimistic, inlineError, ...(onSettled && { onSettled }) });
     sync();
     if (!store.saving) void persist(store);
   }
@@ -373,7 +424,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
           if (active.revision === revision) active.committed = saved;
         } catch {
           if (store !== active) return;
-          active.error = true;
+          if (!entry.inlineError) showToast({ message: saveError, tone: 'error' });
           succeeded = false;
         }
       }
@@ -390,17 +441,15 @@ export function createPartitionsUi(doc: Document): RendererModule {
     const toolbar = node('div');
     toolbar.setAttribute('data-aether-ui', 'partition-toolbar');
     toolbar.setAttribute('role', 'group');
-    toolbar.setAttribute('aria-label', '项目分区');
+    toolbar.setAttribute('aria-label', '项目分组');
     toolbar.className = 'aether-ui';
-    const title = node('span', '分区');
+    const title = node('span', '分组');
     title.className = 'aether-partition-title';
     const count = node('span');
     count.className = 'aether-partition-count';
     const divider = node('div');
     divider.setAttribute('data-aether-ui', 'partition-divider');
     divider.setAttribute('aria-hidden', 'true');
-    const status = node('span');
-    status.setAttribute('role', 'status');
     const rows = new Map<
       Element,
       {
@@ -427,7 +476,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
 
     function assign(project: string, partition: string) {
       const entry = [...rows.values()].find(({ keys }) => keys.includes(project));
-      if (entry) apply(assignProject(entry.keys, partition));
+      if (entry) assignWithFeedback(entry.keys, partition);
     }
 
     function icon(glyph: string) {
@@ -436,246 +485,249 @@ export function createPartitionsUi(doc: Document): RendererModule {
       return element;
     }
 
-    function iconButton(
-      glyph: string,
-      ariaLabel: string,
-      onClick: () => void,
-      signal: AbortSignal,
-    ) {
+    function iconButton(icon: Node, ariaLabel: string, onClick: () => void, signal: AbortSignal) {
       const { element } = createButton(doc, {
         variant: 'ghost',
         size: 'icon',
-        icon: icon(glyph),
+        icon,
         ariaLabel,
         onClick,
         signal,
       });
-      element.setAttribute('title', ariaLabel);
-      return element;
+      const tooltip = attachTooltip(doc, element, { text: ariaLabel });
+      return { element, tooltip };
     }
 
-    const nameForm = node('form');
-    nameForm.hidden = true;
-    nameForm.setAttribute('aria-label', '分区名称');
-    const name = createInput(doc, { ariaLabel: '分区名称', signal });
-    name.element.maxLength = maxNameLength;
-    name.element.required = true;
-    const saveName = createButton(doc, {
-      label: '保存',
-      type: 'submit',
-      variant: 'primary',
-      size: 'sm',
-    });
-    let editing: string | null = null;
-    let savingName = false;
+    let modal: Modal | undefined;
+    let confirmation: PopConfirm | undefined;
 
-    const assignment = node('form');
-    assignment.hidden = true;
-    assignment.setAttribute('aria-label', '归组项目');
-    const fields = node('div');
-    fields.className = 'aether-partition-fields';
-    const projectOptions: UiOption[] = [];
-    const groupOptions: UiOption[] = [];
-    const projectSelect = createSelect<string>(doc, {
-      ariaLabel: '选择项目',
-      options: projectOptions,
-      onChange: (project) => syncSelectedGroup(project),
-      signal,
-    });
-    const groupSelect = createSelect(doc, { ariaLabel: '选择分区', options: groupOptions, signal });
-    fields.append(projectSelect.element, groupSelect.element);
-    const submitAssignment = createButton(doc, {
-      label: '应用',
-      type: 'submit',
-      variant: 'primary',
-      size: 'sm',
-    });
-    let savingAssignment = false;
-
-    function closeAssignment() {
-      assignment.hidden = true;
-      assignment.removeAttribute('data-context');
-      assignment.style.cssText = '';
-      projectSelect.setDisabled(true);
-      groupSelect.setDisabled(true);
+    function projectName(source?: Element, fallback = '项目') {
+      return (
+        (source && getSidebarProjectLabel(source)) ||
+        source
+          ?.querySelector("[data-testid='project-name'], [data-testid='workspace-name']")
+          ?.textContent?.trim() ||
+        source?.getAttribute('aria-label')?.trim() ||
+        source?.textContent?.trim() ||
+        fallback
+      );
     }
 
-    function openName(partition?: ProjectPartition) {
-      if (savingName || savingAssignment) return;
-      closeAssignment();
-      editing = partition?.id ?? null;
-      name.setValue(partition?.name ?? '');
-      nameForm.hidden = false;
-      name.element.focus();
-    }
-
-    function collectProjects() {
-      return [...rows.entries()].flatMap(([item, { source }]) => {
-        const id = getProject(item);
-        if (!isSafePartitionKey(id)) return [];
-        const label =
-          getSidebarProjectLabel(source) ||
-          source.getAttribute('aria-label')?.trim() ||
-          source.textContent?.trim() ||
-          id;
-        return [{ value: id, label }];
+    function assignWithFeedback(keys: string[], id: string) {
+      const group = current()?.partitions.find((entry) => entry.id === id);
+      const source = [...rows.values()].find((row) =>
+        row.keys.some((key) => keys.includes(key)),
+      )?.source;
+      const project = projectName(source, keys[0]);
+      apply(assignProject(keys, id), (saved) => {
+        if (saved && !signal.aborted)
+          showToast({
+            message: group
+              ? `已将「${project}」加入分组「${group.name}」`
+              : `已将「${project}」移出分组`,
+            tone: 'success',
+          });
       });
     }
 
-    function syncSelectedGroup(project: string | undefined) {
-      const value = current();
-      groupSelect.setValue(value && project ? projectGroup(value, project) : '');
-    }
-
-    function assignmentOptions(selected = projectSelect.getValue(), resetGroup = false) {
-      const projects = collectProjects();
-      const next = projects.some(({ value }) => value === selected) ? selected : projects[0]?.value;
-      const previousProject = projectSelect.getValue();
-      if (replaceOptions(projectOptions, projects) || next !== previousProject)
-        projectSelect.setValue(next);
-      const value = current();
-      const changed = replaceOptions(groupOptions, [
-        { label: '未分组', value: '' },
-        ...(value?.partitions.map(({ id, name }) => ({ label: name, value: id })) ?? []),
-      ]);
-      if (resetGroup || next !== previousProject) syncSelectedGroup(next);
-      else if (changed) {
-        const group = groupSelect.getValue();
-        if (groupOptions.some(({ value }) => value === group)) groupSelect.setValue(group);
-        else syncSelectedGroup(next);
+    function openGroupModal(partition?: ProjectPartition) {
+      const state = current();
+      if (!state || modal?.isOpen()) return;
+      confirmation?.close();
+      confirmation = undefined;
+      const controls = new AbortController();
+      const { signal } = controls;
+      const body = node('div');
+      body.setAttribute('data-aether-ui', 'partition-group-form');
+      const error = createFieldError(doc);
+      const name = createInput(doc, {
+        onChange() {
+          error.setMessage();
+          name.element.removeAttribute('aria-invalid');
+        },
+        ariaLabel: '分组名称',
+        value: partition?.name ?? '',
+        signal,
+      });
+      name.element.maxLength = maxNameLength;
+      const selected = new Set<string>();
+      const projects = new Map<string, { keys: string[]; label: string }>();
+      for (const { keys, source } of rows.values()) {
+        const key = mappedKey(state, keys);
+        if (key && !projects.has(key)) projects.set(key, { keys, label: projectName(source, key) });
       }
-      return !!next;
-    }
+      const selectedCount = node('span');
+      selectedCount.setAttribute('role', 'status');
+      const heading = node('div');
+      heading.className = 'aether-partition-picker-heading';
+      heading.append(node('span', '加入项目'), selectedCount);
+      const picker = node('div');
+      picker.className = 'aether-partition-picker';
+      picker.setAttribute('role', 'group');
+      picker.setAttribute('aria-label', '可选项目');
+      const empty = node('span', '没有匹配的项目');
 
-    function openAssignment(project?: string, point?: Pick<MouseEvent, 'clientX' | 'clientY'>) {
-      if (!rows.size || savingName || savingAssignment) return;
-      nameForm.hidden = true;
-      closeAssignment();
-      if (!assignmentOptions(project, true)) return;
-      if (point) {
-        assignment.setAttribute('data-context', '');
-        assignment.style.cssText = `inset-inline-start:clamp(0px,${Math.max(0, point.clientX)}px, max(0px,calc(100vw - 224px)));inset-block-start:clamp(0px,${Math.max(0, point.clientY)}px,max(0px,calc(100vh - 130px)));`;
+      function updateCount() {
+        selectedCount.textContent = `已选 ${selected.size} 项`;
       }
-      projectSelect.setDisabled(false);
-      groupSelect.setDisabled(false);
-      assignment.hidden = false;
-      (project ? groupSelect : projectSelect).element.querySelector('button')?.focus();
-    }
+      const options = [...projects].map(([key, { label }]) => {
+        const group = state.partitions.find(({ id }) => id === projectGroup(state, key));
+        const checked = group !== undefined && group.id === partition?.id;
+        if (checked) selected.add(key);
+        const control = createCheckbox(doc, {
+          ariaLabel: label,
+          value: checked,
+          onChange(value) {
+            if (value) selected.add(key);
+            else selected.delete(key);
+            updateCount();
+          },
+          signal,
+        });
+        const caption = node('span', label);
+        caption.className = 'aether-partition-picker-name';
+        control.element.append(caption);
+        if (group && !checked) {
+          const badge = node('span', `当前：${group.name}`);
+          badge.className = 'aether-partition-current';
+          control.element.append(badge);
+        }
+        return { ...control, label: label.toLowerCase() };
+      });
+      function filterProjects(query: string) {
+        const term = query.trim().toLowerCase();
+        for (const option of options) option.element.hidden = !option.label.includes(term);
+        empty.hidden = options.some(({ element }) => !element.hidden);
+      }
+      const search = createInput(doc, {
+        type: 'search',
+        ariaLabel: '搜索项目',
+        placeholder: '搜索项目',
+        onChange: filterProjects,
+        signal,
+      });
+      picker.append(...options.map(({ element }) => element), empty);
+      const nameLabel = node('label', '分组名称');
+      const nameId = `aether-group-name-${crypto.randomUUID()}`;
+      name.element.setAttribute('id', nameId);
+      nameLabel.setAttribute('for', nameId);
+      error.element.setAttribute('id', `${nameId}-error`);
+      name.element.setAttribute('aria-describedby', `${nameId}-error`);
+      body.append(nameLabel, name.element, error.element, heading, search.element, picker);
+      filterProjects('');
+      updateCount();
 
-    const create = iconButton('＋', '新建分区', () => openName(), signal);
-    const manage = iconButton('⊞', '归组项目', () => openAssignment(), signal);
-    const actions = node('div');
-    actions.className = 'aether-partition-actions';
-    actions.append(create, manage);
-    function closeName() {
-      nameForm.hidden = true;
-      create.focus();
-    }
-    function cancelAssignment() {
-      closeAssignment();
-      manage.focus();
-    }
-    nameForm.append(
-      name.element,
-      saveName.element,
-      createButton(doc, { label: '取消', variant: 'ghost', size: 'sm', onClick: closeName, signal })
-        .element,
-    );
-    assignment.append(
-      fields,
-      submitAssignment.element,
-      createButton(doc, {
+      const cancel = createButton(doc, {
         label: '取消',
-        ariaLabel: '取消归组操作',
         variant: 'ghost',
         size: 'sm',
-        onClick: cancelAssignment,
+        onClick: () => dialog.close(),
         signal,
-      }).element,
-    );
-    toolbar.append(title, count, actions, status, nameForm, assignment);
+      });
+      const save = createButton(doc, {
+        label: '保存分组',
+        variant: 'ghost',
+        size: 'sm',
+        onClick: saveGroup,
+        signal,
+      });
+      const dialog = createModal(doc, {
+        title: partition ? '编辑分组' : '新建分组',
+        body,
+        footer: [cancel.element, save.element],
+        onClose() {
+          controls.abort();
+          if (modal === dialog) modal = undefined;
+        },
+      });
+      dialog.root.setAttribute('data-aether-ui', 'partition-group-modal');
+      let saving = false;
 
-    nameForm.addEventListener(
-      'submit',
-      (event) => {
-        event.preventDefault();
+      function setSaving(value: boolean) {
+        saving = value;
+        save.setLoading(value);
+        cancel.setDisabled(value);
+        name.setDisabled(value);
+        search.setDisabled(value);
+        for (const option of options) option.setDisabled(value);
+      }
+
+      function saveGroup() {
+        if (saving) return;
         const value = name.getValue().trim();
-        if (savingName || !isSafePartitionKey(value) || value.length > maxNameLength) return;
-        const partitionId = editing;
-        const id =
-          partitionId ??
-          `aether-${globalThis.crypto.getRandomValues(new Uint32Array(4)).join('-')}`;
-        const change: Change = partitionId
-          ? changePartition(id, { name: value })
-          : (state) => ({
-              ...state,
-              partitions: [...state.partitions, { id, name: value, collapsed: false }],
-            });
-        savingName = true;
-        saveName.setLoading(true);
-        name.setDisabled(true);
-        apply(change, (saved) => {
-          if (signal.aborted) return;
-          savingName = false;
-          saveName.setLoading(false);
-          name.setDisabled(false);
-          if (!nameForm.hidden) {
-            if (saved) closeName();
-            else name.element.focus();
-          }
-        });
-      },
-      { signal },
-    );
-    assignment.addEventListener(
-      'submit',
-      (event) => {
-        event.preventDefault();
-        const project = projectSelect.getValue();
-        const partition = groupSelect.getValue();
-        const entry = [...rows.values()].find(({ keys }) => project && keys.includes(project));
-        if (savingAssignment || !entry || partition === undefined) return;
-        savingAssignment = true;
-        submitAssignment.setLoading(true);
-        projectSelect.setDisabled(true);
-        groupSelect.setDisabled(true);
-        apply(assignProject(entry.keys, partition), (saved) => {
-          if (signal.aborted) return;
-          savingAssignment = false;
-          submitAssignment.setLoading(false);
-          if (!assignment.hidden) {
-            if (saved) cancelAssignment();
-            else {
-              projectSelect.setDisabled(false);
-              groupSelect.setDisabled(false);
-              groupSelect.element.querySelector('button')?.focus();
-            }
-          }
-        });
-      },
-      { signal },
-    );
-    doc.addEventListener(
-      'pointerdown',
-      ({ target }) => {
-        if (!assignment.hidden && !toolbar.contains(target as Node | null)) closeAssignment();
-      },
-      { signal },
-    );
-    doc.addEventListener(
-      'keydown',
-      (event) => {
-        if (event.defaultPrevented || event.key !== 'Escape') return;
-        if (!assignment.hidden) {
-          event.preventDefault();
-          cancelAssignment();
-        } else if (!nameForm.hidden) {
-          event.preventDefault();
-          closeName();
+        if (!isSafePartitionKey(value) || value.length > maxNameLength) {
+          error.setMessage('请输入有效的分组名称');
+          name.element.setAttribute('aria-invalid', 'true');
+          name.element.focus();
+          return;
         }
+        const id = partition?.id ?? `aether-${crypto.randomUUID()}`;
+        const members = new Set(selected);
+        const change: Change = (before) => {
+          let next = partition
+            ? changePartition(id, { name: value })(before)
+            : {
+                ...before,
+                partitions: [...before.partitions, { id, name: value, collapsed: false }],
+              };
+          if (partition && !next.partitions.some((entry) => entry.id === id)) return before;
+          for (const [key, { keys }] of projects) {
+            const currentKey = mappedKey(next, keys);
+            if (members.has(key)) next = assignProject(keys, id)(next);
+            else if (currentKey && projectGroup(next, currentKey) === id)
+              next = assignProject(keys, '')(next);
+          }
+          return next;
+        };
+        error.setMessage();
+        setSaving(true);
+        apply(
+          change,
+          (saved) => {
+            if (events.signal.aborted) return;
+            if (saved) {
+              dialog.close();
+              showToast({
+                message: partition ? `已保存分组「${value}」` : `已新建分组「${value}」`,
+                tone: 'success',
+              });
+            } else if (!signal.aborted && dialog.isOpen()) {
+              setSaving(false);
+              error.setMessage('无法保存分组，请重试');
+              name.element.focus();
+            }
+          },
+          { inlineError: true },
+        );
+      }
+
+      name.element.addEventListener(
+        'keydown',
+        (event) => {
+          if (event.key !== 'Enter' || event.isComposing) return;
+          event.preventDefault();
+          saveGroup();
+        },
+        { signal },
+      );
+      modal = dialog;
+      dialog.open();
+      name.element.focus();
+    }
+
+    const create = iconButton(
+      icon('+'),
+      '新建分组',
+      () => {
+        create.tooltip.hide();
+        openGroupModal();
       },
-      { signal },
+      signal,
     );
+    const actions = node('div');
+    actions.className = 'aether-partition-actions';
+    actions.append(create.element);
+    toolbar.append(title, count, actions);
 
     let menuIntent:
       { trigger: Element; keys: string[]; existing: Set<Element>; expires: number } | undefined;
@@ -702,7 +754,8 @@ export function createPartitionsUi(doc: Document): RendererModule {
 
     function trackMenuTrigger(event: Event) {
       const target = event.target as Element | null;
-      if (target?.nodeType !== 1 || target.closest(sidebarActionMenus)) return;
+      if (target?.nodeType !== 1 || target.closest(own) || target.closest(sidebarActionMenus))
+        return;
       const contextual = event.type === 'contextmenu';
       const click = event as MouseEvent;
       if (!contextual && 'button' in click && click.button !== 0) return;
@@ -730,12 +783,12 @@ export function createPartitionsUi(doc: Document): RendererModule {
       menuIntent = {
         trigger: anchor,
         keys,
-        existing: new Set([...doc.querySelectorAll(sidebarActionMenus)].filter(visibleMenu)),
+        existing: new Set([...doc.querySelectorAll(menuRoots)].filter(visibleMenu)),
         expires: Date.now() + menuOpeningMs,
       };
     }
 
-    function mountMenu(menu: Element, trigger: Element, keys: string[]) {
+    function mountMenu(menu: Element, trigger: Element, keys: string[], local = false) {
       const events = new AbortController();
       const { signal } = events;
       const root = node('div');
@@ -743,43 +796,93 @@ export function createPartitionsUi(doc: Document): RendererModule {
       root.setAttribute('data-aether-ui', 'partition-menu');
       root.setAttribute('role', 'presentation');
       const choices = node('div');
-      choices.setAttribute('role', 'group');
-      choices.setAttribute('aria-label', '分区');
-      choices.hidden = true;
+      choices.className = 'aether-ui';
+      const choicesId = `aether-partition-choices-${crypto.randomUUID()}`;
+      choices.setAttribute('id', choicesId);
+      choices.setAttribute('data-aether-ui', 'partition-menu-submenu');
+      choices.setAttribute('role', 'menu');
+      choices.setAttribute('aria-label', '加入分组');
+      const label = node('span', '加入分组');
+      const caret = icon('▸');
+      caret.className = 'aether-partition-submenu-caret';
       const action = createButton(doc, {
-        label: '加入分组',
+        icon: label,
         variant: 'ghost',
         size: 'sm',
-        onClick: toggleChoices,
+        ariaLabel: '加入分组',
+        onClick: () => openChoices(true),
         signal,
       }).element;
+      action.append(caret);
       action.setAttribute('role', 'menuitem');
+      action.setAttribute('aria-haspopup', 'menu');
+      action.setAttribute('aria-controls', choicesId);
       action.setAttribute('aria-expanded', 'false');
-      action.tabIndex = -1;
-      root.append(action, choices);
+      action.tabIndex = local ? 0 : -1;
+      root.append(action);
       menu.append(root);
       let buttons: HTMLButtonElement[] = [];
       let signature = '';
+      let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+      let choiceListeners: AbortController | undefined;
+      let activeChoice = -1;
+
+      function cancelLeave() {
+        clearTimeout(leaveTimer);
+        leaveTimer = undefined;
+      }
+
+      function closeChoices() {
+        cancelLeave();
+        choices.remove();
+        setAttr(action, 'aria-expanded', 'false');
+        setAttr(action, 'aria-activedescendant', null);
+        activeChoice = -1;
+        for (const button of buttons) setAttr(button, 'data-active', null);
+      }
+
+      function delayClose() {
+        if (!choices.isConnected) return;
+        cancelLeave();
+        leaveTimer = setTimeout(closeChoices, submenuLeaveMs);
+      }
+
+      function close() {
+        closeChoices();
+        choiceListeners?.abort();
+        events.abort();
+        root.remove();
+        if (local) menu.remove();
+      }
+
+      function dismiss() {
+        if (!local) {
+          closeChoices();
+          action.focus();
+          return;
+        }
+        close();
+        if ('focus' in trigger && typeof trigger.focus === 'function') trigger.focus();
+        if (menuView?.root === root) menuView = undefined;
+      }
 
       function select(partition: string) {
-        choices.hidden = true;
-        action.setAttribute('aria-expanded', 'false');
-        action.focus();
-        apply(assignProject(keys, partition));
+        dismiss();
+        assignWithFeedback(keys, partition);
       }
 
       function update(state: ProjectPartitionsState) {
         const key = mappedKey(state, keys);
         const selected = key ? projectGroup(state, key) : '';
-        const options = [
-          ...state.partitions.map(({ id, name }) => ({ id, name })),
-          { id: '', name: '移出分组' },
-        ];
-        const nextSignature = JSON.stringify([selected, options]);
+        const options = [...state.partitions, { id: '', name: '移出分组' }];
+        const nextSignature = JSON.stringify([selected, options.map(({ id, name }) => [id, name])]);
         if (nextSignature === signature) return;
         signature = nextSignature;
-        const previousIndex = buttons.findIndex((button) => button === doc.activeElement);
-        buttons = options.map(({ id, name }) => {
+        const previousIndex = activeChoice;
+        choiceListeners?.abort();
+        choiceListeners = new AbortController();
+        const { signal } = choiceListeners;
+        buttons = options.map(({ id, name }, index) => {
           const mark = icon(id === selected ? '✓' : '');
           mark.className = 'aether-partition-menu-mark';
           const button = createButton(doc, {
@@ -791,90 +894,168 @@ export function createPartitionsUi(doc: Document): RendererModule {
             signal,
           }).element;
           button.setAttribute('role', 'menuitemradio');
+          button.setAttribute('id', `${choicesId}-${index}`);
           button.setAttribute('aria-checked', String(id === selected));
           button.tabIndex = -1;
           return button;
         });
-        choices.replaceChildren(...buttons);
-        if (!choices.hidden && previousIndex >= 0) (buttons[previousIndex] ?? action).focus();
+        const separator = node('div');
+        separator.setAttribute('role', 'separator');
+        choices.replaceChildren(...buttons.slice(0, -1), separator, ...buttons.slice(-1));
+        if (choices.isConnected) {
+          positionChoices();
+          if (previousIndex >= 0) focusChoice(Math.min(previousIndex, buttons.length - 1));
+        }
       }
 
-      function toggleChoices() {
-        choices.hidden = !choices.hidden;
-        action.setAttribute('aria-expanded', String(!choices.hidden));
-        if (!choices.hidden) buttons[0]?.focus();
+      function positionChoices() {
+        if (!choices.isConnected) return;
+        const anchor = action.getBoundingClientRect();
+        const width = doc.defaultView?.innerWidth ?? doc.documentElement.clientWidth;
+        const height = doc.defaultView?.innerHeight ?? doc.documentElement.clientHeight;
+        const menuWidth = choices.offsetWidth || Math.min(192, width - 16);
+        const menuHeight = choices.offsetHeight || Math.min(buttons.length * 30 + 16, height - 16);
+        const right = anchor.right + 6;
+        const left = right + menuWidth > width - 8 ? anchor.left - menuWidth - 6 : right;
+        choices.style.left = `${Math.max(8, Math.min(left, width - menuWidth - 8))}px`;
+        choices.style.top = `${Math.max(8, Math.min(anchor.top, height - menuHeight - 8))}px`;
       }
 
-      function nativeItems() {
-        return [...menu.querySelectorAll<HTMLElement>(sidebarActionItems)].filter(
-          (item) =>
-            !root.contains(item) &&
-            item.closest(sidebarActionMenus) === menu &&
-            !item.closest(menuVisibility) &&
-            item.getAttribute('aria-disabled') !== 'true',
+      function openChoices(focus: boolean) {
+        cancelLeave();
+        if (!choices.isConnected) {
+          doc.body.append(choices);
+          setAttr(action, 'aria-expanded', 'true');
+          positionChoices();
+        }
+        if (focus) focusChoice(0);
+      }
+
+      function focusChoice(index: number) {
+        const button = buttons[index];
+        if (!button) return;
+        if (activeChoice >= 0) buttons[activeChoice]?.removeAttribute('data-active');
+        activeChoice = index;
+        button.focus();
+        // A host popover can retain focus inside the main menu.
+        const focusStayedInMenu = doc.activeElement !== button;
+        if (focusStayedInMenu) button.setAttribute('data-active', '');
+        setAttr(
+          action,
+          'aria-activedescendant',
+          focusStayedInMenu ? button.getAttribute('id') : null,
         );
       }
 
-      menu.addEventListener(
-        'keydown',
+      function nativeItems() {
+        const menuBoundary = menu.matches(sidebarActionMenus) ? sidebarActionMenus : menuRoots;
+        return [...menu.querySelectorAll<HTMLElement>(menuItems)].filter(
+          (item) =>
+            !root.contains(item) &&
+            item.closest(menuBoundary) === menu &&
+            !item.closest(menuVisibility) &&
+            item.getAttribute('aria-disabled') !== 'true' &&
+            !item.matches(':disabled'),
+        );
+      }
+
+      action.addEventListener('pointerenter', () => openChoices(false), { signal });
+      action.addEventListener('pointerleave', delayClose, { signal });
+      choices.addEventListener('pointerenter', cancelLeave, { signal });
+      choices.addEventListener('pointerleave', delayClose, { signal });
+      choices.addEventListener(
+        'pointerdown',
         (event) => {
-          const keyboard = event as KeyboardEvent;
-          const target = event.target as Element;
-          const key = keyboard.key;
-          let next: HTMLElement | undefined;
-          if (root.contains(target)) {
-            if (key === 'ArrowLeft' || (key === 'Escape' && !choices.hidden)) {
-              choices.hidden = true;
-              action.setAttribute('aria-expanded', 'false');
-              next = action;
-            } else if (target === action && key === 'ArrowRight') {
-              if (choices.hidden) toggleChoices();
-              next = buttons[0];
-            } else if (key === ' ' || key === 'Enter') {
-              event.stopPropagation();
-              return;
-            } else if (
-              key === 'ArrowUp' ||
-              key === 'ArrowDown' ||
-              key === 'Home' ||
-              key === 'End'
-            ) {
-              const order = [...nativeItems(), action, ...(choices.hidden ? [] : buttons)];
-              const index = order.findIndex((item) => item.contains(target));
-              const step = key === 'ArrowUp' ? -1 : 1;
-              next =
-                key === 'Home'
-                  ? order[0]
-                  : key === 'End'
-                    ? order.at(-1)
-                    : order[(index + step + order.length) % order.length];
-            }
-          } else if (key === 'ArrowDown' || key === 'ArrowUp') {
-            const items = nativeItems();
-            if ((key === 'ArrowDown' ? items.at(-1) : items[0])?.contains(target)) next = action;
-          }
-          if (next) {
-            event.preventDefault();
-            event.stopPropagation();
-            next.focus();
-          }
+          // Keep the host menu focused when interacting with its portaled submenu.
+          event.preventDefault();
+          event.stopPropagation();
         },
-        { capture: true, signal },
+        { signal },
       );
-      return {
-        menu,
-        trigger,
-        root,
-        update,
-        close() {
-          events.abort();
-          root.remove();
+      menu.addEventListener(
+        'pointerover',
+        (event) => {
+          const target = event.target as Element | null;
+          if (target?.nodeType === 1 && !root.contains(target) && target.closest(menuItems))
+            closeChoices();
         },
-      };
+        { signal },
+      );
+      doc.defaultView?.addEventListener('resize', positionChoices, { signal });
+      doc.addEventListener('scroll', positionChoices, { capture: true, signal });
+      doc.addEventListener(
+        'pointerdown',
+        ({ target }) => {
+          const node = target as Node | null;
+          if (menu.contains(node) || choices.contains(node)) return;
+          if (local) {
+            close();
+            if (menuView?.root === root) menuView = undefined;
+          } else closeChoices();
+        },
+        { signal },
+      );
+
+      function keyboard(event: Event) {
+        const { key, isComposing } = event as KeyboardEvent;
+        const target = event.target as Node;
+        const inChoices = choices.contains(target);
+        const inAction = action.contains(target);
+        if (isComposing) return;
+        if (inAction && ['Enter', ' ', 'ArrowRight'].includes(key)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const selected = choices.isConnected && key !== 'ArrowRight' && buttons[activeChoice];
+          if (selected) selected.click();
+          else openChoices(true);
+          return;
+        }
+        if (
+          (inChoices || (inAction && choices.isConnected)) &&
+          (key === 'ArrowLeft' || key === 'Escape')
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeChoices();
+          action.focus();
+          return;
+        }
+        if (inAction && key === 'Escape' && local) {
+          event.preventDefault();
+          event.stopPropagation();
+          dismiss();
+          return;
+        }
+        if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key)) return;
+        const useChoices = inChoices || (inAction && choices.isConnected && activeChoice >= 0);
+        const order = useChoices ? buttons : [...nativeItems(), action];
+        const index = useChoices ? activeChoice : order.findIndex((item) => item.contains(target));
+        const step = key === 'ArrowUp' ? -1 : 1;
+        const next =
+          key === 'Home'
+            ? order[0]
+            : key === 'End'
+              ? order.at(-1)
+              : order[(index + step + order.length) % order.length];
+        if (!next || (!inAction && !useChoices && next !== action)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (useChoices) focusChoice(buttons.indexOf(next as HTMLButtonElement));
+        else next.focus();
+      }
+      menu.addEventListener('keydown', keyboard, { capture: true, signal });
+      choices.addEventListener('keydown', keyboard, { signal });
+      if (local) action.focus();
+      return { menu, trigger, root, update, close };
     }
 
     function syncMenu(state = current()) {
-      if (menuView && (!visibleMenu(menuView.menu) || menuView.root.parentNode !== menuView.menu)) {
+      if (
+        menuView &&
+        (!menuView.trigger.isConnected ||
+          !visibleMenu(menuView.menu) ||
+          menuView.root.parentNode !== menuView.menu)
+      ) {
         menuView.close();
         menuView = undefined;
       }
@@ -886,7 +1067,9 @@ export function createPartitionsUi(doc: Document): RendererModule {
           const { trigger, keys, existing } = menuIntent;
           const controls = trigger.getAttribute('aria-controls');
           const id = trigger.getAttribute('id');
-          const menus = [...doc.querySelectorAll(sidebarActionMenus)].filter(visibleMenu);
+          const menus = [...doc.querySelectorAll(menuRoots)].filter(
+            (menu) => !menu.closest(own) && visibleMenu(menu),
+          );
           const linked = menus.find(
             (menu) =>
               (controls && menu.getAttribute('id') === controls) ||
@@ -896,14 +1079,19 @@ export function createPartitionsUi(doc: Document): RendererModule {
             (menu) =>
               !existing.has(menu) &&
               !menu.parentElement?.closest(sidebarActionMenus) &&
-              menu.querySelector(sidebarActionItems),
+              (menu.matches(sidebarActionMenus) || !menu.querySelector(menuRoots)) &&
+              menu.querySelector(menuItems),
           );
-          const menu = linked ?? (opened.length === 1 ? opened[0] : undefined);
+          const menu = linked
+            ? linked.matches(sidebarActionMenus)
+              ? linked
+              : (linked.querySelector(sidebarActionMenus) ?? linked)
+            : opened.length === 1
+              ? opened[0]
+              : undefined;
           if (menu) {
             menuIntent = undefined;
             menuView?.close();
-            closeAssignment();
-            nameForm.hidden = true;
             menuView = mountMenu(menu, trigger, keys);
           }
         }
@@ -931,14 +1119,21 @@ export function createPartitionsUi(doc: Document): RendererModule {
           return;
         const state = current();
         const keys = keysForTarget(target);
-        const project = state && keys && mappedKey(state, keys);
-        if (
-          !isSafePartitionKey(project) ||
-          !collectProjects().some(({ value }) => value === project)
-        )
-          return;
+        if (!state || !keys?.length) return;
         event.preventDefault();
-        openAssignment(project, event);
+        menuView?.close();
+        const menu = node('div');
+        menu.className = 'aether-ui';
+        menu.setAttribute('data-aether-ui', 'partition-context-menu');
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('aria-label', '项目分组操作');
+        const width = doc.defaultView?.innerWidth ?? doc.documentElement.clientWidth;
+        const height = doc.defaultView?.innerHeight ?? doc.documentElement.clientHeight;
+        menu.style.left = `${Math.max(8, Math.min(event.clientX, width - 200))}px`;
+        menu.style.top = `${Math.max(8, Math.min(event.clientY, height - 46))}px`;
+        doc.body.append(menu);
+        menuView = mountMenu(menu, target, keys, true);
+        menuView.update(state);
       },
       { signal },
     );
@@ -967,17 +1162,55 @@ export function createPartitionsUi(doc: Document): RendererModule {
       toggle.setAttribute('class', 'aether-ui aether-button aether-partition-toggle');
       const actions = node('span');
       actions.className = 'aether-partition-actions';
-      const rename = iconButton('✎', '重命名分区', () => openName(partition), signal);
-      const remove = iconButton(
-        '×',
-        '删除分区',
+      const edit = iconButton(
+        icon('✎'),
+        `编辑 ${partition.name}`,
         () => {
-          apply(deletePartition(partition.id));
-          create.focus();
+          edit.tooltip.hide();
+          openGroupModal(partition);
         },
         signal,
       );
-      actions.append(rename, remove);
+      let deleteConfirmation: PopConfirm | undefined;
+      const trash = icon('');
+      trash.className = 'aether-partition-trash';
+      const remove = iconButton(
+        trash,
+        `删除 ${partition.name}`,
+        () => {
+          remove.tooltip.hide();
+          confirmation?.close();
+          const { id, name } = partition;
+          const popConfirm = createPopConfirm(doc, {
+            anchor: remove.element,
+            title: `删除分组「${name}」？`,
+            description: '组内项目不会被删除，将自动移回未分组列表',
+            tone: 'danger',
+            confirmLabel: '删除分组',
+            onConfirm: () =>
+              new Promise<void>((resolve, reject) => {
+                apply(
+                  deletePartition(id),
+                  (saved) => {
+                    if (!saved) {
+                      reject(new Error(saveError));
+                      return;
+                    }
+                    if (!events.signal.aborted) {
+                      showToast({ message: `已删除分组「${name}」`, tone: 'success' });
+                      if (popConfirm.element.contains(doc.activeElement)) create.element.focus();
+                    }
+                    resolve();
+                  },
+                  { optimistic: false, inlineError: true },
+                );
+              }),
+          });
+          confirmation = deleteConfirmation = popConfirm;
+        },
+        signal,
+      );
+      actions.append(edit.element, remove.element);
       root.append(toggle, actions);
       root.addEventListener(
         'dragover',
@@ -1018,13 +1251,23 @@ export function createPartitionsUi(doc: Document): RendererModule {
           if (name.textContent !== next.name) name.textContent = next.name;
           setAttr(toggle, 'aria-expanded', String(!next.collapsed));
           setAttr(toggle, 'aria-label', next.name);
-          setAttr(rename, 'aria-label', `重命名 ${next.name}`);
-          setAttr(remove, 'aria-label', `删除 ${next.name}`);
-          setAttr(rename, 'title', `重命名 ${next.name}`);
-          setAttr(remove, 'title', `删除 ${next.name}`);
+          const editLabel = `编辑 ${next.name}`;
+          const removeLabel = `删除 ${next.name}`;
+          if (edit.element.getAttribute('aria-label') !== editLabel) {
+            setAttr(edit.element, 'aria-label', editLabel);
+            edit.tooltip.update({ text: editLabel });
+          }
+          if (remove.element.getAttribute('aria-label') !== removeLabel) {
+            setAttr(remove.element, 'aria-label', removeLabel);
+            remove.tooltip.update({ text: removeLabel });
+          }
         },
         close() {
           ownEvents.abort();
+          deleteConfirmation?.close();
+          if (confirmation === deleteConfirmation) confirmation = undefined;
+          edit.tooltip.destroy();
+          remove.tooltip.destroy();
           root.remove();
         },
       };
@@ -1276,7 +1519,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
       }
     }
 
-    function render(state: ProjectPartitionsState, items: Map<Element, Element>, error: boolean) {
+    function render(state: ProjectPartitionsState, items: Map<Element, Element>) {
       for (const [item, entry] of rows) if (!items.has(item)) release(item, entry);
       for (const [item, source] of items) {
         const entry = rows.get(item);
@@ -1303,13 +1546,8 @@ export function createPartitionsUi(doc: Document): RendererModule {
       }
       if (isVirtualized) renderFlow(groups, groupFor);
       else renderOrdinary(groups, groupFor);
-      const disabled = rows.size === 0;
-      if (manage.disabled !== disabled) manage.disabled = disabled;
-      if (!assignment.hidden && !savingAssignment && !assignmentOptions()) closeAssignment();
       const total = String(groups.size);
       if (count.textContent !== total) count.textContent = total;
-      const message = error ? '无法保存分区，已恢复' : '';
-      if (status.textContent !== message) status.textContent = message;
       syncMenu(state);
     }
 
@@ -1321,6 +1559,9 @@ export function createPartitionsUi(doc: Document): RendererModule {
       syncMenu,
       close() {
         events.abort();
+        modal?.close();
+        confirmation?.close();
+        create.tooltip.destroy();
         menuView?.close();
         for (const [item, entry] of rows) release(item, entry);
         for (const item of flowItems.keys()) releaseFlowItem(item);
@@ -1356,7 +1597,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
         view = undefined;
       }
       view ??= createView(container, list, isVirtualized);
-      view.render(state, items, store?.error ?? false);
+      view.render(state, items);
     } finally {
       syncing = false;
       if (observer?.takeRecords().length) view?.syncMenu();
@@ -1389,12 +1630,18 @@ export function createPartitionsUi(doc: Document): RendererModule {
     observerSyncs = 0;
     style?.remove();
     style = undefined;
-    kitStyle?.remove();
-    kitStyle = undefined;
     view?.close();
     view = undefined;
+    toasts?.destroy();
+    toasts = undefined;
+    if (!doc.querySelector('.aether-ui')) kitStyle?.remove();
+    kitStyle = undefined;
     store = undefined;
     stateSource = undefined;
+  }
+
+  function showToast(options: ToastOptions) {
+    if (store) (toasts ??= createToastManager(doc)).show(options);
   }
 
   function update(state: RendererState) {
@@ -1408,16 +1655,11 @@ export function createPartitionsUi(doc: Document): RendererModule {
         pending: [],
         saving: false,
         revision: 0,
-        error: false,
       };
       style = node('style', css);
       style.setAttribute('data-aether-ui', 'partition-styles');
       const styleParent = doc.head ?? doc.documentElement;
-      if (!doc.querySelector(uiKitStyle)) {
-        kitStyle = node('style', AETHER_UI_CSS);
-        kitStyle.setAttribute('data-aether-ui', 'ui-kit-styles');
-        styleParent.append(kitStyle);
-      }
+      if (!doc.querySelector(uiKitStyle)) kitStyle = ensureUiKitStyle(doc);
       styleParent.append(style);
       const Observer = doc.defaultView?.MutationObserver;
       if (Observer) {

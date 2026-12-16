@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { isRecord } from '../../shared/protocol.ts';
-import { isSafeModel, REASONING_EFFORTS } from '../../shared/subagents.ts';
+import { isSafeModel, REASONING_EFFORTS, redactSensitiveText } from '../../shared/subagents.ts';
 import {
   checkSessionId,
   cliEnvironment,
@@ -12,9 +12,11 @@ import {
   emptyUsage,
   invokeCli,
   readTokenCount,
+  sensitiveCliEnvironment,
   type CliBackendOptions,
   type CliRunOptions,
 } from './cli.ts';
+import { findExecutable, runProcess } from './process.ts';
 
 function readText(path: string) {
   try {
@@ -90,24 +92,84 @@ function parseOutput(raw: string) {
   return { text: messages.join('\n'), sessionId, usage };
 }
 
-function run(options: CliRunOptions, worker: boolean) {
+async function disabledMcpOverrides(options: CliRunOptions) {
+  const env = cliEnvironment('codex', options);
+  const command = findExecutable(options.command ?? 'codex', env);
+  if (!command) return [];
+  const failure = () => new Error('Codex MCP configuration could not be checked');
+  const result = await runProcess(command, ['mcp', 'list', '--json'], {
+    cwd: options.cwd,
+    env,
+    signal: options.signal,
+    maxOutputBytes: 256 * 1024,
+    timeoutMs: Math.min(options.timeoutMs ?? 5000, 5000),
+  });
+  if (result.status !== 'exited' || result.code !== 0 || result.truncated) throw failure();
+  const servers: unknown = JSON.parse(result.stdout);
+  if (!Array.isArray(servers)) throw failure();
+  const secrets = sensitiveCliEnvironment(env);
+  return servers.flatMap((server: unknown) => {
+    if (isRecord(server) && server.enabled === false) return [];
+    if (
+      !isRecord(server) ||
+      server.enabled !== true ||
+      typeof server.name !== 'string' ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(server.name) ||
+      redactSensitiveText(server.name, secrets) !== server.name ||
+      !isRecord(server.transport)
+    )
+      throw failure();
+    // An empty table merges into existing config. Make each listed server's override
+    // self-contained so Codex can parse it without carrying across credentials.
+    const transport =
+      server.transport.type === 'streamable_http'
+        ? 'url="http://127.0.0.1:1"'
+        : server.transport.type === 'stdio'
+          ? 'command="false"'
+          : null;
+    if (!transport) throw failure();
+    return ['-c', `mcp_servers.${server.name}={enabled=false, ${transport}}`];
+  });
+}
+
+async function run(options: CliRunOptions, worker: boolean) {
   checkSessionId(options.sessionId);
   const permission = cliPermission('codex', options, worker);
   const sandbox = permission === 'full-access' ? 'danger-full-access' : permission;
+  const start = Date.now();
   const args = ['exec', '--json'];
   if (options.sessionId) {
     // exec resume accepts the TOML override, while the top-level exec takes -s.
     args.push('resume', '--skip-git-repo-check', '-c', 'sandbox_mode="' + sandbox + '"');
   } else {
     args.push('--skip-git-repo-check', '-s', sandbox);
+    if (!worker) args.push('--ephemeral');
   }
-  args.push('-c', 'approval_policy="never"');
+  args.push('-c', 'approval_policy="never"', '-c', 'mcp_servers={}');
+  let overrides: string[] | undefined;
+  try {
+    overrides = await disabledMcpOverrides(options);
+  } catch {
+    // The probe's output and error details can contain credentials.
+  }
+  if (options.signal?.aborted) throw new Error('codex CLI aborted');
+  const timeoutMs =
+    options.timeoutMs === undefined ? undefined : options.timeoutMs - (Date.now() - start);
+  if (timeoutMs !== undefined && timeoutMs < 1) throw new Error('codex CLI timeout');
+  if (!overrides) throw new Error('Codex MCP configuration could not be checked');
+  args.push(...overrides);
   if (options.model) args.push('-m', options.model);
   if (options.effort && REASONING_EFFORTS.includes(options.effort))
     args.push('-c', 'model_reasoning_effort="' + options.effort + '"');
   if (options.sessionId) args.push(options.sessionId);
   args.push('-');
-  return invokeCli('codex', options, args, permission, parseOutput);
+  return invokeCli(
+    'codex',
+    timeoutMs === undefined ? options : { ...options, timeoutMs },
+    args,
+    permission,
+    parseOutput,
+  );
 }
 
 export const runCodexAsk = (options: CliRunOptions) => run(options, false);

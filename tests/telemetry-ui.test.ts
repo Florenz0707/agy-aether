@@ -378,6 +378,13 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.equal(button.getAttribute('aria-controls'), details.id);
   assert.equal(button.getAttribute('aria-expanded'), 'true');
   assert.match(details.innerText, /Aether 遥测仪表盘离线缓存/);
+  const quotaCard = details.querySelector('.aether-telemetry-card');
+  assert.equal(quotaCard?.firstElementChild?.innerText, '模型配额');
+  const alert = quotaCard?.querySelector('.aether-telemetry-note[data-tone="warning"]');
+  assert.ok(alert);
+  assert.equal(alert.getAttribute('data-tone'), 'warning');
+  assert.equal(quotaCard?.querySelector('.aether-alert'), null);
+  assert.match(alert.innerText, /配额服务离线，正在显示最近缓存的数据。/);
   assert.deepEqual(
     details
       .querySelectorAll('.aether-telemetry-card')
@@ -410,8 +417,19 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.ok(cachedQuota);
   f.ui.update({ ...f.state, quota: { ...cachedQuota, stale: true, offline: false } });
   assert.equal(details.querySelector('.aether-telemetry-status')?.innerText, '缓存');
+  assert.match(
+    details.querySelector('.aether-telemetry-note[data-tone="warning"]')?.innerText ?? '',
+    /配额暂未更新，正在显示最近缓存的数据。/,
+  );
   assert.equal(toolbar.querySelector('[data-offline]'), null);
   assert.equal(toolbar.querySelector('[data-stale]')?.innerText, '5h 65% 缓存');
+  f.ui.update({ ...f.state, quota: { ...cachedQuota, groups: [] } });
+  assert.match(
+    details.querySelector('.aether-telemetry-note[data-tone="warning"]')?.innerText ?? '',
+    /配额服务离线，暂无缓存数据。/,
+  );
+  f.ui.update({ ...f.state, quota: { ...cachedQuota, stale: false, offline: false } });
+  assert.equal(details.querySelector('.aether-telemetry-note[data-tone="warning"]'), null);
   const updated = telemetry();
   const updatedTurn = updated.turns[1];
   assert.ok(updatedTurn);
@@ -422,6 +440,7 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.equal(details.hidden, false);
   f.pointer(f.conversation, 'pointerdown');
   assert.equal(details.parentNode, null);
+  assert.equal(details.querySelector('.aether-telemetry-note[data-tone="warning"]'), null);
   assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), null);
   button.click();
   f.pointer(details, 'pointerdown');
@@ -432,6 +451,44 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.equal(f.key({ key: 'Escape' }).defaultPrevented, true);
   assert.equal(details.hidden, true);
   assert.equal(f.doc.activeElement, button);
+});
+
+test('shows a custom tooltip above the dashboard button and removes it with the composer', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  f.attach();
+  f.mount();
+  const button = f.toolbar()?.querySelector('button');
+  assert.ok(button);
+  assert.equal(button.title, '');
+  assert.equal(button.getAttribute('aria-label'), 'Aether 遥测仪表盘');
+  button.rect = { left: 350, top: 500, right: 378, bottom: 528, width: 28, height: 28 };
+
+  button.dispatchEvent(new Event('focus'));
+  t.mock.timers.tick(350);
+  const tooltip = f.doc.querySelector('[role="tooltip"]');
+  assert.ok(tooltip);
+  assert.equal(tooltip.innerText, 'Aether 遥测仪表盘');
+  assert.equal(tooltip.getAttribute('data-side'), 'top');
+  assert.equal(button.getAttribute('aria-describedby'), tooltip.getAttribute('id'));
+
+  button.click();
+  assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+  const details = f.popover();
+  assert.ok(details?.querySelector('.aether-telemetry-note[data-tone="warning"]'));
+  button.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.ok(f.doc.querySelector('[role="tooltip"]'));
+
+  f.composer.remove();
+  f.mutation({ type: 'childList', target: f.doc.body, removedNodes: [f.composer] });
+  f.deliver();
+  assert.equal(f.toolbar(), null);
+  assert.equal(f.popover(), null);
+  assert.equal(details?.querySelector('.aether-telemetry-note[data-tone="warning"]'), null);
+  assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+  assert.equal(button.getAttribute('aria-describedby'), null);
 });
 
 test('portals the dashboard above its button and tracks viewport and ancestor scroll changes', (t) => {

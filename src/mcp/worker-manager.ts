@@ -30,6 +30,7 @@ import {
   type WorkerRunRecord,
   type WorkerStatus,
 } from '../shared/subagents.ts';
+import { createMcpDiagnostics } from './diagnostics.ts';
 import { detectClaudeBackend, runClaudeAsk, runClaudeWorker } from './providers/claude.ts';
 import { emptyUsage, sensitiveCliEnvironment, type CliBackendOptions } from './providers/cli.ts';
 import { detectCodexBackend, runCodexAsk, runCodexWorker } from './providers/codex.ts';
@@ -117,6 +118,7 @@ export interface WorkerManagerOptions extends WakeupOptions {
   codex?: CliBackendOptions;
   claude?: CliBackendOptions;
   keychain?: KeychainStore;
+  diagnostics?: ReturnType<typeof createMcpDiagnostics>;
 }
 
 const terminalStatuses = ['completed', 'failed', 'aborted', 'timeout'] as const;
@@ -129,6 +131,7 @@ const MAX_CONTEXT = 8_000;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const MAX_WAIT_MEMBERS = 256;
 const RETAINED_RUNS = 16;
+const RETAINED_WORKERS = 100;
 
 function safeWait(value: number | undefined): number {
   if (value === undefined) return DEFAULT_WAIT_MS;
@@ -278,6 +281,7 @@ function recentRuns(previous: PersistedWorker): WakeWorker[] {
 export function createWorkerManager(options: WorkerManagerOptions = {}) {
   const env = options.env ?? process.env;
   const paths = options.paths ?? resolvePaths(env);
+  const diagnostics = options.diagnostics ?? createMcpDiagnostics(paths.mcpLog);
   const defaultCwd = options.cwd ?? process.cwd();
   const config = createConfigStore(paths.config, () => undefined);
   const providers = createProvidersStore({
@@ -366,7 +370,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     return join(paths.workersDir, sessionId + '.json');
   }
 
-  function readWorker(sessionId: string): PersistedWorker | null {
+  function readWorker(sessionId: string, reconcileAbandoned = true): PersistedWorker | null {
     let fd: number | undefined;
     try {
       fd = openSync(
@@ -378,7 +382,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       const value: unknown = JSON.parse(readFileSync(fd, 'utf8'));
       if (!validWorker(value) || value.sessionId !== sessionId) return null;
       if ([value.sessionId, value.runId, value.batchId].some((id) => scrub(id) !== id)) return null;
-      if (terminal(value.status) || pidAlive(value.pid)) return value;
+      if (!reconcileAbandoned || terminal(value.status) || pidAlive(value.pid)) return value;
       return {
         ...value,
         status: 'aborted',
@@ -423,7 +427,42 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     } catch {
       throw new Error('Cannot save worker state');
     }
+    if (terminal(record.status)) pruneWorkers();
     for (const notify of waitListeners) notify();
+  }
+
+  function pruneWorkers() {
+    try {
+      const files = readdirSync(paths.workersDir).filter((file) => file.endsWith('.json'));
+      if (files.length <= RETAINED_WORKERS) return;
+      const completed = files.flatMap((file) => {
+        const sessionId = file.slice(0, -5);
+        const record = isWakeupId(sessionId) ? readWorker(sessionId, false) : null;
+        if (!record || !terminal(record.status)) return [];
+        return [
+          { sessionId, runId: record.runId, finishedAt: record.finishedAt ?? record.createdAt },
+        ];
+      });
+      completed.sort(
+        (a, b) => b.finishedAt - a.finishedAt || a.sessionId.localeCompare(b.sessionId),
+      );
+      for (const { sessionId, runId } of completed.slice(RETAINED_WORKERS)) {
+        try {
+          const unlock = lockSession(join(paths.workersDir, sessionId + '.lock'));
+          try {
+            const latest = readWorker(sessionId, false);
+            if (latest?.runId === runId && terminal(latest.status))
+              rmSync(recordPath(sessionId), { force: true });
+          } finally {
+            unlock();
+          }
+        } catch {
+          // A session may be locked by a concurrent resume or cleanup.
+        }
+      }
+    } catch {
+      // Retention failure does not invalidate a saved worker result.
+    }
   }
 
   async function selectTarget(
@@ -777,6 +816,15 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     const clean = (value: string) => scrub(value, target);
     let result: PersistedWorker = { ...record, status: 'running' };
     saveWorker(result);
+    let childPid: number | null = null;
+    const worker = { sessionId: record.sessionId, kind: record.kind };
+    diagnostics.worker('worker_start', {
+      ...worker,
+      childPid,
+      status: result.status,
+      durationMs: 0,
+      activeWorkers: activeWorkers.size + 1,
+    });
     try {
       if (target.kind === 'direct-api') {
         const answer = await runDirectApiWorker({
@@ -814,6 +862,16 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
           ...(target.model ? { model: target.model } : {}),
           ...(record.nativeSessionId ? { sessionId: record.nativeSessionId } : {}),
+          onSpawn(pid) {
+            childPid = pid;
+            diagnostics.worker('worker_spawn', {
+              ...worker,
+              childPid,
+              status: 'running',
+              durationMs: Date.now() - startedAt,
+              activeWorkers: activeWorkers.size,
+            });
+          },
         });
         result = {
           ...result,
@@ -837,6 +895,13 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     }
     result.finishedAt = Date.now();
     result.durationMs = result.finishedAt - startedAt;
+    diagnostics.worker('worker_finish', {
+      ...worker,
+      childPid,
+      status: result.status,
+      durationMs: result.durationMs,
+      activeWorkers: Math.max(0, activeWorkers.size - 1),
+    });
     saveWorker(result);
     return result;
   }
@@ -1085,6 +1150,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       ]);
       await suppressBatches(paths, [...armedBatches.keys()]).catch(() => undefined);
       armedBatches.clear();
+      await diagnostics.flush();
     })();
     return stopping;
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -26,6 +26,10 @@ const cp = require('node:child_process');
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
   console.log('codex 1.0.0');
+  process.exit();
+}
+if (args[0] === 'mcp') {
+  console.log('[]');
   process.exit();
 }
 const prompt = fs.readFileSync(0, 'utf8');
@@ -133,6 +137,31 @@ test('auto-selects Codex, applies target/effort lock and ceiling, and resumes th
   assert.ok(firstInvocation.args.includes('read-only'));
 
   await manager.shutdown();
+  const diagnostics = readFileSync(paths.mcpLog, 'utf8');
+  const events = diagnostics
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    events.map(({ event, status }) => [event, status]),
+    [
+      ['worker_start', 'running'],
+      ['worker_spawn', 'running'],
+      ['worker_finish', 'completed'],
+    ],
+  );
+  const [start, spawned, finish] = events;
+  assert.ok(start && spawned && finish);
+  assert.equal(start.sessionId, first.sessionId);
+  assert.equal(start.childPid, null);
+  assert.ok(spawned.childPid > 0);
+  assert.equal(finish.childPid, spawned.childPid);
+  assert.equal(finish.activeWorkers, 0);
+  assert.ok(finish.durationMs >= 0);
+  assert.ok(finish.rssMb > 0);
+  assert.ok(finish.externalMb >= 0);
+  assert.doesNotMatch(diagnostics, /first task|Codex result|private-example-value-724/);
+
   const reopened = create();
   const resumed = await reopened.runWorker({ sessionId: first.sessionId });
   assert.equal(resumed.sessionId, first.sessionId);
@@ -147,6 +176,44 @@ test('auto-selects Codex, applies target/effort lock and ceiling, and resumes th
     (await reopened.runWorker({ sessionId: first.sessionId, waitOnly: true })).runId,
     resumed.runId,
   );
+});
+
+test('saving a terminal worker prunes only older terminal files', async (t) => {
+  const { paths, create } = await setupDirect(t, { nativeWakeup: false });
+  const manager = create({ fetch: async () => directResponse('done') });
+  const first = await manager.runWorker({ prompt: 'seed' });
+  const seed: Record<string, unknown> = JSON.parse(
+    readFileSync(join(paths.workersDir, first.sessionId + '.json'), 'utf8'),
+  );
+  function write(id: string, status: string, index: number) {
+    atomicWrite(
+      join(paths.workersDir, id + '.json'),
+      JSON.stringify({
+        ...seed,
+        id,
+        sessionId: id,
+        status,
+        pid: 0x7fffffff,
+        createdAt: index,
+        finishedAt: status === 'completed' ? index + 1 : null,
+      }),
+    );
+  }
+  for (let index = 0; index < 102; index++) write('past-' + index, 'completed', index);
+  write('never-prune-queued', 'queued', 0);
+  write('never-prune-running', 'running', 0);
+
+  const latest = await manager.runWorker({ prompt: 'trigger retention' });
+  const filenames = readdirSync(paths.workersDir).filter((file) => file.endsWith('.json'));
+  assert.equal(filenames.length, 102);
+  for (let index = 0; index < 4; index++) assert.ok(!filenames.includes(`past-${index}.json`));
+  assert.ok(filenames.includes('past-4.json'));
+  assert.ok(filenames.includes('past-101.json'));
+  assert.ok(filenames.includes(first.sessionId + '.json'));
+  assert.ok(filenames.includes(latest.sessionId + '.json'));
+  assert.ok(filenames.includes('never-prune-queued.json'));
+  assert.ok(filenames.includes('never-prune-running.json'));
+  await manager.shutdown();
 });
 
 test('Claude usage reaches both ask and the persisted worker result', async (t) => {

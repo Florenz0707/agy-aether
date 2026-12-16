@@ -23,19 +23,26 @@ export const chat = {
 export const codeSelector = ':is(pre, code, kbd, samp, .font-mono, .code-block, .monaco-editor)';
 export const codeTextSelector = `${codeSelector}, ${codeSelector} *`;
 const protectedClasses = ['xterm', 'google-symbols', 'codicon'];
-const i18nContentClasses = ['monaco-editor', 'code-block', 'post-body', 'post-md', 'swarm-title'];
+const i18nContentClasses = ['monaco-editor', 'code-block', 'swarm-title'];
+const i18nReplyClasses = ['post-body', 'post-md'];
 const symbolClass = 'material-symbols';
 export const protectedRoots = [
   ...protectedClasses.map((name) => `.${name}`),
   `[class*='${symbolClass}']`,
 ];
 
-export const i18nProtectedRoots = [
+export const i18nReplyRoots = [
   chat.markdown,
+  "[data-testid='planner-response-text']",
+  ...i18nReplyClasses.map((name) => `.${name}`),
+].join(', ');
+export const i18nReplyMenuRoots = [
+  "[data-testid='context-menu-popup']",
+  "[data-testid='context-menu-submenu-popup']",
+].join(', ');
+export const i18nProtectedRoots = [
   chat.userBubble,
   chat.userMessageContent,
-  "[data-testid='planner-response-text']",
-  '[data-project-label]',
   '[data-aether-ui]',
   'pre',
   'code',
@@ -61,16 +68,49 @@ const radixMenuRoots = [
   '[data-radix-menu-content]',
   '[data-radix-dropdown-menu-content]',
   '[data-radix-context-menu-content]',
+  '[data-radix-dropdown-menu-sub-content]',
+  '[data-radix-context-menu-sub-content]',
+  '[data-radix-menu-sub-content]',
+  '[data-radix-popover-content]',
 ];
-export const sidebarActionMenus = [menuRoles[0], ...radixMenuRoots].join(', ');
-export const sidebarActionItems = [...menuRoles.slice(1), '[data-radix-collection-item]'].join(
+export const sidebarActionMenus = [menuRoles[0], "[role='menubar']", ...radixMenuRoots].join(', ');
+const menuItems = [
+  ...menuRoles.slice(1),
+  '[data-radix-collection-item]',
+  "[data-slot*='menu-item']:not([data-slot*='shortcut'])",
+  "[data-slot*='sub-trigger']:not([data-slot*='shortcut'])",
+  "[data-slot='menubar-item']",
+  "[data-slot='menubar-sub-trigger']",
+];
+export const sidebarActionItems = menuItems.join(', ');
+const floatingMenus = [
+  '[data-radix-popper-content-wrapper]',
+  '[data-floating-ui-portal]',
+  "[role='dialog']",
+  '[popover]',
+  '[data-menu-content]',
+  '[data-popover-content]',
+];
+const slottedMenus = [
+  "[data-slot='dropdown-menu-content']",
+  "[data-slot='context-menu-content']",
+  "[data-slot='dropdown-menu-sub-content']",
+  "[data-slot='context-menu-sub-content']",
+  "[data-slot='popover-content']",
+  "[data-slot='menubar-content']",
+  "[data-slot='menubar-sub-content']",
+];
+const actionButton = "button, [role='button']";
+const clickableMenuItem = 'li, a[href], div[tabindex], div[onclick], div.cursor-pointer';
+export const sidebarActionPopovers = [i18nReplyMenuRoots, ...slottedMenus, ...floatingMenus].join(
   ', ',
 );
+const menuRootSelector = `${sidebarActionMenus}, ${sidebarActionPopovers}`;
 export const sidebarActionTriggers =
   "[aria-haspopup='menu'], [data-testid='project-header-actions'], [data-testid*='conversation-actions'], [data-testid*='conversation-row-actions'], [data-testid*='more-actions'], [data-testid*='more-options']";
 const menuContext = [
-  ...menuRoles,
-  ...radixMenuRoots,
+  menuRootSelector,
+  sidebarActionItems,
   "[role='listbox']",
   "[role='tooltip']",
   'label',
@@ -80,8 +120,7 @@ const controlContext = [
   "[role='combobox']",
   "[role='tab']",
   "[role='radio']",
-  "[role='button']",
-  'button',
+  actionButton,
 ];
 const menuSelector = menuContext.join(', ');
 const controlSelector = controlContext.join(', ');
@@ -129,33 +168,13 @@ const controlLabels = new Set(
     'Themes',
   ].map((label) => label.toLowerCase()),
 );
-const sidebarMenuLabels = new Set([
-  'rename',
-  'split',
-  'split right',
-  'split left',
-  'split down',
-  'split up',
-  'open in split',
-  'open in new window',
-  'pin',
-  'unpin',
-  'archive',
-  'unarchive',
-  'duplicate',
-  'delete',
-  'remove',
-  'copy title',
-  'copy path',
-  'reveal in finder',
-  'add to group',
-  'move to group',
-  'remove from group',
-]);
-
 export function isI18nLabelInScope(element: Element, label: string) {
-  const text = label.trim().toLowerCase();
-  if (sidebarMenuLabels.has(text) && isSidebarProjectTitle(element)) return false;
+  const text = label
+    .trim()
+    .replace(/(?:\.{3}|…)$/, '')
+    .trimEnd()
+    .toLowerCase();
+  if (isSidebarProjectTitle(element)) return false;
   if (menuLabels.has(text)) return element.closest(menuSelector) !== null;
   if (controlLabels.has(text)) return element.closest(controlSelector) !== null;
   return true;
@@ -164,29 +183,50 @@ export function isI18nLabelInScope(element: Element, label: string) {
 const conversationRows =
   "[data-testid='conversation-row-sidebar'], [data-testid='conversation-row-history']";
 const conversationActions = [
-  ...menuRoles,
-  ...radixMenuRoots,
+  menuRootSelector,
+  sidebarActionItems,
   "[role='tooltip']",
   "[aria-haspopup='menu']",
   "[data-testid*='actions']",
+  actionButton,
 ].join(', ');
+const conversationTitle = "[data-testid*='conversation-title']";
+const projectTitle =
+  "[data-project-label], [data-testid='project-name'], [data-testid='workspace-name']";
 
 export function isI18nConversationTitle(element: Element) {
-  const link = element.closest('a[href]');
-  if (link?.getAttribute('href')?.startsWith('/c/')) {
-    const title = element.closest("[data-testid*='conversation-title']");
-    if (title && link.contains(title)) return true;
-    const action = element.closest("button, [role='button']");
-    if (action && action !== link && link.contains(action) && !action.matches(conversationRows))
-      return false;
-    return true;
-  }
-  const row = element.closest(conversationRows);
-  if (!row) return false;
-  const title = element.closest("[data-testid*='conversation-title']");
-  if (title && row.contains(title)) return true;
   const action = element.closest(conversationActions);
+  const title = element.closest(conversationTitle);
+  if (title) return !action || action === title || !title.contains(action);
+  const link = element.closest('a[href]');
+  const row = link?.getAttribute('href')?.startsWith('/c/')
+    ? link
+    : element.closest(conversationRows);
+  if (!row) return false;
   return !action || action === row || !row.contains(action);
+}
+
+export function i18nSidebarAction(element: Element): Element | null {
+  const explicit = element.closest(`${sidebarActionItems}, ${actionButton}, [role='tooltip']`);
+  const menu = element.closest(menuRootSelector);
+  let action = explicit && (!menu || menu.contains(explicit)) ? explicit : null;
+  if (menu && !action) {
+    for (let item: Element | null = element; item && item !== menu; item = item.parentElement) {
+      if (
+        item.matches(clickableMenuItem) ||
+        (item.matches('div') && typeof (item as HTMLElement).onclick === 'function')
+      ) {
+        action = item;
+        break;
+      }
+    }
+  }
+  if (!action || isI18nConversationTitle(element) || isSidebarProjectTitle(element)) return null;
+  const context = action.closest(
+    `${menuSelector}, ${conversationRows}, ${projectItemSelector}, ${projectTitle}`,
+  );
+  const conversation = action.closest('a[href]')?.getAttribute('href')?.startsWith('/c/');
+  return context || conversation ? action : null;
 }
 
 const automationEmptyState = "[data-testid='sidecar-list-empty']";
@@ -209,9 +249,17 @@ export function isI18nSplitLabelBranch(element: Element) {
 const i18nCodeClass = new RegExp(
   `(?:^|[ \\t\\n\\f\\r])(?:${[...i18nContentClasses, ...protectedClasses].join('|')})(?=$|[ \\t\\n\\f\\r])|${symbolClass}`,
 );
+const i18nReplyClass = new RegExp(
+  `(?:^|[ \\t\\n\\f\\r])(?:${i18nReplyClasses.join('|')})(?=$|[ \\t\\n\\f\\r])`,
+);
 
 export function changesI18nClassProtection(before: string | null, after: string | null) {
-  return i18nCodeClass.test(before ?? '') !== i18nCodeClass.test(after ?? '');
+  const shortcutClass = /(?:font-mono|shortcut|keybinding)/;
+  return (
+    i18nCodeClass.test(before ?? '') !== i18nCodeClass.test(after ?? '') ||
+    i18nReplyClass.test(before ?? '') !== i18nReplyClass.test(after ?? '') ||
+    shortcutClass.test(before ?? '') !== shortcutClass.test(after ?? '')
+  );
 }
 export const protectedSelectors = protectedRoots.flatMap((root) => [root, `${root} *`]);
 
@@ -1080,13 +1128,22 @@ export function getSidebarProjectLabel(item: Element) {
 }
 
 function isSidebarProjectTitle(element: Element) {
-  if (element.closest(`${sidebarActionMenus}, ${sidebarActionItems}, ${sidebarActionTriggers}`))
-    return false;
-  if (element.closest("[data-testid='project-name'], [data-testid='workspace-name']")) return true;
+  const title = element.closest(projectTitle);
+  if (title) {
+    const action = element.closest(conversationActions);
+    return !action || action === title || !title.contains(action);
+  }
   const row = element.closest(projectItemSelector);
-  if (row && !element.closest(sidebarConversationRows)) return true;
   const link = element.closest(projectLinkSelector);
-  return !!link && !!link.closest(sidebarDensityRoots) && !!projectIdFromLink(link);
+  const project =
+    link && link.closest(sidebarDensityRoots) && projectIdFromLink(link)
+      ? link
+      : row && !element.closest(sidebarConversationRows)
+        ? row
+        : null;
+  if (!project) return false;
+  const action = element.closest(conversationActions);
+  return !action || action === project || !project.contains(action);
 }
 
 export function getSidebarConversationProjectKeys(row: Element): string[] {

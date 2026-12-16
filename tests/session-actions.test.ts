@@ -27,8 +27,8 @@ const payload = {
   commentOverrides: [{ id: 'comment' }],
 };
 
-function fixture(t: TestContext) {
-  const dom = rendererDom();
+function fixture(t: TestContext, { toolbar: hasToolbar = true, platform = 'MacIntel' } = {}) {
+  const dom = rendererDom({ platform });
   const { doc, document, window } = dom;
   window.history.replaceState(null, '', `/c/${source}?tab=chat`);
   function element(tag: string, testId: string) {
@@ -39,10 +39,20 @@ function fixture(t: TestContext) {
   const view = element('div', 'conversation-view');
   const response = element('div', 'agent-response');
   response.setAttribute('data-step-index', '7');
-  const nativeAction = element('button', 'native-response-action');
+  const toolbar = element('div', 'response-actions');
+  const copy = element('button', 'native-copy');
+  copy.setAttribute('aria-label', '复制');
+  const like = element('button', 'thumbs-up');
+  like.setAttribute('title', '喜欢');
+  const dislike = element('button', 'native-dislike');
+  dislike.setAttribute('title', '不喜欢');
+  toolbar.append(copy, like, dislike);
+  const replyFooter = doc.createElement('div');
   const footer = doc.createElement('div');
   footer.setAttribute('data-aether-ui', 'turn-metrics');
-  response.append(nativeAction, footer);
+  if (hasToolbar) replyFooter.append(toolbar);
+  replyFooter.append(footer);
+  response.append(replyFooter);
   const user = element('div', 'user-input-step');
   const bubble = element('div', 'user-message');
   const content = element('div', 'user-message-content');
@@ -141,6 +151,9 @@ function fixture(t: TestContext) {
     assert.ok(input);
     return input;
   }
+  function toast() {
+    return ui('toast-stack')?.querySelector('.aether-toast');
+  }
   function key(key: string, modifiers: Partial<KeyboardEvent> = {}) {
     const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...modifiers });
     area().dispatchEvent(event);
@@ -159,7 +172,11 @@ function fixture(t: TestContext) {
     content,
     response,
     composer,
-    nativeAction,
+    toolbar,
+    copy,
+    like,
+    dislike,
+    replyFooter,
     footer,
     props,
     conversationService,
@@ -170,19 +187,31 @@ function fixture(t: TestContext) {
     ui,
     click,
     area,
+    toast,
     key,
   };
 }
 
-test('injects a distinct branch action alongside native actions and telemetry and forks once', async (t) => {
+test('appends one icon-only branch button after the native feedback buttons and forks once', async (t) => {
   const f = fixture(t);
-  assert.equal(f.ui('branch-action')?.innerText, '分支会话');
-  assert.equal(f.ui('branch-action')?.parentElement, f.response);
-  assert.equal(f.nativeAction.parentElement, f.response);
-  assert.equal(f.footer.parentElement, f.response);
+  const branch = f.ui('branch-action');
+  assert.ok(branch);
+  assert.equal(branch.tag, 'button');
+  assert.equal(branch.innerText, '');
+  assert.equal(branch.getAttribute('aria-label'), '分支会话');
+  assert.equal(branch.getAttribute('data-variant'), 'ghost');
+  assert.equal(branch.getAttribute('data-size'), 'icon');
+  assert.equal(branch.querySelector('svg')?.getAttribute('aria-hidden'), 'true');
+  assert.equal(branch.querySelectorAll('circle').length, 3);
+  assert.ok(branch.querySelector('svg')?.querySelector('path'));
+  assert.deepEqual(f.toolbar.children, [f.copy, f.like, f.dislike, branch]);
+  assert.deepEqual(f.replyFooter.children, [f.toolbar, f.footer]);
+  assert.deepEqual(f.response.children, [f.replyFooter]);
   f.click('branch-action');
   f.click('branch-action');
-  await until(() => f.calls.some(({ name }) => name === 'navigate'));
+  await until(() => f.toast()?.getAttribute('data-tone') === 'success');
+  assert.match(f.toast()?.innerText ?? '', /已创建分支会话/);
+  assert.equal(branch.getAttribute('data-loading'), null);
   assert.deepEqual(f.calls, [
     {
       name: 'fork',
@@ -191,6 +220,109 @@ test('injects a distinct branch action alongside native actions and telemetry an
     { name: 'rename', args: [forkId, 'Original title (分支)'] },
     { name: 'navigate', args: [forkId, 'project-1'] },
   ]);
+});
+
+test('falls back inline and moves into a late host toolbar without touching code copy controls', (t) => {
+  const f = fixture(t, { toolbar: false });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const branch = f.ui('branch-action');
+  assert.ok(branch);
+  assert.equal(branch.parentElement, f.response);
+  const code = f.element('div', 'code-block');
+  code.append(f.element('button', 'copy'));
+  f.response.insertBefore(code, f.replyFooter);
+  f.mutation({ type: 'childList', target: f.response, addedNodes: [code] });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.equal(branch.parentElement, f.response);
+
+  const bar = f.doc.createElement('div');
+  const copy = f.element('button', 'copy');
+  const good = f.element('button', 'good-response');
+  const bad = f.element('button', 'native-feedback');
+  bar.append(copy, good, bad);
+  const items = bar.children.slice();
+  f.replyFooter.insertBefore(bar, f.footer);
+  f.mutation({ type: 'childList', target: f.replyFooter, addedNodes: [bar] });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.equal(f.ui('branch-action'), branch);
+  assert.deepEqual(bar.children, [...items, branch]);
+
+  bar.remove();
+  f.mutation({ type: 'childList', target: f.replyFooter, removedNodes: [bar] });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.equal(branch.parentElement, f.response);
+
+  const replacement = f.element('div', 'message-actions');
+  const wrapper = f.doc.createElement('span');
+  wrapper.append(bad);
+  replacement.append(wrapper);
+  f.replyFooter.prepend(f.element('button', 'copy'));
+  f.replyFooter.prepend(replacement);
+  bad.setAttribute('aria-label', 'Bad response');
+  f.mutation({ type: 'attributes', target: bad, attributeName: 'aria-label' });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.deepEqual(replacement.children, [wrapper, branch]);
+});
+
+test('places the branch after native feedback wrappers in a late sibling row', (t) => {
+  const f = fixture(t, { toolbar: false });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const branch = f.ui('branch-action');
+  assert.ok(branch);
+  assert.equal(branch.parentElement, f.response);
+
+  const column = f.doc.createElement('div');
+  column.className = 'flex flex-col';
+  const line = f.doc.createElement('div');
+  line.className = 'flex';
+  const buttons = ['copy', 'like', 'dislike'].map((name) =>
+    f.element('button', 'action-' + name.length),
+  );
+  const [copy, like, dislike] = buttons;
+  assert.ok(copy && like && dislike);
+  const copyIcon = f.doc.createElement('svg');
+  copyIcon.setAttribute('class', 'lucide lucide-check');
+  copy.append(copyIcon);
+  const tip = f.doc.createElement('span');
+  tip.id = 'feedback-tooltip';
+  tip.textContent = '好评';
+  f.doc.body.append(tip);
+  like.setAttribute('aria-describedby', tip.id);
+  const badIcon = f.doc.createElement('svg');
+  const title = f.doc.createElement('title');
+  title.textContent = 'thumb_down';
+  badIcon.append(title);
+  dislike.append(badIcon);
+  const wrappers = buttons.map((button) => {
+    const wrapper = f.doc.createElement('span');
+    wrapper.setAttribute('data-state', 'closed');
+    wrapper.append(button);
+    return wrapper;
+  });
+  const trailing = f.doc.createElement('span');
+  line.append(...wrappers, trailing);
+  column.append(line);
+  const outside = f.doc.createElement('div');
+  const outsider = f.element('button', 'copy-response');
+  outside.append(outsider);
+  f.view.append(outside);
+  f.view.insertBefore(column, f.composer);
+  f.mutation({ type: 'childList', target: f.view, addedNodes: [column, outside] });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.deepEqual(line.children, [...wrappers, branch, trailing]);
+  assert.deepEqual(column.children, [line]);
+  assert.deepEqual(outside.children, [outsider]);
+
+  column.remove();
+  f.mutation({ type: 'childList', target: f.view, removedNodes: [column] });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.equal(branch.parentElement, f.response);
 });
 
 test('shows the fork loading state and disables other actions until a failed request settles', async (t) => {
@@ -213,7 +345,9 @@ test('shows the fork loading state and disables other actions until a failed req
   f.click('branch-action');
   await until(() => f.calls.length > 0);
   rejectFork(new Error('fork unavailable'));
-  await until(() => !!f.ui('session-toast'));
+  await until(() => !!f.toast());
+  assert.equal(f.toast()?.getAttribute('data-tone'), 'error');
+  assert.match(f.toast()?.innerText ?? '', /fork unavailable/);
   assert.equal(f.calls.length, 1);
   assert.equal(branch.getAttribute('data-loading'), null);
   assert.equal(branch.getAttribute('aria-disabled'), null);
@@ -533,7 +667,7 @@ test('edits a nested Antigravity 2.35.1 user step and resends media and structur
   f.click('edit-action');
   assert.equal(f.area().value, step.userResponse);
   f.area().value = 'Edited response';
-  f.click('edit-inline', '重发');
+  f.click('edit-inline', '发送');
   await until(() => f.ui('edit-inline') === null);
   assert.deepEqual(f.calls, [
     { name: 'revert', args: [source, 1246, { conversationOnly: true }] },
@@ -555,25 +689,64 @@ test('edits a nested Antigravity 2.35.1 user step and resends media and structur
 
 test('edits in place, restores the original node on cancel, then reverts conversation only and resends attachments', async (t) => {
   const f = fixture(t);
+  const editingBubble = 'data-aether-editing-bubble';
+  f.bubble.setAttribute('data-testid', 'user-message-bubble');
   const original = f.content.parentElement;
-  f.click('edit-action');
-  assert.equal(f.ui('edit-inline')?.parentElement, original);
+  const edit = f.click('edit-action');
+  assert.equal(edit.getAttribute('data-variant'), 'ghost');
+  assert.equal(edit.parentElement?.getAttribute('data-testid'), 'user-message-actions');
+  assert.ok(edit.querySelector('svg'));
+  const card = f.ui('edit-inline');
+  assert.ok(card);
+  assert.equal(card.parentElement, original);
+  assert.equal(f.bubble.getAttribute(editingBubble), '');
   assert.equal(f.content.hidden, true);
   assert.equal(f.content.getAttribute('data-aether-edit-hidden'), '');
-  assert.equal(f.area().value, payload.text);
-  assert.equal(
-    f.ui('edit-inline')?.querySelector('small')?.textContent,
-    '仅撤回该条及后续对话，不改动磁盘文件',
+  const field = f.area();
+  const error = card.querySelector('.aether-field-error');
+  const controls = card.querySelector('.aether-edit-controls');
+  assert.ok(error && controls);
+  assert.deepEqual(card.children, [field, error, controls]);
+  assert.equal(error.hidden, true);
+  assert.equal(error.getAttribute('role'), 'alert');
+  assert.equal(card.getAttribute('data-recovery'), null);
+  assert.equal(field.value, payload.text);
+  assert.equal(f.doc.activeElement, field);
+  Object.assign(field, { scrollHeight: 132 });
+  field.dispatchEvent(new Event('input'));
+  assert.equal(field.style.height, '132px');
+  Object.assign(field, { scrollHeight: 80 });
+  field.dispatchEvent(new Event('input'));
+  assert.equal(field.style.height, '80px');
+  const buttons = controls.querySelectorAll('button');
+  assert.deepEqual(
+    buttons?.map((button) => [
+      button.innerText,
+      button.getAttribute('data-variant'),
+      button.getAttribute('data-size'),
+    ]),
+    [
+      ['取消', 'ghost', 'sm'],
+      ['发送', 'ghost', 'sm'],
+    ],
   );
+  assert.equal(f.key('Escape', { isComposing: true }).defaultPrevented, false);
+  assert.equal(f.key('Enter', { metaKey: true, isComposing: true }).defaultPrevented, false);
+  assert.equal(f.ui('edit-inline'), card);
+  assert.equal(f.calls.length, 0);
   assert.equal(f.key('Escape').defaultPrevented, true);
   assert.equal(f.content.hidden, false);
   assert.equal(f.content.getAttribute('data-aether-edit-hidden'), null);
+  assert.equal(f.bubble.getAttribute(editingBubble), null);
   assert.equal(f.content.parentElement, original);
   assert.equal(f.ui('edit-inline'), null);
+  f.bubble.setAttribute(editingBubble, 'previous');
   f.click('edit-action');
+  assert.equal(f.bubble.getAttribute(editingBubble), '');
   f.area().value = 'Edited\nmessage';
   assert.equal(f.key('Enter', { metaKey: true }).defaultPrevented, true);
   await until(() => f.ui('edit-inline') === null);
+  assert.equal(f.bubble.getAttribute(editingBubble), 'previous');
   assert.deepEqual(f.calls, [
     { name: 'revert', args: [source, 1, { conversationOnly: true }] },
     {
@@ -591,6 +764,60 @@ test('edits in place, restores the original node on cancel, then reverts convers
     },
   ]);
   assert.equal(f.content.hidden, false);
+  assert.equal(f.toast()?.getAttribute('data-tone'), 'success');
+  assert.match(f.toast()?.innerText ?? '', /已重发消息/);
+});
+
+test('editing styles expand nested host wrappers within max width and neutralize Tailwind v4 textarea states', (t) => {
+  const f = fixture(t);
+  const marker = 'data-aether-editing-bubble';
+  const frame = f.doc.createElement('div');
+  const inner = f.doc.createElement('div');
+  f.bubble.setAttribute('data-testid', 'user-message-bubble');
+  f.bubble.setAttribute(marker, 'prior value');
+  f.user.insertBefore(frame, f.bubble);
+  frame.append(f.bubble);
+  f.bubble.insertBefore(inner, f.content);
+  inner.append(f.content);
+  f.click('edit-action');
+  assert.equal(f.user.getAttribute(marker), null);
+  assert.equal(frame.getAttribute(marker), '');
+  assert.equal(f.bubble.getAttribute(marker), '');
+  assert.equal(inner.getAttribute(marker), '');
+  const css = f.ui('session-actions-style')?.textContent ?? '';
+  assert.ok(css.includes('@layer theme {'));
+  const bubbleRule = css.match(/\[data-aether-editing-bubble\]\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(bubbleRule, /inline-size: 100% !important/);
+  assert.match(bubbleRule, /width: 100% !important/);
+  assert.match(bubbleRule, /box-sizing: border-box !important/);
+  assert.doesNotMatch(bubbleRule, /max-width|max-inline-size/);
+  const textareaRule =
+    css.match(
+      /\[data-aether-ui="edit-inline"\] > textarea,\s*\[data-aether-ui="edit-inline"\] > textarea:is\(:hover, :focus, :focus-visible, :active\)\s*\{([^}]+)\}/,
+    )?.[1] ?? '';
+  for (const rule of [
+    'border: 0',
+    'outline: 0 none',
+    'box-shadow: none',
+    '--tw-ring-shadow: 0 0 #0000',
+    '--tw-ring-offset-shadow: 0 0 #0000',
+    '--tw-shadow: 0 0 #0000',
+    'background: transparent',
+    'border-radius: 0',
+    'appearance: none',
+    '-webkit-appearance: none',
+    'margin: 0',
+    'padding: 0',
+    'font: inherit',
+    'color: inherit',
+  ]) {
+    assert.ok(textareaRule.includes(`${rule} !important;`), rule);
+  }
+  f.session.unmount();
+  assert.equal(frame.getAttribute(marker), null);
+  assert.equal(f.bubble.getAttribute(marker), 'prior value');
+  assert.equal(inner.getAttribute(marker), null);
+  assert.equal(f.ui('edit-inline'), null);
 });
 
 test('shows the resend loading state and restores the form when revert fails', async (t) => {
@@ -605,9 +832,9 @@ test('shows the resend loading state and restores the form when revert fails', a
   };
   f.click('edit-action');
   const field = f.area() as unknown as HTMLTextAreaElement;
-  assert.equal(field.className, 'aether-input');
-  const submit = f.click('edit-inline', '重发');
-  assert.equal(submit.getAttribute('data-variant'), 'primary');
+  const submit = f.click('edit-inline', '发送');
+  assert.equal(submit.getAttribute('data-variant'), 'ghost');
+  assert.equal(submit.getAttribute('data-loading'), 'true');
   assert.equal(submit.getAttribute('aria-busy'), 'true');
   assert.equal(submit.querySelector('.aether-spinner')?.hidden, false);
   assert.equal(f.ui('branch-action')?.disabled, true);
@@ -618,7 +845,11 @@ test('shows the resend loading state and restores the form when revert fails', a
   assert.ok(f.ui('edit-inline'));
 
   rejectRevert(new Error('revert unavailable'));
-  await until(() => !!f.ui('session-toast'));
+  const error = f.ui('edit-inline')?.querySelector('.aether-field-error');
+  assert.ok(error);
+  await until(() => !error.hidden);
+  assert.match(error.innerText, /revert unavailable/);
+  assert.equal(f.toast() ?? null, null);
   assert.deepEqual(
     f.calls.map(({ name }) => name),
     ['revert'],
@@ -632,23 +863,35 @@ test('shows the resend loading state and restores the form when revert fails', a
 });
 
 test('blocks opening and submitting edits while streaming or running tools, and rejects blank text alone', (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { platform: 'Win32' });
   const spinner = f.element('span', 'status-loading-spinner');
   f.view.append(spinner);
   f.click('edit-action');
   assert.equal(f.ui('edit-inline'), null);
-  assert.match(f.ui('session-toast')?.textContent ?? '', /运行工具/);
+  assert.equal(f.toast()?.getAttribute('data-tone'), 'warning');
+  assert.match(f.toast()?.innerText ?? '', /运行工具/);
   spinner.remove();
   Object.assign(f.content, { __reactFiber$test: undefined });
   f.click('edit-action');
+  const error = f.ui('edit-inline')?.querySelector('.aether-field-error');
+  assert.ok(error);
   f.area().value = '   ';
   f.key('Enter', { ctrlKey: true });
-  assert.match(f.ui('session-toast')?.textContent ?? '', /请输入消息/);
+  assert.match(error.innerText, /请输入消息/);
+  assert.equal(f.area().getAttribute('aria-invalid'), 'true');
   const cancel = f.element('button', 'input-cancel-button');
   f.composer.append(cancel);
   f.area().value = 'edited';
+  f.area().dispatchEvent(new Event('input'));
+  assert.equal(error.hidden, true);
+  assert.equal(f.area().getAttribute('aria-invalid'), null);
   f.key('Enter', { ctrlKey: true });
-  assert.match(f.ui('session-toast')?.textContent ?? '', /运行工具/);
+  assert.match(error.innerText, /运行工具/);
+  cancel.remove();
+  Object.assign(f.props, { sendMessage: undefined });
+  f.key('Enter', { ctrlKey: true });
+  assert.match(error.innerText, /未提供消息撤回或发送服务/);
+  assert.equal(f.toast()?.getAttribute('data-tone'), 'warning');
   assert.equal(f.calls.length, 0);
 });
 
@@ -667,15 +910,22 @@ test('retains failed resend with attachments, restores above the composer, and r
   f.key('Enter', { ctrlKey: true });
   await until(() => f.ui('edit-draft-banner') !== null);
   assert.equal(f.content.hidden, false);
-  assert.equal(f.ui('edit-draft-banner')?.nextSibling, f.composer);
+  const banner = f.ui('edit-draft-banner');
+  assert.equal(banner?.nextSibling, f.composer);
+  assert.ok(banner);
   assert.equal(
-    f.click('edit-draft-banner', '恢复未发送的修改').getAttribute('data-variant'),
-    'secondary',
+    banner.querySelector('.aether-edit-draft-label')?.innerText,
+    '已保留未发送的编辑草稿',
   );
+  assert.match(banner.querySelector('.aether-field-error')?.innerText ?? '', /delivery failed/);
+  assert.equal(f.toast() ?? null, null);
+  assert.equal(f.click('edit-draft-banner', '恢复编辑').getAttribute('data-variant'), 'primary');
   assert.equal(f.area().value, 'Recovered text');
+  assert.equal(f.ui('edit-inline')?.getAttribute('data-recovery'), '');
+  assert.equal(f.ui('edit-inline')?.nextSibling, f.composer);
   f.key('Escape');
   await until(() => f.ui('edit-draft-banner') !== null);
-  f.click('edit-draft-banner', '恢复未发送的修改');
+  f.click('edit-draft-banner', '恢复编辑');
   f.key('Enter', { metaKey: true });
   await until(() => f.ui('edit-inline') === null);
   assert.deepEqual(
@@ -694,7 +944,7 @@ test('discarding a draft or disabling editing clears the recovery banner and its
   f.click('edit-action');
   f.key('Enter', { metaKey: true });
   await until(() => !!f.ui('edit-draft-banner'));
-  assert.equal(f.click('edit-draft-banner', '丢弃').getAttribute('data-variant'), 'danger');
+  assert.equal(f.click('edit-draft-banner', '丢弃').getAttribute('data-variant'), 'ghost');
   assert.equal(f.ui('edit-draft-banner'), null);
   f.click('edit-action');
   f.key('Enter', { metaKey: true });
@@ -716,7 +966,7 @@ test('ignores mutations on its own DOM, coalesces host mutations, and drains rec
   const own = f.ui('branch-action');
   assert.ok(own);
   f.mutation({ type: 'attributes', target: own, attributeName: 'data-testid' });
-  f.mutation({ type: 'childList', target: f.response, addedNodes: [own] });
+  f.mutation({ type: 'childList', target: f.toolbar, addedNodes: [own] });
   f.deliver();
   assert.equal(takeRecords.mock.callCount(), 1);
   t.mock.timers.tick(30);
@@ -730,6 +980,60 @@ test('ignores mutations on its own DOM, coalesces host mutations, and drains rec
   t.mock.timers.tick(30);
   assert.equal(takeRecords.mock.callCount(), 3);
   assert.ok(added.querySelector('[data-aether-ui="branch-action"]'));
+});
+
+test('shows UI Kit tooltips above both icons and destroys their overlays and timers on teardown', (t) => {
+  const f = fixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const branch = f.ui('branch-action');
+  const edit = f.ui('edit-action');
+  assert.ok(branch);
+  assert.ok(edit);
+  const hover = (node: typeof branch) => {
+    node.rect = { ...node.rect, top: 400, bottom: 428 };
+    node.dispatchEvent(new Event('mouseenter'));
+  };
+  const tooltip = (node: typeof branch) => {
+    const id = node.getAttribute('aria-describedby');
+    return id ? f.doc.querySelector(`[id="${id}"]`) : null;
+  };
+  hover(branch);
+  hover(edit);
+  t.mock.timers.tick(350);
+  assert.equal(tooltip(branch)?.innerText, '从此轮创建分支会话');
+  assert.equal(tooltip(edit)?.innerText, '编辑并重发消息');
+  assert.equal(tooltip(branch)?.getAttribute('data-side'), 'top');
+  assert.equal(tooltip(edit)?.getAttribute('data-side'), 'top');
+
+  const spinner = f.element('span', 'status-loading-spinner');
+  f.view.append(spinner);
+  edit.click();
+  assert.ok(f.ui('toast-stack'));
+  spinner.remove();
+  f.session.update(f.state(true, false));
+  assert.equal(edit.getAttribute('aria-describedby'), null);
+  assert.equal(f.ui('toast-stack'), null);
+  assert.ok(tooltip(branch));
+
+  f.session.update(f.state());
+  const currentEdit = f.click('edit-action');
+  f.view.append(spinner);
+  f.key('Enter', { metaKey: true });
+  const inlineError = f.ui('edit-inline')?.querySelector('.aether-field-error');
+  assert.equal(inlineError?.hidden, false);
+  assert.match(inlineError?.innerText ?? '', /运行工具/);
+  assert.equal(f.ui('toast-stack'), null);
+  spinner.remove();
+  assert.ok(f.ui('edit-inline'));
+  hover(currentEdit);
+  f.session.unmount();
+  assert.equal(branch.getAttribute('aria-describedby'), null);
+  hover(branch);
+  hover(currentEdit);
+  t.mock.timers.tick(4000);
+  assert.equal(f.doc.querySelectorAll('[role="tooltip"]').length, 0);
+  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), [f.footer]);
+  assert.equal(f.content.hidden, false);
 });
 
 test('feature toggles and unmount restore hidden state, disconnect the observer, and remove listeners', async (t) => {
