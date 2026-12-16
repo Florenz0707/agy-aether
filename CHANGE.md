@@ -14,6 +14,7 @@
 
 ### 新增
 
+- 新增项目级发版与 CI/CD 规范 Skill（`.agents/skills/aether-release-cicd/SKILL.md`），固化预构建发行包标准、SemVer 自动定版、仅 Tag 触发与 SHA-256 仓库 CI 避坑清单，以及「version tag 所在 commit 必须为 `chore(release): <tag>`、失败返工须修复后再提交 release commit」硬规则。
 - 新增本地自动定版、变更归档和双格式发行打包命令，并提供可直接运行的发行包安装与卸载脚本。
 - 新增仅在推送版本标签（`v*`）时触发的 GitHub Actions 验证与发布流程，兼容 SHA-256 Git 仓库，覆盖 Linux、macOS 门禁测试、安装冒烟和 SHA-256 校验。
 - 新增项目级前端 UI 规范 Skill（`.agents/skills/aether-ui-standards/SKILL.md`），沉淀渲染端色彩对比、五态控件、五类通知与浮层原语、无边框幽灵按钮、侧栏分组、聊天栏遥测、原位编辑与宿主 CSS 隔离等统一设计标准。
