@@ -51,8 +51,39 @@ function readAsset<T>(path: string, empty: T, decode: (text: string) => T): Asse
     }
   } catch (error) {
     if (hasCode(error, 'ENOENT')) asset.status = 'missing';
+    if (hasCode(error, 'ELOOP')) asset.status = 'symlink';
     return asset;
   }
+}
+
+function watchAsset<T>(
+  path: string,
+  read: () => Asset<T>,
+  publish: (asset: Asset<T>) => void,
+  onError: (error: unknown) => void,
+) {
+  const retry = new Error('Asset may still be saving');
+  let candidate: Asset<T>;
+  return watchFile(
+    path,
+    () => {
+      candidate = read();
+      if (
+        candidate.status === 'invalid' ||
+        candidate.status === 'unreadable' ||
+        candidate.status === 'missing' ||
+        (candidate.status === 'ready' && candidate.bytes === 0)
+      )
+        throw retry;
+      publish(candidate);
+    },
+    (error) => {
+      if (error === retry) publish(candidate);
+      else onError(error);
+    },
+    100,
+    { retryDelaysMs: [40, 40, 40] },
+  );
 }
 
 function dictionary(text: string) {
@@ -94,15 +125,22 @@ export function createAssetsStore(
     enableCss() {
       createIfMissing(files.customCss, templates.customCss);
     },
-    watch(push: (event: PushEvent) => void, onError: (error: unknown) => void) {
-      const stopCss = watchFile(
+    watch(
+      push: (
+        event: Extract<PushEvent, { event: 'assets:cssUpdated' | 'assets:i18nUpdated' }>,
+      ) => void,
+      onError: (error: unknown) => void,
+    ) {
+      const stopCss = watchAsset(
         files.customCss,
-        () => push({ event: 'assets:cssUpdated', data: css() }),
+        css,
+        (data) => push({ event: 'assets:cssUpdated', data }),
         onError,
       );
-      const stopI18n = watchFile(
+      const stopI18n = watchAsset(
         files.customI18n,
-        () => push({ event: 'assets:i18nUpdated', data: i18n() }),
+        i18n,
+        (data) => push({ event: 'assets:i18nUpdated', data }),
         onError,
       );
       return () => {
@@ -114,8 +152,8 @@ export function createAssetsStore(
       if (platform !== 'darwin') throw new Error('Requires macOS');
       if (target !== 'dataDir') {
         createIfMissing(files[target], templates[target]);
-        if ((target === 'customCss' ? css() : i18n()).status === 'unreadable')
-          throw new Error('Unsafe file');
+        const { status } = target === 'customCss' ? css() : i18n();
+        if (status === 'unreadable' || status === 'symlink') throw new Error('Unsafe file');
       }
       await run('open', action === 'reveal' ? ['-R', files[target]] : [files[target]]);
       return null;

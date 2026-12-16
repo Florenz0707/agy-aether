@@ -386,6 +386,7 @@ test('sidecar stops gracefully when its own bundle content changes', async (t) =
     async () => socket,
     { env: {} },
     selfFile,
+    { exit() {} },
   );
   t.after(stop);
   await until(() => socket.evaluations.length > 0);

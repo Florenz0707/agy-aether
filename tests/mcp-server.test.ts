@@ -11,7 +11,7 @@ import { resolvePaths } from '../src/core/paths.ts';
 import { createMcpServer } from '../src/mcp/server.ts';
 import type { AetherConfig } from '../src/shared/config.ts';
 import { VERSION } from '../src/shared/protocol.ts';
-import { tempDir, until } from './helpers.ts';
+import { settleWatch, tempDir, until } from './helpers.ts';
 
 const client = {
   protocolVersion: '2024-11-05',
@@ -106,6 +106,7 @@ function startStdio(
   t: TestContext,
   subagents: Partial<AetherConfig['subagents']> = {},
   preload?: string,
+  hotReload = false,
 ) {
   const home = tempDir(t);
   const env = {
@@ -134,14 +135,27 @@ function startStdio(
         '  setInterval(() => {}, 1000);',
         '  setTimeout(() => process.exit(2), 8000).unref();',
         '} else {',
-        "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'mcp-test-thread' }));",
-        "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ prompt, args }) } }));",
+        '  const complete = () => {',
+        "    console.log(JSON.stringify({ type: 'thread.started', thread_id: 'mcp-test-thread' }));",
+        "    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ prompt, args }) } }));",
+        '  };',
+        "  if (prompt.startsWith('reload-')) {",
+        "    fs.writeFileSync(prompt + '-started', '');",
+        '    const timer = setInterval(() => {',
+        "      if (!fs.existsSync(prompt + '-finish')) return;",
+        '      clearInterval(timer);',
+        '      complete();',
+        '    }, 20);',
+        '    setTimeout(() => process.exit(2), 8000).unref();',
+        '  } else complete();',
         '}',
       ].join('\n'),
     { mode: 0o700 },
   );
 
-  const bundle = fileURLToPath(new URL('../dist/mcp/server.mjs', import.meta.url));
+  const built = fileURLToPath(new URL('../dist/mcp/server.mjs', import.meta.url));
+  const bundle = hotReload ? join(home, 'server.mjs') : built;
+  if (hotReload) writeFileSync(bundle, readFileSync(built));
   const args = preload ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : [];
   const child = spawn(process.execPath, [...args, bundle], { cwd: home, env, stdio: 'pipe' });
   const closed = once(child, 'close');
@@ -178,6 +192,7 @@ function startStdio(
   return {
     home,
     paths,
+    bundle,
     child,
     closed,
     frames,
@@ -325,6 +340,38 @@ test('bundled stdio MCP rejects disabled backend operations and exits after stdi
     assert.equal((response.result as { isError?: boolean }).isError, true);
   }
   mcp.child.stdin.end();
+  assert.deepEqual(await mcp.closed, [0, null]);
+  assert.equal(mcp.diagnostics(), '');
+});
+
+test('bundled stdio MCP exits on an idle update even while stdin is open', async (t) => {
+  const mcp = startStdio(t, {}, undefined, true);
+  assert.deepEqual((await mcp.request('ping')).result, {});
+  atomicWrite(mcp.bundle, readFileSync(mcp.bundle, 'utf8') + '\n// rebuilt');
+  await until(() => mcp.child.exitCode !== null);
+  assert.deepEqual(await mcp.closed, [0, null]);
+});
+
+test('bundled stdio MCP delivers active Worker and Ask results before reloading', async (t) => {
+  const mcp = startStdio(t, { enabled: true, nativeWakeup: false }, undefined, true);
+  mcp.sent(
+    rpc(101, 'tools/call', call('aether_worker_run', { prompt: 'reload-worker', waitMs: 5000 })),
+  );
+  mcp.sent(rpc(102, 'tools/call', call('aether_ask', { prompt: 'reload-ask' })));
+  await until(() =>
+    ['reload-worker', 'reload-ask'].every((name) => existsSync(join(mcp.home, name + '-started'))),
+  );
+  atomicWrite(mcp.bundle, readFileSync(mcp.bundle, 'utf8') + '\n// rebuilt');
+  await settleWatch(3200);
+  assert.deepEqual((await mcp.request('ping')).result, {});
+  writeFileSync(join(mcp.home, 'reload-worker-finish'), '');
+  const worker = toolPayload<{ status: string }>(await mcp.receive(101));
+  assert.equal(worker.status, 'completed');
+  assert.equal(mcp.child.exitCode, null);
+  writeFileSync(join(mcp.home, 'reload-ask-finish'), '');
+  const ask = toolPayload<{ text: string }>(await mcp.receive(102));
+  assert.match(ask.text, /reload-ask/);
+  await until(() => mcp.child.exitCode !== null);
   assert.deepEqual(await mcp.closed, [0, null]);
   assert.equal(mcp.diagnostics(), '');
 });

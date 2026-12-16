@@ -39,7 +39,7 @@ export type ConfigPatch = {
 export interface Asset<T> {
   path: string;
   bytes: number;
-  status: 'ready' | 'missing' | 'invalid' | 'tooLarge' | 'unreadable';
+  status: 'ready' | 'missing' | 'invalid' | 'tooLarge' | 'unreadable' | 'symlink';
   content: T;
 }
 export interface Assets {
@@ -58,6 +58,7 @@ export interface LauncherStatus {
 }
 export interface RuntimeStatus {
   version: string;
+  bundleHash: string;
   connected: boolean;
   circuitOpen: boolean;
   mode: 'dev' | 'installed';
@@ -93,6 +94,8 @@ export interface RpcResults {
   'launcher:create': LauncherStatus;
   'launcher:remove': LauncherStatus;
   'runtime:status': RuntimeStatus;
+  'runtime:reloadRenderer': { reloaded: number; bundleHash: string };
+  'runtime:restartSidecar': { restarting: boolean };
   'telemetry:get': TelemetrySnapshot | null;
   'telemetry:setActive': TelemetrySnapshot | null;
   'branch:resolveStep': BranchStepResolution | null;
@@ -141,6 +144,10 @@ export type PushEvent =
   | { event: 'telemetry:updated'; data: TelemetrySnapshot | null }
   | { event: 'quota:updated'; data: QuotaSnapshot }
   | { event: 'partitions:updated'; data: ProjectPartitionsState }
+  | {
+      event: 'runtime:notice';
+      data: { tone: 'info' | 'warning' | 'error' | 'success'; message: string };
+    }
   | { event: 'runtime:teardown' };
 export type Downstream = RpcResponse | PushEvent;
 
@@ -489,6 +496,8 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'launcher:create':
     case 'launcher:remove':
     case 'runtime:status':
+    case 'runtime:reloadRenderer':
+    case 'runtime:restartSidecar':
     case 'telemetry:get':
     case 'quota:get':
     case 'quota:refresh':
@@ -537,7 +546,8 @@ function isAsset<T>(value: unknown, validateContent: (entry: unknown) => entry i
       entry === 'missing' ||
       entry === 'invalid' ||
       entry === 'tooLarge' ||
-      entry === 'unreadable',
+      entry === 'unreadable' ||
+      entry === 'symlink',
     content: validateContent,
   });
 }
@@ -561,10 +571,18 @@ const resultChecks = {
   'runtime:status': (value) =>
     fields<RuntimeStatus>(value, {
       version: isString,
+      bundleHash: isString,
       connected: isBoolean,
       circuitOpen: isBoolean,
       mode: (entry) => entry === 'dev' || entry === 'installed',
     }),
+  'runtime:reloadRenderer': (value) =>
+    fields<RpcResults['runtime:reloadRenderer']>(value, {
+      reloaded: count,
+      bundleHash: isString,
+    }),
+  'runtime:restartSidecar': (value) =>
+    fields<RpcResults['runtime:restartSidecar']>(value, { restarting: isBoolean }),
   'telemetry:get': isTelemetry,
   'telemetry:setActive': isTelemetry,
   'branch:resolveStep': isBranchResolution,
@@ -612,6 +630,12 @@ const eventChecks = {
   'telemetry:updated': isTelemetry,
   'quota:updated': isQuotaSnapshot,
   'partitions:updated': isProjectPartitionsState,
+  'runtime:notice': (value) =>
+    fields<Extract<PushEvent, { event: 'runtime:notice' }>['data']>(value, {
+      tone: (entry) =>
+        entry === 'info' || entry === 'warning' || entry === 'error' || entry === 'success',
+      message: isString,
+    }),
 } satisfies Record<Exclude<PushEvent['event'], 'runtime:teardown'>, Check>;
 
 export function decodePushEvent(value: unknown): PushEvent | null {

@@ -78,6 +78,8 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'assets:get', id: 2 },
     { method: 'assets:open', id: 3, params: { target: 'customCss', action: 'reveal' } },
     { method: 'runtime:status', id: 4 },
+    { method: 'runtime:reloadRenderer', id: 'reload' },
+    { method: 'runtime:restartSidecar', id: 'restart' },
     { method: 'fonts:listSystem', id: 5 },
     { method: 'launcher:status', id: 6 },
     { method: 'launcher:create', id: 7 },
@@ -101,6 +103,31 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'partitions:importPrismJson', id: 18, params: { content: '{"groups":[]}' } },
   ];
   for (const call of calls) assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
+});
+
+test('maintenance RPCs, notices and symlink states validate strictly', () => {
+  for (const method of ['runtime:reloadRenderer', 'runtime:restartSidecar']) {
+    assert.equal(decodeRequest(JSON.stringify({ id: 1, method, params: {} })), null);
+  }
+  const runtime = { version: '0.2.0', mode: 'dev', connected: true, circuitOpen: false };
+  assert.equal(isRpcResult('runtime:status', runtime), false);
+  assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 'hash' }), true);
+  assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 123 }), false);
+  assert.equal(isRpcResult('runtime:reloadRenderer', { reloaded: 1, bundleHash: 'hash' }), true);
+  assert.equal(isRpcResult('runtime:reloadRenderer', { reloaded: -1, bundleHash: 'hash' }), false);
+  assert.equal(isRpcResult('runtime:reloadRenderer', { reloaded: 0.5, bundleHash: 'hash' }), false);
+  assert.equal(isRpcResult('runtime:restartSidecar', { restarting: true }), true);
+  assert.equal(isRpcResult('runtime:restartSidecar', { restarting: 'true' }), false);
+  const notice = { event: 'runtime:notice', data: { tone: 'warning', message: 'Invalid config' } };
+  assert.deepEqual(decodePushEvent(notice), notice);
+  assert.equal(decodePushEvent({ ...notice, data: { ...notice.data, tone: 'danger' } }), null);
+  assert.equal(decodePushEvent({ ...notice, data: { ...notice.data, message: 23 } }), null);
+  assert.equal(decodePushEvent({ ...notice, data: { ...notice.data, extra: true } }), null);
+  const asset = {
+    event: 'assets:cssUpdated',
+    data: { path: '/custom.css', bytes: 0, status: 'symlink', content: '' },
+  };
+  assert.deepEqual(decodePushEvent(asset), asset);
 });
 
 test('branch RPC accepts only safe positive turns and consistent ordered results', () => {

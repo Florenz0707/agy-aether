@@ -301,6 +301,8 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     { controller: AbortController; task: Promise<PersistedWorker> }
   >();
   const activeAsks = new Map<AbortController, Promise<unknown>>();
+  const idleListeners = new Set<() => void>();
+  let startingWorkers = 0;
   const armedBatches = new Map<string, string>();
   const heldDispatches = new Set<string>();
   const pendingDispatch = new Set<Promise<unknown>>();
@@ -309,6 +311,11 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
   const batchHolds = new Map<string, number>();
   let closed = false;
   let stopping: Promise<void> | undefined;
+
+  const activeCount = () => startingWorkers + activeWorkers.size + activeAsks.size;
+  function notifyIdle() {
+    if (activeCount() === 0) for (const listener of idleListeners) listener();
+  }
 
   function scrub(value: string, target?: ActiveTarget) {
     return redactSensitiveText(
@@ -661,7 +668,10 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           ),
         );
       }
-    })().finally(() => activeAsks.delete(controller));
+    })().finally(() => {
+      activeAsks.delete(controller);
+      notifyIdle();
+    });
     activeAsks.set(controller, task);
     return task;
   }
@@ -908,16 +918,28 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
 
   function runWorker(input: RunWorkerInput) {
     requireOpen();
-    const task = run(input);
+    let starting = !input.waitOnly;
+    if (starting) startingWorkers++;
+    function finishStarting() {
+      if (!starting) return;
+      starting = false;
+      startingWorkers--;
+      notifyIdle();
+    }
+    const task = run(input, finishStarting);
     pendingCalls.add(task);
-    void task.then(
-      () => pendingCalls.delete(task),
-      () => pendingCalls.delete(task),
-    );
+    const complete = () => {
+      pendingCalls.delete(task);
+      finishStarting();
+    };
+    void task.then(complete, complete);
     return task;
   }
 
-  async function run(input: RunWorkerInput): Promise<ManagedWorkerRecord & WakeupCapability> {
+  async function run(
+    input: RunWorkerInput,
+    finishStarting: () => void,
+  ): Promise<ManagedWorkerRecord & WakeupCapability> {
     const settings = enabledConfig(config);
     const { sessionId = randomUUID(), waitOnly, notifyOnComplete } = input;
     if (!isWakeupId(sessionId) || (input.batchId !== undefined && !isWakeupId(input.batchId)))
@@ -1023,8 +1045,10 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
               unlock();
               for (const waitingBatch of findArmedBatchesForSession(paths, sessionId, record.runId))
                 queueBatchDispatch(waitingBatch);
+              notifyIdle();
             });
           activeWorkers.set(sessionId, { controller, task });
+          finishStarting();
           void task.catch(() => undefined);
           started = true;
         } finally {
@@ -1155,7 +1179,18 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     return stopping;
   }
 
-  return { listWorkers, ask, runWorker, waitWorkers, shutdown };
+  return {
+    listWorkers,
+    ask,
+    runWorker,
+    waitWorkers,
+    shutdown,
+    activeCount,
+    onIdle(listener: () => void) {
+      idleListeners.add(listener);
+      return () => idleListeners.delete(listener);
+    },
+  };
 }
 
 export type WorkerManager = ReturnType<typeof createWorkerManager>;

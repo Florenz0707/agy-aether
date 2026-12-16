@@ -8,6 +8,24 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 完成 **M5.1** 全链路热重载重构与开发/更新无缝闭环：
+  - 新增 `runtime:reloadRenderer`、`runtime:restartSidecar` 维护 RPC、`runtime:notice` 通知推送事件、`RuntimeStatus.bundleHash` 与 `Asset.status: 'symlink'` 协议契约；
+  - 在「系统与启动」设置页新增「热重载与维护」卡片，展示当前运行模式（开发软链模式 / 正式安装目录）与已注入 Bundle 哈希短码，并提供「重新加载前端注入」与「重启 Sidecar 服务」两个五态异步按钮（含 `Toast` 结果反馈与组件内联错误提示）；
+  - 渲染端接入 `runtime:notice` 共享 `Toast` 提示堆栈，在配置文件外部语法损坏保留当前生效配置时及时提醒用户；
+  - `src/mcp/server.ts` 新增自身入口产物哈希变更监听，空闲时自动优雅退出供宿主按需拉起新版，有活跃 Worker / Ask 任务时自动延迟至任务完成后退出，单元测试扩展至 364 项。
+
+### 修复
+
+- 修复热重载全链路 5 项根因：
+  - `scripts/build.mjs` 改为 `esbuild` `write: false` + `onEnd` 临时文件原子替换（内容未变时跳过写入，消除半写/空包竞态），并在 `--watch` 模式输出带时间戳的分类重建日志；
+  - `scripts/install.mjs` 与 `scripts/dev.mjs` 在覆盖安装或切换软链后校验 `sidecar.pid` 进程身份并向旧 Sidecar 发送 `SIGTERM` 触发宿主自动重启拉起新版（防误杀无关进程）；
+  - `src/core/atomic-fs.ts` 升级 `watchFile`，新增瞬态读错退避重试与父目录 `dev/ino` 周期校验，父目录被整目录替换后自动重建原生 watcher；
+  - `src/sidecar/main.ts` 在自身入口变更自重启时置位抑制并发渲染端重注入，并附带 `1500ms` 强制退出兜底定时器，且在维护 RPC 响应送达后再执行清理/重启；
+  - `src/core/config-store.ts` 与 `src/core/assets-store.ts` 在运行期遇坏 JSON 或非原子写瞬态故障时重试并保留内存中的 `lastGood` 配置（不再闪回默认），且对符号链接资产返回明确 `symlink` 状态反馈；
+  - `src/cdp/target-fsm.ts` 修复 `Page.loadEventFired` 早于 `Runtime.executionContextCreated` 到达时的竞态，改为等待主 frame 默认上下文到达后立即注入（附 `3000ms` 超时兜底），避免窗口重载时误断连。
+
 ### 文档
 
 - 新增 [docs/m5-plan.md](docs/m5-plan.md)（M5 详细执行计划），拆解 M5.1–M5.6 六个独立切片（全链路热重载重构、单次聊天遥测修复与自定义、侧栏与聊天工作流增强、2D 模型选择器与独立思考强度滑块、阻尼平滑光标、桌宠 2.0），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
