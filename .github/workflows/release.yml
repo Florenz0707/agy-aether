@@ -19,14 +19,16 @@ jobs:
     outputs:
       prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        env:
+          GIT_DEFAULT_HASH: sha256
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -42,6 +44,23 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run build
       - run: pnpm test
+      - name: Smoke-test release packaging
+        shell: bash
+        run: |
+          node scripts/package-release.mjs --out /tmp/aether-release-smoke --tag "$GITHUB_REF_NAME"
+          cd /tmp/aether-release-smoke
+          sha256sum -c SHA256SUMS.txt
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          export HOME="$scratch/home"
+          mkdir -p "$HOME"
+          tar -xzf "agy-aether-${GITHUB_REF_NAME}.tar.gz" -C "$scratch"
+          cd "$scratch/agy-aether-${GITHUB_REF_NAME}"
+          ./install.sh
+          plugin="$HOME/.gemini/config/plugins/agy-aether"
+          test -f "$plugin/plugin.json"
+          ./uninstall.sh
+          test ! -e "$plugin"
 
   verify-macos:
     runs-on: macos-latest
@@ -49,30 +68,51 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        env:
+          GIT_DEFAULT_HASH: sha256
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
+      - name: Smoke-test release packaging
+        shell: bash
+        run: |
+          node scripts/package-release.mjs --out /tmp/aether-release-smoke --tag "$GITHUB_REF_NAME"
+          cd /tmp/aether-release-smoke
+          shasum -a 256 -c SHA256SUMS.txt
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          export HOME="$scratch/home"
+          mkdir -p "$HOME"
+          tar -xzf "agy-aether-${GITHUB_REF_NAME}.tar.gz" -C "$scratch"
+          cd "$scratch/agy-aether-${GITHUB_REF_NAME}"
+          ./install.sh
+          plugin="$HOME/.gemini/config/plugins/agy-aether"
+          test -f "$plugin/plugin.json"
+          ./uninstall.sh
+          test ! -e "$plugin"
 
   publish:
     runs-on: ubuntu-latest
     needs: [verify, verify-macos]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        env:
+          GIT_DEFAULT_HASH: sha256
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 12
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
