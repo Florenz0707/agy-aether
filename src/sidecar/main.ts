@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectCdp } from '../cdp/cdp-client.ts';
 import { createMacosLauncher } from '../cdp/macos-launcher.ts';
@@ -59,7 +60,8 @@ function readBundle(path: string) {
 
 function readSidecarHash(path: string) {
   const bytes = readFileSync(path);
-  return bytes.length ? createHash('sha256').update(bytes).digest('hex') : null;
+  if (!bytes.length) throw new Error('Empty Sidecar bundle');
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 interface TranscriptSelection {
@@ -71,6 +73,8 @@ interface AttachedTarget {
   cdp: ReturnType<typeof createTargetFsm>;
   selection: TranscriptSelection;
 }
+
+const maintenanceFeedbackMs = 400;
 
 function noteTelemetry(selection: TranscriptSelection, snapshot: TelemetrySnapshot | null) {
   const previous = selection.current;
@@ -91,6 +95,13 @@ export function startSidecar(
   connect = connectCdp,
   quotaOptions: Pick<Parameters<typeof createQuotaClient>[0], 'env' | 'fetch'> = {},
   selfFile = directEntry,
+  {
+    exit = (code) => process.exit(code),
+    forceExitMs = 1500,
+  }: {
+    exit?: (code: number) => void;
+    forceExitMs?: number;
+  } = {},
 ) {
   const release = acquirePidLock(paths.pid);
   const log = logger(paths.log);
@@ -102,7 +113,10 @@ export function startSidecar(
   };
   const targets = new Map<string, AttachedTarget>();
   const stops: (() => void)[] = [];
+  const maintenanceTimers = new Set<NodeJS.Timeout>();
   let stopped = false;
+  let restarting = false;
+  let shutdown: Promise<void> | undefined;
   let relay: Promise<Awaited<ReturnType<typeof createWakeupRelayServer>> | void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let hadPort = false;
@@ -112,10 +126,14 @@ export function startSidecar(
     targets.clear();
     await Promise.all(sessions.map(({ cdp }) => cdp.teardown()));
   }
-  async function stop() {
-    if (stopped) return;
+  function stop() {
+    return (shutdown ??= shutdownSidecar());
+  }
+  async function shutdownSidecar() {
     stopped = true;
     clearTimeout(timer);
+    for (const timer of maintenanceTimers) clearTimeout(timer);
+    maintenanceTimers.clear();
     for (const close of stops) close();
     try {
       await detach();
@@ -125,24 +143,50 @@ export function startSidecar(
       release();
     }
   }
+  function restart() {
+    let exited = false;
+    function finish() {
+      if (exited) return;
+      exited = true;
+      clearTimeout(watchdog);
+      exit(0);
+    }
+    const watchdog = setTimeout(finish, forceExitMs);
+    void stop().catch(report('Sidecar restart')).then(finish);
+  }
+  function afterFeedback(action: () => void) {
+    if (stopped) return;
+    // The originating renderer needs time to paint the RPC feedback before teardown.
+    const timer = setTimeout(() => {
+      maintenanceTimers.delete(timer);
+      action();
+    }, maintenanceFeedbackMs);
+    maintenanceTimers.add(timer);
+  }
+
   try {
+    const selfHash = selfFile && readSidecarHash(selfFile);
+    function restartIfChanged() {
+      if (restarting) return true;
+      if (!selfFile || readSidecarHash(selfFile) === selfHash) return false;
+      restarting = true;
+      log('info', 'Sidecar bundle changed, restarting');
+      restart();
+      return true;
+    }
+
     if (selfFile) {
-      const selfHash = readSidecarHash(selfFile);
-      stops.push(
-        watchFile(
-          selfFile,
-          () => {
-            const nextHash = readSidecarHash(selfFile);
-            if (!nextHash || nextHash === selfHash) return;
-            log('info', 'Sidecar bundle changed, restarting');
-            void stop().catch(report('Sidecar restart'));
-          },
-          report('Sidecar bundle'),
-        ),
-      );
+      stops.push(watchFile(selfFile, restartIfChanged, report('Sidecar bundle')));
     }
     let bundle = readBundle(bundleFile);
-    const config = createConfigStore(paths.config, report('Config'));
+    const config = createConfigStore(paths.config, report('Config'), {
+      onReloadInvalid() {
+        push({
+          event: 'runtime:notice',
+          data: { tone: 'warning', message: 'config.json 格式有误，已保留当前生效配置' },
+        });
+      },
+    });
     stops.push(config.close);
     const assets = createAssetsStore(paths.dataDir);
     const launcher = createMacosLauncher(paths);
@@ -201,7 +245,11 @@ export function startSidecar(
       return snapshot;
     }
 
-    async function handle(request: RpcRequest, target: AttachedTarget): ReturnType<Handler> {
+    async function handle(
+      request: RpcRequest,
+      target: AttachedTarget,
+      afterReply: Parameters<Handler>[1],
+    ): ReturnType<Handler> {
       if (stopped || !config.get().enabled) throw new Error('Disabled');
       switch (request.method) {
         case 'config:get':
@@ -225,10 +273,29 @@ export function startSidecar(
         case 'runtime:status':
           return {
             version: VERSION,
+            bundleHash: bundle.bundleHash,
             mode,
             circuitOpen: launcher.circuitOpen(),
             connected: [...targets.values()].some(({ cdp }) => cdp.state === 'ACTIVE'),
           };
+        case 'runtime:reloadRenderer': {
+          if (restarting) throw new Error('Sidecar is restarting');
+          bundle = readBundle(bundleFile);
+          const active = [...targets.values()].filter(({ cdp }) => cdp.state === 'ACTIVE');
+          afterReply(() =>
+            afterFeedback(() => {
+              if (restarting) return;
+              for (const { cdp } of active) void cdp.update(bundle, true);
+            }),
+          );
+          return { reloaded: active.length, bundleHash: bundle.bundleHash };
+        }
+        case 'runtime:restartSidecar':
+          if (!restarting) {
+            restarting = true;
+            afterReply(() => afterFeedback(restart));
+          }
+          return { restarting: true };
         case 'telemetry:get':
           return telemetryEnabled ? readTelemetry(target.selection) : null;
         case 'telemetry:setActive': {
@@ -324,9 +391,10 @@ export function startSidecar(
         const value = config.get();
         if (
           !value.enabled ||
-          (event.event === 'assets:cssUpdated'
-            ? !value.customCssEnabled
-            : !value.customI18nHotReload)
+          (event.data.status !== 'symlink' &&
+            (event.event === 'assets:cssUpdated'
+              ? !value.customCssEnabled
+              : !value.customI18nHotReload))
         )
           return;
         push(event);
@@ -336,6 +404,7 @@ export function startSidecar(
       watchFile(
         bundleFile,
         () => {
+          if (restartIfChanged()) return;
           const next = readBundle(bundleFile);
           if (next.bundleHash === bundle.bundleHash) return;
           bundle = next;
@@ -389,7 +458,7 @@ export function startSidecar(
               cdp: createTargetFsm(
                 target,
                 connect,
-                (request) => handle(request, attached),
+                (request, afterReply) => handle(request, attached, afterReply),
                 report('CDP target'),
                 (message) => log('info', message),
               ),
@@ -419,17 +488,17 @@ export function startSidecar(
   }
 }
 
-function isDirectRun(): boolean {
+function getDirectEntry() {
   const entry = process.argv[1];
-  if (!entry) return false;
+  if (!entry) return;
   try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+    if (realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry)) return resolve(entry);
   } catch {
-    return false;
+    return;
   }
 }
 
-const directEntry = isDirectRun() ? fileURLToPath(import.meta.url) : undefined;
+const directEntry = getDirectEntry();
 if (directEntry) {
   function shutdown() {
     return stop();

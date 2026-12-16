@@ -842,10 +842,20 @@ test('loads runtime and launcher status and wires launcher management and reset'
     installed: false,
     path: '/Applications/Antigravity (Aether).app',
   };
-  f.reply({ version: '0.1.0', mode: 'dev', connected: true, circuitOpen: true }, runtimeRequest);
+  f.reply(
+    {
+      version: '0.1.0',
+      mode: 'dev',
+      connected: true,
+      circuitOpen: true,
+      bundleHash: 'a12b34c56d78e9f0',
+    },
+    runtimeRequest,
+  );
   f.reply(launcher, launcherRequest);
   await flush();
-  assert.match(f.root().innerText, /版本 0\.1\.0 · 开发模式 · CDP 已连接 · 自动重启已熔断/);
+  assert.match(f.root().innerText, /版本 0\.1\.0 · CDP 已连接 · 自动重启已熔断/);
+  assert.match(f.root().innerText, /热重载与维护开发软链模式 · Bundle a12b34c5/);
   assert.match(f.root().innerText, /尚未创建\/Applications\/Antigravity \(Aether\)\.app/);
 
   assert.equal(f.click('移除启动器').disabled, true);
@@ -913,12 +923,19 @@ test('loads runtime and launcher status and wires launcher management and reset'
   f.trigger()?.click();
   f.click('系统与启动');
   f.reply(
-    { version: '0.1.0', mode: 'installed', connected: false, circuitOpen: false },
+    {
+      version: '0.1.0',
+      mode: 'installed',
+      connected: false,
+      circuitOpen: false,
+      bundleHash: 'abcdef12',
+    },
     f.requests.at(-2),
   );
   f.reply({ ...launcher, supported: false });
   await flush();
-  assert.match(f.root().innerText, /安装模式 · CDP 未连接 · 自动重启未熔断/);
+  assert.match(f.root().innerText, /CDP 未连接 · 自动重启未熔断/);
+  assert.match(f.root().innerText, /正式安装目录 · Bundle abcdef12/);
   assert.match(f.root().innerText, /仅支持 macOS/);
   assert.equal(f.click('创建启动器').disabled, true);
   assert.equal(f.click('移除启动器').disabled, true);
@@ -936,7 +953,10 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   const reset = f.requests.at(-1);
   f.assertRequest('config:reset');
   f.modal.unmount();
-  f.reply({ version: '99', mode: 'dev', connected: true, circuitOpen: true }, f.requests[0]);
+  f.reply(
+    { version: '99', mode: 'dev', connected: true, circuitOpen: true, bundleHash: 'abcdef12' },
+    f.requests[0],
+  );
   f.fail(f.requests[1]);
   f.reply(DEFAULT_CONFIG, reset);
   await flush();
@@ -947,6 +967,39 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   confirm.click();
   assert.equal(f.requests.length, 3);
   assert.doesNotMatch(oldView.innerText, /版本 99|无法读取启动器状态/);
+});
+
+test('maintenance actions use loading buttons with Toast feedback and inline errors', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('系统与启动');
+
+  const reload = f.click('重新加载前端注入');
+  f.assertRequest('runtime:reloadRenderer');
+  assert.equal(reload.getAttribute('data-aether-ui'), 'runtime-maintenance');
+  assert.equal(loading(reload), 'true');
+  f.reply({ reloaded: 2, bundleHash: 'a12b34c5' });
+  await flush();
+  assert.equal(loading(reload), null);
+  f.assertNotice('已请求重新加载 2 个窗口的前端注入。', 'success');
+  reload.click();
+  f.fail();
+  await flush();
+  f.assertNotice('无法重新加载前端注入。', 'error');
+
+  const restart = f.click('重启 Sidecar 服务');
+  f.assertRequest('runtime:restartSidecar');
+  assert.equal(loading(restart), 'true');
+  f.reply({ restarting: true });
+  await flush();
+  assert.equal(loading(restart), null);
+  f.assertNotice('Sidecar 正在重启。', 'info');
+  restart.click();
+  f.reply({ restarting: false });
+  await flush();
+  f.assertNotice('无法重启 Sidecar 服务。', 'error');
 });
 
 test('settings shares the document toast above its scrim and restores background interaction', async (t) => {

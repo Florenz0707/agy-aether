@@ -19,6 +19,7 @@ import { createSessionActions } from './session-actions.ts';
 import { createSettingsModal } from './settings-modal.ts';
 import { createStyleEngine } from './style-engine.ts';
 import { createTelemetryUi } from './telemetry-ui.ts';
+import { createToastManager } from './ui-kit.ts';
 
 const QUOTA_REFRESH_MS = 60_000;
 const QUOTA_RETRY_MS = 2000;
@@ -92,6 +93,7 @@ function startRenderer(host: Window) {
   let partitionsRequested = false;
   let mounted = false;
   let disposed = false;
+  let notices: ReturnType<typeof createToastManager> | undefined;
 
   function unmount() {
     stopQuotaPolling();
@@ -246,7 +248,9 @@ function startRenderer(host: Window) {
       if (disposed) return;
       disposed = true;
       bridge.dispose();
+      notices?.destroy();
       unmount();
+      if (notices) context.document.querySelector('style[data-aether-ui="ui-kit-style"]')?.remove();
       if (host.__aether === runtime) delete host.__aether;
     },
   };
@@ -284,6 +288,12 @@ function startRenderer(host: Window) {
       case 'partitions:updated':
         m2.partitions = message.data;
         break;
+      case 'runtime:notice':
+        notices ??= createToastManager(context.document);
+        notices
+          .show({ ...message.data, key: message.data.message })
+          ?.setAttribute('data-aether-ui', 'runtime-notice');
+        return;
       case 'runtime:teardown':
         runtime.teardown();
         return;

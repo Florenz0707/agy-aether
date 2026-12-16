@@ -115,6 +115,7 @@ const assetStatus: Record<Asset<unknown>['status'], string> = {
   invalid: '文件格式无效',
   tooLarge: '文件过大',
   unreadable: '无法读取',
+  symlink: '符号链接，已禁止读取',
 };
 
 const prismStatusText: Record<PrismMigrationStatus['status'], string> = {
@@ -498,7 +499,10 @@ export function createSettingsModal(doc: Document): RendererModule {
           .call('runtime:status')
           .then(renderRuntime)
           .catch(() => {
-            if (!signal.aborted) runtimeText.textContent = '无法读取运行状态';
+            if (!signal.aborted) {
+              runtimeText.textContent = '无法读取运行状态';
+              maintenanceText.textContent = '无法读取安装模式与 Bundle 哈希';
+            }
           });
         void bridge
           .call('launcher:status')
@@ -1020,6 +1024,36 @@ export function createSettingsModal(doc: Document): RendererModule {
     const runtimeText = element('p', '正在读取运行状态', 'aether-settings-meta');
     const runtime = element('div', '', 'aether-settings-details');
     runtime.append(element('h3', '运行状态'), runtimeText);
+    const maintenance = element('div', '', 'aether-settings-details');
+    const maintenanceTitle = element('h3', '热重载与维护');
+    const maintenanceText = element('p', '正在读取安装模式与 Bundle 哈希', 'aether-settings-meta');
+    const maintenanceActions = element('div', '', 'aether-settings-actions');
+    for (const node of [maintenance, maintenanceTitle, maintenanceText, maintenanceActions])
+      node.setAttribute('data-aether-ui', 'runtime-maintenance');
+    const reload = asyncAction('重新加载前端注入', async () => {
+      report('');
+      try {
+        const { reloaded } = await bridge.call('runtime:reloadRenderer');
+        if (reloaded === 0) report('当前没有可重新加载的窗口。', 'info');
+        else report(`已请求重新加载 ${reloaded} 个窗口的前端注入。`, 'success');
+      } catch {
+        report('无法重新加载前端注入。', 'error');
+      }
+    });
+    const restart = asyncAction('重启 Sidecar 服务', async () => {
+      report('');
+      try {
+        const { restarting } = await bridge.call('runtime:restartSidecar');
+        if (restarting) report('Sidecar 正在重启。', 'info');
+        else report('无法重启 Sidecar 服务。', 'error');
+      } catch {
+        report('无法重启 Sidecar 服务。', 'error');
+      }
+    });
+    reload.setAttribute('data-aether-ui', 'runtime-maintenance');
+    restart.setAttribute('data-aether-ui', 'runtime-maintenance');
+    maintenanceActions.append(reload, restart);
+    maintenance.append(maintenanceTitle, maintenanceText, maintenanceActions);
     const launcher = element('div', '', 'aether-settings-details');
     const launcherText = element('p', '正在读取启动器状态', 'aether-settings-meta');
     const launcherPath = element('p', '', 'aether-settings-meta');
@@ -1038,10 +1072,11 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     function renderRuntime(value: RuntimeStatus) {
       if (signal.aborted) return;
-      const mode = value.mode === 'dev' ? '开发模式' : '安装模式';
+      const mode = value.mode === 'dev' ? '开发软链模式' : '正式安装目录';
       const connected = value.connected ? 'CDP 已连接' : 'CDP 未连接';
       const circuit = value.circuitOpen ? '自动重启已熔断' : '自动重启未熔断';
-      runtimeText.textContent = `版本 ${value.version} · ${mode} · ${connected} · ${circuit}`;
+      runtimeText.textContent = `版本 ${value.version} · ${connected} · ${circuit}`;
+      maintenanceText.textContent = `${mode} · Bundle ${value.bundleHash.slice(0, 8)}`;
     }
 
     function renderLauncher(value: LauncherStatus) {
@@ -1103,6 +1138,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     resetGroup.append(element('h3', '默认设置'), resetActions);
     sections.get('system')?.panel.append(
       runtime,
+      maintenance,
       group(
         toggle(
           '自动携带调试端口重启',

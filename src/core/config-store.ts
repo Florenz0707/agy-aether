@@ -7,17 +7,25 @@ function serialize(config: AetherConfig) {
   return JSON.stringify(config, null, 2) + '\n';
 }
 
-export function createConfigStore(path: string, onError: (error: unknown) => void) {
-  function load() {
+export function createConfigStore(
+  path: string,
+  onError: (error: unknown) => void,
+  { onReloadInvalid }: { onReloadInvalid?: (error: unknown) => void } = {},
+) {
+  function read() {
+    return sanitizeConfig(JSON.parse(readFileSync(path, 'utf8')));
+  }
+
+  function loadInitial() {
     try {
-      return sanitizeConfig(JSON.parse(readFileSync(path, 'utf8')));
+      return read();
     } catch (error) {
       if (hasCode(error, 'ENOENT')) createIfMissing(path, serialize(sanitizeConfig(null)));
       else onError(error);
       return sanitizeConfig(null);
     }
   }
-  let config = load();
+  let config = loadInitial();
   const listeners = new Set<(value: AetherConfig) => void>();
   function update(next: AetherConfig) {
     if (serialize(next) !== serialize(config)) {
@@ -31,7 +39,14 @@ export function createConfigStore(path: string, onError: (error: unknown) => voi
     atomicWrite(path, serialize(next));
     return update(next);
   }
-  const close = watchFile(path, () => update(load()), onError);
+  const close = watchFile(
+    path,
+    () => update(read()),
+    (error) => {
+      onError(error);
+      onReloadInvalid?.(error);
+    },
+  );
   return {
     get: () => structuredClone(config),
     patch(patch: ConfigPatch) {

@@ -306,6 +306,22 @@ function renderer() {
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test('renderer runtime notices use the shared Toast stack and teardown removes it', (t) => {
+  const { doc, host, inject, dispatch } = renderer();
+  t.after(() => host.__aether?.teardown());
+  inject();
+  const message = 'config.json 格式有误，已保留当前生效配置';
+  dispatch({ event: 'runtime:notice', data: { tone: 'warning', message } });
+  dispatch({ event: 'runtime:notice', data: { tone: 'warning', message } });
+  const toasts = doc.querySelectorAll('.aether-toast');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0]?.getAttribute('data-tone'), 'warning');
+  assert.match(toasts[0]?.innerText ?? '', /已保留当前生效配置/);
+  dispatch({ event: 'runtime:teardown' });
+  assert.equal(doc.querySelector('.aether-toast-stack'), null);
+  assert.equal(doc.querySelector('style[data-aether-ui="ui-kit-style"]'), null);
+});
+
 test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tears down cleanly', async (t) => {
   const { doc, host, inject, dispatch, requests, slots, nodes } = renderer();
   t.after(() => host.__aether?.teardown());

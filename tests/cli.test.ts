@@ -12,6 +12,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -151,6 +152,97 @@ test('local install, dev symlink, offline diagnostics and graceful sidecar exit'
   assert.deepEqual(await exit, [0, null]);
   assert.ok(!existsSync(paths.pid));
   assert.ok(!existsSync(relay));
+});
+
+test('overwrite install and dev handoff send SIGTERM only to the verified Sidecar', async (t) => {
+  const home = tempDir(t);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    AGY_AETHER_DATA_DIR: join(home, 'runtime override'),
+  };
+  const paths = resolvePaths(env, home);
+  const run = (script: string) =>
+    execFileSync(process.execPath, [script], { env, encoding: 'utf8' });
+  const install = 'scripts/install.mjs';
+  const sidecarEntry = '../../dist/sidecar/main.mjs';
+  const commandsPath = join(home, 'process-commands.json');
+  const commands: Record<number, string> = {};
+  // The workspace sandbox may deny process introspection. Keep the real children and
+  // signals, and supply deterministic ps output when the system command is unavailable.
+  if (spawnSync('/bin/ps', ['-p', String(process.pid), '-o', 'command=']).status !== 0) {
+    const bin = join(home, 'bin');
+    mkdirSync(bin);
+    env.PATH = bin + delimiter + (env.PATH ?? '');
+    writeFileSync(
+      join(bin, 'ps'),
+      '#!' +
+        process.execPath +
+        '\n' +
+        `const commands = JSON.parse(require('node:fs').readFileSync(${JSON.stringify(commandsPath)}, 'utf8'));\n` +
+        'const command = commands[process.argv[4]];\n' +
+        'if (command) console.log(command); else process.exitCode = 1;\n',
+      { mode: 0o700 },
+    );
+  }
+  function record(pid: number, ...args: string[]) {
+    commands[pid] = [process.execPath, ...args].join(' ');
+    writeFileSync(commandsPath, JSON.stringify(commands));
+  }
+  async function startInstalled() {
+    const child = spawn(process.execPath, [sidecarEntry], {
+      env,
+      cwd: join(paths.pluginDir, 'sidecars/aether'),
+      stdio: 'ignore',
+    });
+    const exit = once(child, 'exit');
+    t.after(() => {
+      if (child.exitCode === null) child.kill('SIGKILL');
+    });
+    assert.ok(child.pid);
+    record(child.pid, sidecarEntry);
+    await until(
+      () => existsSync(paths.pid) && Number(readFileSync(paths.pid, 'utf8')) === child.pid,
+    );
+    return { child, exit };
+  }
+
+  run(install);
+  atomicWrite(paths.config, '{"enabled":false}');
+  const previous = await startInstalled();
+  assert.match(run(install), new RegExp(`PID ${previous.child.pid}, SIGTERM`));
+  assert.deepEqual(await previous.exit, [0, null]);
+  assert.equal(existsSync(paths.pid), false);
+
+  const outputs = [
+    'dist/injected/bundle.js',
+    'dist/sidecar/main.mjs',
+    'dist/cli/fork-session.mjs',
+    'dist/mcp/server.mjs',
+    'dist/mcp/wakeup-hook.mjs',
+  ];
+  const signatures = () =>
+    outputs.map((file) => {
+      const { ino, mtimeMs } = statSync(file);
+      return { ino, mtimeMs };
+    });
+  const before = signatures();
+  const installed = await startInstalled();
+  assert.match(run('scripts/dev.mjs'), new RegExp(`PID ${installed.child.pid}, SIGTERM`));
+  assert.deepEqual(await installed.exit, [0, null]);
+  assert.deepEqual(signatures(), before);
+  assert.equal(realpathSync(paths.pluginDir), realpathSync(resolve('.')));
+
+  const unrelatedEntry = join(home, 'unrelated.mjs');
+  writeFileSync(unrelatedEntry, 'setInterval(() => {}, 1000);\n');
+  const unrelated = spawn(process.execPath, [unrelatedEntry, sidecarEntry], { stdio: 'ignore' });
+  t.after(() => unrelated.kill());
+  assert.ok(unrelated.pid);
+  record(unrelated.pid, unrelatedEntry, sidecarEntry);
+  atomicWrite(paths.pid, String(unrelated.pid));
+  assert.doesNotMatch(run(install), /Requested Sidecar restart/);
+  assert.equal(process.kill(unrelated.pid, 0), true);
 });
 
 function markDirectory(path: string) {
