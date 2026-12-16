@@ -91,6 +91,7 @@ pnpm run doctor
 - [系统总体架构](docs/architecture.md)
 - [核心业务流程](docs/workflow.md)
 - [里程碑路线图](docs/roadmap.md)
+- [版本号与发布规范](docs/versioning.md)
 - [M1 详细执行计划](docs/m1-plan.md)
 - [M3 详细执行计划](docs/m3-plan.md)
 - [M4 详细执行计划](docs/m4-plan.md)

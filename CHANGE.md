@@ -8,8 +8,14 @@
 
 ## [Unreleased]
 
+---
+
+## [v0.2.0] - 2026-12-16
+
 ### 新增
 
+- 新增本地自动定版、变更归档和双格式发行打包命令，并提供可直接运行的发行包安装与卸载脚本。
+- 新增 GitHub Actions CI 与标签发布流程，覆盖 Linux、macOS 测试、安装冒烟和 SHA-256 校验。
 - 新增项目级前端 UI 规范 Skill（`.agents/skills/aether-ui-standards/SKILL.md`），沉淀渲染端色彩对比、五态控件、五类通知与浮层原语、无边框幽灵按钮、侧栏分组、聊天栏遥测、原位编辑与宿主 CSS 隔离等统一设计标准。
 - 重构并完善渲染端五类标准通知与浮层原语（`src/injected/ui-kit.ts`）：`Tooltip`（微三角 + 快捷键胶囊 + 自动避边）、`Toast`（四语义态 + 悬浮暂停）、`Alert`（页内持久化语义横幅）、`Modal`（居中磨砂模态弹窗）与 `PopConfirm`（锚定气泡二次确认 + 异步加载态），并新增方案 B 彩色版品牌标志 `docs/assets/aether-logo.svg` 更新至 [README.md](README.md)。
 - 增加 MCP 服务和 Worker 的本地脱敏诊断日志，记录生命周期、进程号和内存指标。当前日志和上一代日志各限制为 1 MiB。

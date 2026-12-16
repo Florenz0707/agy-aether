@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run format:check
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+      - run: pnpm run build
+      - run: pnpm test
+      - name: Smoke-test release packaging
+        shell: bash
+        run: |
+          node scripts/package-release.mjs --out /tmp/aether-release-smoke --tag v0.0.0-ci.1
+          cd /tmp/aether-release-smoke
+          sha256sum -c SHA256SUMS.txt
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          export HOME="$scratch/home"
+          mkdir -p "$HOME"
+          tar -xzf agy-aether-v0.0.0-ci.1.tar.gz -C "$scratch"
+          cd "$scratch/agy-aether-v0.0.0-ci.1"
+          ./install.sh
+          plugin="$HOME/.gemini/config/plugins/agy-aether"
+          test -f "$plugin/plugin.json"
+          ./uninstall.sh
+          test ! -e "$plugin"
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - name: Smoke-test release packaging
+        shell: bash
+        run: |
+          node scripts/package-release.mjs --out /tmp/aether-release-smoke --tag v0.0.0-ci.1
+          cd /tmp/aether-release-smoke
+          shasum -a 256 -c SHA256SUMS.txt
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          export HOME="$scratch/home"
+          mkdir -p "$HOME"
+          tar -xzf agy-aether-v0.0.0-ci.1.tar.gz -C "$scratch"
+          cd "$scratch/agy-aether-v0.0.0-ci.1"
+          ./install.sh
+          plugin="$HOME/.gemini/config/plugins/agy-aether"
+          test -f "$plugin/plugin.json"
+          ./uninstall.sh
+          test ! -e "$plugin"

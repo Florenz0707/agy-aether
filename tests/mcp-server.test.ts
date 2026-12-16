@@ -10,6 +10,7 @@ import { atomicWrite } from '../src/core/atomic-fs.ts';
 import { resolvePaths } from '../src/core/paths.ts';
 import { createMcpServer } from '../src/mcp/server.ts';
 import type { AetherConfig } from '../src/shared/config.ts';
+import { VERSION } from '../src/shared/protocol.ts';
 import { tempDir, until } from './helpers.ts';
 
 const client = {
@@ -209,7 +210,7 @@ test('bundled stdio MCP negotiates, lists exactly four tools and enforces locked
   assert.deepEqual(initialize.result, {
     protocolVersion: client.protocolVersion,
     capabilities: { tools: {} },
-    serverInfo: { name: 'aether', version: '0.1.0' },
+    serverInfo: { name: 'aether', version: VERSION },
   });
   mcp.sent({ jsonrpc: '2.0', method: 'notifications/initialized' });
   assert.deepEqual((await mcp.request('ping')).result, {});

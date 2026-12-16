@@ -1,6 +1,6 @@
 {
   "name": "agy-aether",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Lightweight, clean-room Antigravity plugin combining telemetry, workflows, external subagents, localization, custom fonts, ambient optics, and pixel mascots.",
   "license": "MIT",
@@ -18,7 +18,10 @@
     "install:local": "pnpm run build && node scripts/install.mjs",
     "uninstall:local": "node scripts/uninstall.mjs",
     "dev": "node scripts/dev.mjs --watch",
-    "doctor": "node --experimental-strip-types scripts/doctor.mjs"
+    "doctor": "node --experimental-strip-types scripts/doctor.mjs",
+    "release:check": "node scripts/release.mjs check",
+    "release:prepare": "node scripts/release.mjs prepare",
+    "release:pack": "pnpm run build && node scripts/package-release.mjs"
   },
   "dependencies": {},
   "devDependencies": {
