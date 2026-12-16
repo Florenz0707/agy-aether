@@ -84,7 +84,8 @@
    pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm test
    pre-commit run --all-files
    ```
-4. 审核差异后提交发布记录（`chore(release): vX.Y.Z`），合并至 `main`，在发布提交上创建附注标签并推送。GitHub Actions 会校验标签、版本声明与变更日志，通过 Linux 和 macOS 门禁后创建 GitHub Release，上传两个压缩包和 `SHA256SUMS.txt`。预发布标签生成 GitHub 预发布版本，正式标签生成最新版本。
+4. 审核差异后提交发布记录（`chore(release): vX.Y.Z`），合并至 `main`，并确保**版本标签指向的 commit 提交信息严格为 `chore(release): vX.Y.Z`**（禁止直接打在 `fix:` / `feat:` / 普通 `Merge branch` 提交上）。打标签前自检 `git log -1 --pretty=%s` 与 `node scripts/release.mjs verify-tag vX.Y.Z`，通过后创建附注标签并推送。GitHub Actions 仅在推送 `v*` 标签时触发，经 Linux 与 macOS 门禁及打包安装冒烟通过后自动发布 GitHub Release（上传 `.tar.gz`、`.zip` 与 `SHA256SUMS.txt`；预发布标签标为 Pre-release，正式标签标为 Latest）。
+5. **发布失败返工约定**：若 Tag 触发的 Actions 失败，先修复问题并提交修复 commit，合并至 `main` 后**必须再创建一个新的 `chore(release): vX.Y.Z` 提交**，再将未正式发布的标签指向该新提交并重推；若该版本已正式对外发版，则不得覆写旧标签，须递增版本号发布下一版本。完整操作规范与环境避坑清单见 [.agents/skills/aether-release-cicd/SKILL.md](../.agents/skills/aether-release-cicd/SKILL.md)。
 
 ---
 

@@ -34,6 +34,7 @@
    - 遵循 [.agents/skills/codex-delegation/SKILL.md](.agents/skills/codex-delegation/SKILL.md)：主代理负责规划、纯文档、Git 管理与独立审校；Codex CLI 仅在隔离 worktree `/tmp/codex-wt/agy-aether` 内实施实质性代码与测试改动。
    - 所有提交必须遵循 Conventional Commits（`<type>(<scope>)[!]: <subject>`），以便按 [docs/versioning.md](docs/versioning.md) 自动推导版本号。
    - 涉及渲染端前端界面、控件、通知、侧栏、聊天栏或宿主样式覆盖的改动，必须先遵循 [.agents/skills/aether-ui-standards/SKILL.md](.agents/skills/aether-ui-standards/SKILL.md)。
+   - 涉及发版定版、Tag 管理、预构建打包或 GitHub Actions CI/CD 流水线的改动，必须先遵循 [.agents/skills/aether-release-cicd/SKILL.md](.agents/skills/aether-release-cicd/SKILL.md)。
 
 ---
 
