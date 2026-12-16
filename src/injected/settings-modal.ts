@@ -22,16 +22,21 @@ import { resetMascotPositions } from './mascot-position.ts';
 import { findTitlebar, findTitlebarActions, visibleTitlebarButtons } from './selectors.ts';
 
 import {
-  AETHER_UI_CSS,
+  attachTooltip,
   createAetherCrestSvg,
   createButton,
   createCombobox,
   createInput,
+  createPopConfirm,
   createSegmented,
   createSelect,
   createSlider,
   createSwitch,
+  createToastManager,
+  ensureUiKitStyle,
   type ButtonOptions,
+  type NoticeTone,
+  type PopConfirmOptions,
   type UiOption,
 } from './ui-kit.ts';
 
@@ -53,8 +58,8 @@ const pages = {
     'M3 3h7v9H3ZM14 3h7v5h-7ZM14 12h7v9h-7ZM3 16h7v5H3Z',
   ],
   workflow: [
-    '工作流与分区',
-    '管理项目分区、分支会话和原位消息编辑。',
+    '工作流与分组',
+    '管理项目分组、分支会话和原位消息编辑。',
     'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z',
   ],
   effects: [
@@ -114,9 +119,9 @@ const assetStatus: Record<Asset<unknown>['status'], string> = {
 
 const prismStatusText: Record<PrismMigrationStatus['status'], string> = {
   available: '可以导入',
-  missing: '未找到 Prism 分区文件',
-  invalid: 'Prism 分区文件格式无效',
-  unreadable: '无法读取 Prism 分区文件',
+  missing: '未找到 Prism 分组文件',
+  invalid: 'Prism 分组文件格式无效',
+  unreadable: '无法读取 Prism 分组文件',
 };
 
 const dialogCss = `
@@ -130,7 +135,7 @@ const dialogCss = `
   max-height: none;
   margin: auto;
   padding: 0;
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid var(--aether-ui-border);
   border-radius: 18px;
   box-shadow: 0 24px 76px #0005;
@@ -138,9 +143,11 @@ const dialogCss = `
   color: var(--aether-ui-fg);
   font: 400 13px/1.45 system-ui, sans-serif;
 }
-.aether-settings-dialog[open] { display: grid; grid-template-columns: 184px minmax(0, 1fr); }
-.aether-settings-dialog::backdrop, .aether-settings-scrim { background: #10162066; }
-.aether-settings-scrim { position: fixed; inset: 0; z-index: 2147483647; }
+.aether-settings-layout {
+  display: grid; grid-template-columns: 184px minmax(0, 1fr);
+  height: 100%; overflow: hidden; border-radius: inherit;
+}
+.aether-settings-scrim { position: fixed; inset: 0; z-index: 10000; background: #10162066; }
 .aether-settings-dialog :is(h1, h2, h3, p) { margin: 0; }
 .aether-settings-dialog [hidden] { display: none; }
 .aether-settings-rail {
@@ -155,7 +162,7 @@ const dialogCss = `
 }
 .aether-settings-brand-mark {
   display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 8px;
-  color: var(--aether-ui-accent); background: var(--aether-ui-tint);
+  background: var(--aether-ui-card); border: 1px solid var(--aether-ui-border);
 }
 .aether-settings-version {
   display: block; color: var(--aether-ui-muted); font: 11px/1.35 ui-monospace, monospace;
@@ -171,7 +178,8 @@ const dialogCss = `
 }
 .aether-settings-nav svg { flex: none; }
 .aether-settings-nav .aether-button[aria-current] {
-  color: var(--aether-ui-accent); background: var(--aether-ui-tint); font-weight: 650;
+  color: var(--aether-ui-fg);
+  background: color-mix(in srgb, var(--aether-ui-fg) 7%, transparent); font-weight: 650;
 }
 .aether-settings-main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .aether-settings-header {
@@ -211,8 +219,10 @@ const dialogCss = `
   background: color-mix(in srgb, var(--aether-ui-bg) 95%, var(--aether-ui-muted));
   color: var(--aether-ui-muted); font-size: 11.5px; overflow-wrap: anywhere;
 }
+.aether-settings-status[data-tone="error"] { color: var(--aether-ui-danger); }
+.aether-settings-status[data-tone="warning"] { color: var(--aether-ui-warning); }
 @media (max-width: 560px) {
-  .aether-settings-dialog[open] { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .aether-settings-layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .aether-settings-rail { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto;
     border-inline-end: 0; border-bottom: 1px solid var(--aether-ui-border); padding: 6px; }
   .aether-settings-brand { margin: 0; padding: 4px; border: 0; }
@@ -228,8 +238,9 @@ const dialogCss = `
 const triggerCss = `
 [data-aether-ui="settings-trigger"].aether-button {
   --crest-fg: var(--foreground, CanvasText);
-  --crest-accent: var(--primary, light-dark(#4361ee, #91a7ff));
-  box-sizing: border-box; display: inline-grid; place-items: center; width: 30px; height: 28px;
+  --crest-accent: light-dark(#6482f6, #9ab7ff);
+  box-sizing: border-box; display: inline-grid; place-items: center;
+  width: 30px; height: 28px; min-block-size: 28px;
   padding: 0; border: 1px solid transparent; border-radius: 8px; line-height: 1;
   background: transparent; color: var(--crest-fg); box-shadow: none; cursor: pointer;
   -webkit-app-region: no-drag;
@@ -240,16 +251,15 @@ const triggerCss = `
 [data-aether-ui="settings-trigger"] .aether-crest-core {
   transform-box: fill-box; transform-origin: center; transition: transform 200ms ease;
 }
-[data-aether-ui="settings-trigger"]:enabled:hover {
+[data-aether-ui="settings-trigger"].aether-button:enabled:hover {
   background: color-mix(in srgb, var(--crest-fg) 8%, transparent);
 }
 [data-aether-ui="settings-trigger"]:enabled:hover .aether-crest-core { transform: translateY(-1px); }
 [data-aether-ui="settings-trigger"]:enabled:active { transform: scale(.94); }
-[data-aether-ui="settings-trigger"][aria-expanded="true"]:enabled {
-  background: color-mix(in srgb, var(--crest-accent) 13%, transparent);
-  border-color: color-mix(in srgb, var(--crest-accent) 26%, transparent);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--crest-accent) 27%, transparent);
-  color: var(--crest-accent);
+[data-aether-ui="settings-trigger"].aether-button[aria-expanded="true"]:enabled {
+  background: color-mix(in srgb, var(--crest-fg) 9%, transparent);
+  border-color: color-mix(in srgb, var(--crest-fg) 16%, transparent);
+  box-shadow: none;
 }
 [data-aether-ui="settings-trigger"]:focus-visible { outline: 2px solid var(--crest-accent); outline-offset: 2px; }
 [data-aether-ui="settings-trigger"]:disabled { opacity: .48; cursor: not-allowed; }
@@ -267,6 +277,7 @@ export function createSettingsModal(doc: Document): RendererModule {
   let mountEvents: AbortController | undefined;
   let observer: MutationObserver | undefined;
   let trigger: HTMLButtonElement | undefined;
+  let triggerTooltip: ReturnType<typeof attachTooltip> | undefined;
   let triggerStyle: HTMLStyleElement | undefined;
   let anchor: { element: Element; priority: number } | undefined;
   let view: ReturnType<typeof openDialog> | undefined;
@@ -308,7 +319,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       }
       trigger.style.cssText =
         priority === 0
-          ? 'position:fixed;inset-block-start:8px;z-index:2147483646;'
+          ? 'position:fixed;inset-block-start:8px;z-index:9999;'
           : priority === 2
             ? 'flex:none;'
             : 'margin-inline-start:auto;flex:none;';
@@ -338,10 +349,14 @@ export function createSettingsModal(doc: Document): RendererModule {
     host.setAttribute('data-aether-ui', 'settings-modal');
     const shadow = host.attachShadow?.({ mode: 'open' });
     const root = shadow ?? host;
-    const style = element('style', AETHER_UI_CSS + dialogCss);
+    ensureUiKitStyle(doc, shadow);
+    const style = element('style', dialogCss);
+    style.setAttribute('data-aether-ui', 'settings-dialog-style');
     const dialog = element('dialog', '', 'aether-ui aether-settings-dialog');
-    const nativeModal = typeof dialog.showModal === 'function';
-    const wrap = element('div', '', nativeModal ? '' : 'aether-settings-scrim');
+    const layout = element('div', '', 'aether-settings-layout');
+    const wrap = element('div', '', 'aether-settings-scrim');
+    const toasts = createToastManager(doc);
+    let confirmation: ReturnType<typeof createPopConfirm> | undefined;
     const savedHint = '更改会自动保存';
     const status = element('p', savedHint, 'aether-settings-status');
     status.setAttribute('role', 'status');
@@ -354,6 +369,12 @@ export function createSettingsModal(doc: Document): RendererModule {
     dialog.setAttribute('aria-describedby', description.id);
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('role', 'dialog');
+
+    function confirmAction(options: Omit<PopConfirmOptions, 'container'>) {
+      if (signal.aborted) return;
+      confirmation?.close();
+      confirmation = createPopConfirm(doc, { ...options, container: dialog });
+    }
 
     function action(
       label: string,
@@ -383,8 +404,13 @@ export function createSettingsModal(doc: Document): RendererModule {
       return button.element;
     }
 
-    function report(message: string) {
-      if (!signal.aborted) status.textContent = message || savedHint;
+    function report(message: string, tone?: NoticeTone) {
+      if (signal.aborted) return;
+      status.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+      if (tone) status.setAttribute('data-tone', tone);
+      else status.removeAttribute('data-tone');
+      status.textContent = message || savedHint;
+      if (tone === 'success' || tone === 'info') toasts.show({ message, tone, key: message });
     }
 
     const closeButton = createButton(doc, {
@@ -402,7 +428,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     const rail = element('aside', '', 'aether-settings-rail');
     const brand = element('div', '', 'aether-settings-brand');
     const brandMark = element('span', '', 'aether-settings-brand-mark');
-    brandMark.append(createAetherCrestSvg(doc, { size: 19 }));
+    brandMark.append(createAetherCrestSvg(doc, { size: 19, gradient: true }));
     const brandName = element('div', 'Aether');
     brandName.append(element('span', `v${VERSION}`, 'aether-settings-version'));
     brand.append(brandMark, brandName);
@@ -424,6 +450,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     let activePage: Page = 'general';
 
     function selectPage(page: Page) {
+      confirmation?.close();
       activePage = page;
       const [title, subtitle] = pages[page];
       heading.textContent = title;
@@ -445,7 +472,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           })
           .catch(() => {
             fontsLoaded = false;
-            report('无法读取系统字体，可直接输入字体名称。');
+            report('无法读取系统字体，可直接输入字体名称。', 'warning');
           });
       }
       if (page === 'telemetry' && !quotaLoaded && !state.quota) {
@@ -564,7 +591,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           .catch(() => {
             if (!signal.aborted && id === request) {
               if (readInput() === value) writeInput(readConfig(state.config));
-              report('无法保存设置。');
+              report('无法保存设置。', 'error');
             }
           });
       }
@@ -649,7 +676,7 @@ export function createSettingsModal(doc: Document): RendererModule {
                 await bridge.call('assets:open', { target, action: kind });
                 if (!signal.aborted) await refreshAssets();
               } catch {
-                report(kind === 'open' ? '无法打开文件。' : '无法在 Finder 中显示文件。');
+                report(kind === 'open' ? '无法打开文件。' : '无法在 Finder 中显示文件。', 'error');
               }
             },
             kind === 'reveal' ? 'ghost' : 'secondary',
@@ -817,7 +844,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         try {
           renderQuota(await refreshQuota(true));
         } catch {
-          report('无法刷新配额。');
+          report('无法刷新配额。', 'error');
           if (!signal.aborted && !quotaReady) {
             quotaLoaded = false;
             quotaStatus.textContent = '无法读取配额状态';
@@ -856,7 +883,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     }
 
     const prismCard = element('div', '', 'aether-settings-details');
-    const prismStatus = element('p', '正在检测 Prism 分区文件', 'aether-settings-meta');
+    const prismStatus = element('p', '正在检测 Prism 分组文件', 'aether-settings-meta');
     prismStatus.setAttribute('role', 'status');
     const prismSource = element('p', '', 'aether-settings-meta');
     prismSource.hidden = true;
@@ -865,7 +892,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     let prismOperation: ReturnType<typeof createButton> | undefined;
     let prismChecking = false;
     const prismImport = action(
-      '导入分区',
+      '导入分组',
       () => {
         void importPrism(prismImport, () => bridge.call('partitions:migratePrism'));
       },
@@ -883,7 +910,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         prismFile.value = '';
         if (!file || prismOperation) return;
         if (file.size > MAX_PRISM_JSON_BYTES) {
-          report('Prism JSON 文件大小不能超过 1 MiB。');
+          report('Prism JSON 文件大小不能超过 1 MiB。', 'warning');
           return;
         }
         void importPrism(prismLocal, async () => {
@@ -915,13 +942,13 @@ export function createSettingsModal(doc: Document): RendererModule {
         const result = await load();
         if (!result) return;
         const { importedPartitions, importedProjects } = result;
-        report(
-          importedPartitions || importedProjects
-            ? `已导入 ${importedPartitions} 个分区、${importedProjects} 个项目。`
-            : '没有可导入的新分区或项目。',
-        );
+        if (importedPartitions || importedProjects) {
+          report(`已导入 ${importedPartitions} 个分组、${importedProjects} 个项目。`, 'success');
+        } else {
+          report('没有可导入的新分组或项目。', 'info');
+        }
       } catch {
-        report('无法导入 Prism 分区。');
+        report('无法导入 Prism 分组。', 'error');
       } finally {
         button.setLoading(false);
         prismOperation = undefined;
@@ -935,7 +962,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     syncPrismActions();
     prismActions.append(prismImport.element, prismLocal.element, prismFile);
     prismCard.append(
-      element('h3', '从 Obsidian Prism 一键导入分区'),
+      element('h3', '从 Obsidian Prism 一键导入分组'),
       prismStatus,
       prismSource,
       prismActions,
@@ -943,7 +970,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     sections.get('workflow')?.panel.append(
       group(
         toggle(
-          '启用项目分区',
+          '启用项目分组',
           (config) => config.workflow.projectPartitions,
           (projectPartitions) => ({ workflow: { projectPartitions } }),
         ),
@@ -972,7 +999,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           prismDetails = value;
           prismStatus.textContent =
             value.status === 'available'
-              ? `${value.partitionCount} 个分区 · ${value.projectCount} 个项目`
+              ? `${value.partitionCount} 个分组 · ${value.projectCount} 个项目`
               : prismStatusText[value.status];
           prismSource.textContent = value.sourcePath ?? '';
           prismSource.hidden = value.sourcePath === null;
@@ -980,7 +1007,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         .catch(() => {
           if (signal.aborted) return;
           prismDetails = undefined;
-          prismStatus.textContent = '无法检测 Prism 分区文件';
+          prismStatus.textContent = '无法检测 Prism 分组文件';
           prismSource.textContent = '';
           prismSource.hidden = true;
         })
@@ -1037,31 +1064,42 @@ export function createSettingsModal(doc: Document): RendererModule {
         renderLauncher(await bridge.call(method));
       } catch {
         if (launcherStatus) renderLauncher(launcherStatus);
-        report('无法更新启动器。');
+        report('无法更新启动器。', 'error');
       }
     }
 
     const resetGroup = element('div', '', 'aether-settings-details');
     const resetActions = element('div', '', 'aether-settings-actions');
-    resetActions.append(
-      asyncAction(
-        '恢复默认设置',
-        async () => {
-          report('');
-          const before = state.config;
-          try {
-            const config = await bridge.call('config:reset');
-            if (!signal.aborted && state.config === before) {
-              for (const sync of updateConfig) sync(config);
+    const reset = action(
+      '恢复默认设置',
+      () => {
+        confirmAction({
+          anchor: reset.element,
+          title: '恢复默认设置？',
+          description: '所有外观、遥测与动效开关将重置为默认值。',
+          confirmLabel: '确认重置',
+          tone: 'warning',
+          async onConfirm() {
+            reset.setLoading(true);
+            report('');
+            const before = state.config;
+            try {
+              const config = await bridge.call('config:reset');
+              if (!signal.aborted && state.config === before) {
+                for (const sync of updateConfig) sync(config);
+              }
+              report('已恢复默认设置。', 'success');
+            } catch {
+              report('无法恢复默认设置。', 'error');
+            } finally {
+              reset.setLoading(false);
             }
-            report('已恢复默认设置。');
-          } catch {
-            report('无法恢复默认设置。');
-          }
-        },
-        'danger',
-      ),
+          },
+        });
+      },
+      'danger',
     );
+    resetActions.append(reset.element);
     resetGroup.append(element('h3', '默认设置'), resetActions);
     sections.get('system')?.panel.append(
       runtime,
@@ -1082,6 +1120,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       bridge,
       signal,
       report,
+      confirmAction,
       targetInput,
       writeTarget: (value) => saveTarget(value),
     });
@@ -1343,7 +1382,8 @@ export function createSettingsModal(doc: Document): RendererModule {
       ),
     );
 
-    dialog.append(rail, main);
+    layout.append(rail, main);
+    dialog.append(layout);
     dialog.addEventListener(
       'cancel',
       (event) => {
@@ -1352,12 +1392,31 @@ export function createSettingsModal(doc: Document): RendererModule {
       },
       { signal },
     );
+    dialog.addEventListener('close', closeDialog, { signal });
     wrap.append(dialog);
     root.append(style, wrap);
     selectPage('general');
-    (doc.body ?? doc.documentElement).appendChild(host);
-    if (nativeModal) dialog.showModal();
-    else dialog.setAttribute('open', '');
+    const hostParent = doc.body ?? doc.documentElement;
+    const inertSiblings = new Set<Element>();
+    function updateInertSiblings() {
+      for (const sibling of hostParent.children) {
+        if (
+          sibling === host ||
+          sibling.matches('[data-aether-ui="toast-stack"]') ||
+          sibling.hasAttribute('inert')
+        )
+          continue;
+        sibling.setAttribute('inert', '');
+        inertSiblings.add(sibling);
+      }
+    }
+    const Observer = doc.defaultView?.MutationObserver;
+    const siblingsObserver = Observer ? new Observer(updateInertSiblings) : undefined;
+    hostParent.appendChild(host);
+    // Keep settings and the document's toast stack in the same stacking context.
+    dialog.setAttribute('open', '');
+    updateInertSiblings();
+    siblingsObserver?.observe(hostParent, { childList: true });
     closeButton.focus();
 
     return {
@@ -1370,10 +1429,11 @@ export function createSettingsModal(doc: Document): RendererModule {
           renderQuota(quota);
         }
       },
-      hasOpenCombobox() {
+      hasOpenOverlay() {
         const current = shadow?.activeElement ?? doc.activeElement;
         return (
-          dialog.contains(current) && current?.matches('[role="combobox"][aria-expanded="true"]')
+          confirmation?.element.isConnected ||
+          (dialog.contains(current) && current?.matches('[role="combobox"][aria-expanded="true"]'))
         );
       },
       trapTab(event: KeyboardEvent) {
@@ -1397,7 +1457,11 @@ export function createSettingsModal(doc: Document): RendererModule {
       },
       close(restoreFocus: boolean) {
         events.abort();
-        if (nativeModal && dialog.open) dialog.close();
+        confirmation?.close();
+        toasts.destroy();
+        siblingsObserver?.disconnect();
+        for (const sibling of inertSiblings) sibling.removeAttribute('inert');
+        dialog.removeAttribute('open');
         host.remove();
         if (restoreFocus) {
           const target = focused?.isConnected ? (focused as HTMLElement) : trigger;
@@ -1410,6 +1474,7 @@ export function createSettingsModal(doc: Document): RendererModule {
   function closeDialog() {
     view?.close(true);
     view = undefined;
+    triggerTooltip?.hide();
     trigger?.setAttribute('aria-expanded', 'false');
   }
 
@@ -1431,11 +1496,19 @@ export function createSettingsModal(doc: Document): RendererModule {
       trigger.setAttribute('data-aether-ui', 'settings-trigger');
       trigger.setAttribute('aria-haspopup', 'dialog');
       trigger.setAttribute('aria-expanded', 'false');
-      trigger.title = isMac ? 'Aether 设置 (⌘⇧,)' : 'Aether 设置 (Ctrl+Shift+,)';
+      triggerTooltip = attachTooltip(doc, trigger, {
+        text: 'Aether 设置',
+        shortcut: isMac ? '⌘⇧,' : 'Ctrl+Shift+,',
+        placement: 'bottom',
+      });
+      signal.addEventListener('abort', triggerTooltip.destroy, { once: true });
       triggerStyle = element('style', triggerCss);
+      triggerStyle.setAttribute('data-aether-ui', 'settings-trigger-style');
+      ensureUiKitStyle(doc);
       (doc.head ?? doc.documentElement).appendChild(triggerStyle);
 
       function toggleDialog() {
+        triggerTooltip?.hide();
         if (view) closeDialog();
         else {
           view = openDialog(context);
@@ -1455,7 +1528,14 @@ export function createSettingsModal(doc: Document): RendererModule {
             event.shiftKey &&
             !event.altKey &&
             (event.code === 'Comma' || event.key === ',');
-          if (shortcut || (view && event.key === 'Escape' && !view.hasOpenCombobox())) {
+          if (
+            shortcut ||
+            (view &&
+              event.key === 'Escape' &&
+              !event.defaultPrevented &&
+              !event.isComposing &&
+              !view.hasOpenOverlay())
+          ) {
             event.preventDefault();
             event.stopPropagation();
             if (event.key === 'Escape') closeDialog();
@@ -1483,7 +1563,8 @@ export function createSettingsModal(doc: Document): RendererModule {
       view?.update(next);
     },
     unmount() {
-      mountEvents?.abort();
+      if (!mountEvents) return;
+      mountEvents.abort();
       mountEvents = undefined;
       observer?.disconnect();
       observer = undefined;
@@ -1491,8 +1572,16 @@ export function createSettingsModal(doc: Document): RendererModule {
       view = undefined;
       trigger?.remove();
       trigger = undefined;
+      triggerTooltip = undefined;
       triggerStyle?.remove();
       triggerStyle = undefined;
+      if (
+        !doc.querySelector(
+          'style[data-aether-ui="telemetry-styles"], style[data-aether-ui="session-actions-style"], style[data-aether-ui="partition-styles"], .aether-toast-stack',
+        )
+      ) {
+        doc.querySelector('style[data-aether-ui="ui-kit-style"]')?.remove();
+      }
       anchor = undefined;
     },
   };

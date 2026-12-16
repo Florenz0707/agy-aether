@@ -391,6 +391,7 @@ export function startSidecar(
                 connect,
                 (request) => handle(request, attached),
                 report('CDP target'),
+                (message) => log('info', message),
               ),
             };
             targets.set(url, attached);

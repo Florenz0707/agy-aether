@@ -71,6 +71,7 @@ src/
 │   ├── port-discovery.ts    # DevToolsActivePort 探测与健康检查
 │   ├── cdp-client.ts        # 轻量原生 WebSocket CDP 客户端（Node 22+ 内置 WebSocket）
 │   ├── target-fsm.ts        # 窗口 Target 生命周期状态机（Attach / Inject / Reload 恢复）
+│   ├── native-menu-hook.ts  # Electron 原生会话菜单的按目标、一次性翻译接入
 │   ├── macos-launcher.ts    # macOS 冷启动自动带参重启协调 + 直启 App 生成
 │   └── fork-session.ts      # CDP 主窗口分支路由与独立 CLI 入口
 ├── injected/        # L2（Browser）：渲染端模块（仅依赖 shared + Browser API）
@@ -80,14 +81,14 @@ src/
 │   ├── font-enumerator.ts   # queryLocalFonts 优先 + Sidecar 回退系统字体检索
 │   ├── style-engine.ts      # 紧凑聊天、紧凑侧边栏、用户气泡着色、三分离字体栈、custom.css 挂载
 │   ├── i18n-dict.ts         # 简体中文高频词典、侧栏操作菜单词条、复合步骤正则与本地覆盖合并
-│   ├── i18n-engine.ts       # 简体中文 MutationObserver 汉化（严格跳过聊天正文与代码块）
+│   ├── i18n-engine.ts       # DOM 和 Electron 原生菜单的简体中文翻译，保护正文与代码块
 │   ├── host-quota.ts        # 宿主 React/Redux 配额采集桥接
 │   ├── subagent-settings.ts # 设置弹窗「外部子智能体」分页（全自定义组件，零明文密钥回显）
 │   ├── settings-modal.ts    # 固定尺寸 Shadow DOM 设置弹窗 + 标题栏 Aether Crest SVG 按钮
-│   ├── ui-kit.ts            # 统一柔和桌面自定义组件库（五态按钮、表单/进度控件、拱形 Aether Crest）
+│   ├── ui-kit.ts            # 统一轻盈柔和桌面组件库（五态按钮、表单/进度控件、五类通知原语、极简以太 “A” SVG）
 │   ├── telemetry-ui.ts      # 聊天栏扁平直显指标 + 点击式三板块可视化仪表盘浮窗 + 每轮底栏
-│   ├── partitions-ui.ts     # 同级置顶侧栏分区卡片、融入式按钮、菜单「加入分组」、右键与拖拽
-│   ├── session-actions.ts   # 回复栏「分支会话」五态按钮 + 用户消息「原位编辑」控制器
+│   ├── partitions-ui.ts     # 同级置顶侧栏分组卡片、统一 `+` 分组弹窗、悬浮右侧二级菜单与拖拽
+│   ├── session-actions.ts   # 回复操作栏「分支」按钮 + 用户消息气泡内编辑
 │   ├── activity-signal.ts   # 共享运行态/审批态/可见性统一调度信号
 │   ├── ambient-backdrop.ts  # 主页 3 层极光呼吸微光 + 双波峰防抖星尘波纹场（Canvas 2D）
 │   ├── working-glow.ts      # 工作输入框流光 + 侧栏进行中/等待审批流光
@@ -97,6 +98,7 @@ src/
 ├── mcp/             # L2：外部子智能体（依赖 shared + core）
 │   ├── server.ts            # stdio JSON-RPC 2.0 MCP Server（4 个外部子智能体工具）
 │   ├── worker-manager.ts    # 异步 Worker 生命周期、并发等待、token 用量与结果汇总
+│   ├── diagnostics.ts      # MCP 服务及 Worker 的脱敏限量诊断日志
 │   ├── providers/           # Codex CLI / Claude Code CLI / Direct-API 适配器与工具沙箱
 │   ├── wakeup-state.ts      # PreToolUse 所有权认领与 Sidecar 唤醒发现状态
 │   ├── wakeup.ts            # 按 batchId 合并的原生唤醒中继客户端
@@ -133,6 +135,13 @@ src/
 - 每次查询均采用「语义属性 (`aria-label` / `data-testid` / `role`) 优先 -> 结构特征兜底」的分层策略，确保客户端小版本升级时单个模块降级而不拖垮整体注入。
 - 设置按钮优先进入标题栏操作组。缺少语义锚点时，根据右上方宿主按钮的位置识别横向工具栏，固定定位时按宿主按钮边界避让。
 - 遥测仪表盘展开时挂载到 `document.body`（缺失时使用根元素），并根据工具栏按钮位置调整固定坐标。根元素的 `data-aether-telemetry-open` 同步降低桌宠层级，关闭或卸载时移除浮窗和属性。
+- 默认 Toast 在文档内共享一个堆栈。堆栈按可见聊天容器的右上角定位，空闲时断开窗口和容器的尺寸监听。
+
+### 3.5 原生菜单翻译接入
+
+- DOM 汉化保护聊天正文和代码块，并识别回复内部由宿主挂载的上下文菜单和子菜单。Electron 原生菜单和 DOM 菜单共用同一份词典及本地覆盖。
+- 可替换的原生菜单方法由渲染端直接代理。宿主冻结桥接对象时，Sidecar 在 Bundle 注入后通过 CDP 查找菜单闭包，以函数身份校验作用域绑定并确认替换结果。每次探测最多 5 秒，退出时清理调试状态和临时原函数引用。启动时若锚点函数尚未出现，同一渲染上下文内每隔 500 毫秒重试，最多 8 次。最终结果写入 `sidecar.log`，替换成功时附绑定名、作用域、替换方式和脱敏函数签名。探测期间注入状态保持 `ACTIVE`。
+- 原生菜单包装器按调用读取渲染端翻译回调，翻译首个菜单数组或菜单包装对象中的标签、副标签和子菜单。切换到英文、关闭汉化或卸载时撤销回调，菜单按原文显示。
 
 ---
 

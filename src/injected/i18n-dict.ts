@@ -53,8 +53,8 @@ const labels = new Map(
     Archived: '已归档',
     'Pin Conversation': '置顶对话',
     'Unpin Conversation': '取消置顶',
-    'Mark as Read': '标记为已读',
-    'Mark as Unread': '标记为未读',
+    'Mark as Read': '标为已读',
+    'Mark as Unread': '标为未读',
     'Show Sidebar': '显示侧栏',
     'Hide Sidebar': '隐藏侧栏',
     'Toggle Sidebar': '切换侧栏',
@@ -323,7 +323,11 @@ const labels = new Map(
     'Copy Title': '复制标题',
     'Copy Path': '复制路径',
     'Add to Group': '加入分组',
-    'Move to Group': '移动到分组',
+    'Move to Group': '移至分组',
+    'New Group': '新建分组',
+    'Edit Group': '编辑分组',
+    Export: '导出',
+    'Export Conversation': '导出会话',
     Move: '移动',
     Copy: '复制',
     Paste: '粘贴',
@@ -1712,7 +1716,7 @@ const labels = new Map(
     'Mark This Conversation as Unread': '将当前会话标为未读',
     'Rename This Conversation': '重命名当前会话',
     'Move to New Group': '移动到新分组',
-    'Remove from Group': '从分组移除',
+    'Remove from Group': '移出分组',
     'Copy Conversation ID': '复制会话 ID',
     'Download Diagnostics': '下载诊断日志',
     'Switch to This Computer': '切换到本机',
@@ -1977,6 +1981,32 @@ const labels = new Map(
     'Undo to Here': '撤回到此处',
     'Pin / Unpin Conversation': '置顶 / 取消置顶会话',
     'Open in New Window': '在新窗口中打开',
+    'Pin to Top': '置顶',
+    'Unpin from Top': '取消置顶',
+    'Open in Split View': '在分屏视图中打开',
+    'Open in Split Pane': '在分屏窗格中打开',
+    'Split View': '分屏视图',
+    'Split Horizontally': '水平分屏',
+    'Split Vertically': '垂直分屏',
+    'Close Split': '关闭分屏',
+    'Open in Terminal': '在终端中打开',
+    'Show in Finder': '在 Finder 中显示',
+    'Copy Conversation Link': '复制会话链接',
+    'Copy ID': '复制 ID',
+    'Unarchive Conversation': '取消归档会话',
+    'Rename Project': '重命名项目',
+    'Rename Workspace': '重命名工作区',
+    'Browse Plugins': '浏览插件',
+    'Install Plugins': '安装插件',
+    'Installed Plugins': '已安装的插件',
+    'Plugin Marketplace': '插件市场',
+    'Move to': '移动到',
+    Star: '加星标',
+    Unstar: '取消星标',
+    Favorite: '收藏',
+    Unfavorite: '取消收藏',
+    Mute: '静音',
+    Unmute: '取消静音',
     'Open in side pane': '在侧栏打开',
     'Open with': '打开方式',
     'Reopen Locally': '在本地重新打开',
@@ -2473,16 +2503,24 @@ export function translateI18n(
   const trimmed = original.trim();
   if (!/\p{L}/u.test(trimmed)) return original;
   const text = normalizeApostrophes(trimmed);
-  const override =
-    overrides && !cjk.test(text)
-      ? Object.hasOwn(overrides, trimmed)
-        ? overrides[trimmed]
-        : Object.hasOwn(overrides, text)
-          ? overrides[text]
-          : undefined
-      : undefined;
-  const translation = override ?? lookupLabel(text) ?? translatePattern(text);
+  function lookup(value: string, key = value) {
+    const override =
+      overrides && !cjk.test(value)
+        ? Object.hasOwn(overrides, key)
+          ? overrides[key]
+          : Object.hasOwn(overrides, value)
+            ? overrides[value]
+            : undefined
+        : undefined;
+    return override ?? lookupLabel(value);
+  }
+  let translation = lookup(text, trimmed) ?? translatePattern(text);
+  if (translation === undefined && /(?:\.{3}|…)$/.test(text)) {
+    const base = text.replace(/(?:\.{3}|…)$/, '').trimEnd();
+    const label = lookup(base, trimmed.replace(/(?:\.{3}|…)$/, '').trimEnd());
+    if (label !== undefined && label !== base) translation = label + '…';
+  }
   if (translation === undefined) return original;
   const start = original.length - original.trimStart().length;
-  return original.slice(0, start) + translation + original.slice(start + text.length);
+  return original.slice(0, start) + translation + original.slice(start + trimmed.length);
 }

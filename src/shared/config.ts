@@ -208,7 +208,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
   return {
     configVersion: DEFAULT_CONFIG.configVersion,
     enabled: asBoolean(obj.enabled, DEFAULT_CONFIG.enabled),
-    locale: asEnum(obj.locale, ['zh-CN', 'native'] as const, DEFAULT_CONFIG.locale),
+    locale:
+      obj.locale === 'en'
+        ? 'native'
+        : asEnum(obj.locale, ['zh-CN', 'native'] as const, DEFAULT_CONFIG.locale),
     customI18nHotReload: asBoolean(obj.customI18nHotReload, DEFAULT_CONFIG.customI18nHotReload),
     compactChat: asBoolean(obj.compactChat, DEFAULT_CONFIG.compactChat),
     compactSidebar: asBoolean(obj.compactSidebar, DEFAULT_CONFIG.compactSidebar),

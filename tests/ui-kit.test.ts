@@ -2,17 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   AETHER_UI_CSS,
+  attachTooltip,
   createAetherCrestSvg,
+  createAlert,
   createButton,
   createCheckbox,
   createCombobox,
   createInput,
+  createModal,
+  createPopConfirm,
   createProgressBar,
   createSegmented,
   createSelect,
   createSlider,
   createStackedBar,
   createSwitch,
+  createToastManager,
+  ensureUiKitStyle,
 } from '../src/injected/ui-kit.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
 
@@ -42,27 +48,39 @@ test('renders a crest with one open arch and a floating core, with optional uniq
   );
   assert.equal(arch.getAttribute('fill'), 'none');
   assert.equal(arch.getAttribute('stroke'), 'currentColor');
-  assert.equal(arch.getAttribute('stroke-width'), '2');
+  assert.equal(arch.getAttribute('stroke-width'), '2.1');
   assert.equal(arch.getAttribute('stroke-linecap'), 'round');
   assert.equal(arch.getAttribute('stroke-linejoin'), 'round');
   const core = plain.querySelector('circle.aether-crest-core');
   assert.ok(core);
   assert.equal(core.getAttribute('cx'), '12');
-  assert.equal(core.getAttribute('cy'), '15.2');
-  assert.equal(core.getAttribute('r'), '2.2');
+  assert.equal(core.getAttribute('cy'), '15.4');
+  assert.equal(core.getAttribute('r'), '2.3');
   assert.equal(core.getAttribute('fill'), 'currentColor');
 
   const colored = createAetherCrestSvg(document, { size: 32, gradient: true, className: 'brand' });
   const other = createAetherCrestSvg(document, { gradient: true });
-  const gradient = colored.querySelector('[id]');
+  const gradient = colored.querySelector('defs')?.querySelector('[id]');
   assert.equal(colored.getAttribute('width'), '32');
   assert.equal(colored.getAttribute('height'), '32');
   assert.equal(colored.getAttribute('class'), 'aether-crest brand');
-  assert.equal(gradient?.querySelectorAll('stop').length, 3);
-  assert.notEqual(gradient?.getAttribute('id'), other.querySelector('[id]')?.getAttribute('id'));
-  const paint = `url(#${gradient?.getAttribute('id')})`;
+  assert.ok(gradient);
+  assert.deepEqual(
+    ['x1', 'y1', 'x2', 'y2'].map((axis) => gradient.getAttribute(axis)),
+    ['15%', '10%', '85%', '92%'],
+  );
+  const stops = Array.from(gradient.querySelectorAll('stop'), (stop) => [
+    stop.getAttribute('offset'),
+    stop.getAttribute('stop-color'),
+  ]);
+  assert.deepEqual(stops, [
+    ['0%', '#6482f6'],
+    ['100%', '#43d9c8'],
+  ]);
+  assert.notEqual(gradient.getAttribute('id'), other.querySelector('[id]')?.getAttribute('id'));
+  const paint = `url(#${gradient.getAttribute('id')})`;
   assert.equal(colored.querySelector('path')?.getAttribute('stroke'), paint);
-  assert.equal(colored.querySelector('circle')?.getAttribute('fill'), paint);
+  assert.equal(colored.querySelector('circle')?.getAttribute('fill'), '#a882ff');
 });
 
 test('button covers normal, hover, active, loading, and disabled states', () => {
@@ -422,4 +440,576 @@ test('stacked bar renders proportional colored segments and refreshes its access
   setSegments([{ label: '无效', value: NaN, color: 'gray' }]);
   assert.equal(element.getAttribute('aria-label'), '上下文');
   assert.equal(element.childElementCount, 0);
+});
+
+test('mounts one current UI kit stylesheet per scope and uses lighter light and dark accents', () => {
+  const { document } = rendererDom();
+  const head = document.createElement('head');
+  Object.assign(document, { head });
+  document.documentElement.prepend(head);
+  const style = ensureUiKitStyle(document);
+  const selector = 'style[data-aether-ui="ui-kit-style"]';
+  assert.equal(style.parentNode, head);
+  assert.equal(style.textContent, AETHER_UI_CSS);
+  style.textContent = 'previous version';
+  assert.equal(ensureUiKitStyle(document), style);
+  assert.equal(style.textContent, AETHER_UI_CSS);
+  assert.equal(document.querySelectorAll(selector).length, 1);
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const shadow = host.attachShadow({ mode: 'open' });
+  const scopedStyle = ensureUiKitStyle(document, shadow);
+  assert.notEqual(scopedStyle, style);
+  assert.equal(scopedStyle.parentNode, shadow);
+  assert.equal(scopedStyle.textContent, AETHER_UI_CSS);
+  assert.equal(ensureUiKitStyle(document, shadow), scopedStyle);
+  assert.equal(shadow.querySelectorAll(selector).length, 1);
+  assert.equal(ensureUiKitStyle(document), style);
+
+  const fallback = rendererDom().document;
+  assert.equal(ensureUiKitStyle(fallback).parentNode, fallback.documentElement);
+
+  assert.match(AETHER_UI_CSS, /--aether-ui-accent: light-dark\(#6482f6, #9ab7ff\)/);
+  assert.match(
+    AETHER_UI_CSS,
+    /\.aether-button\[data-variant="primary"\] \{[^}]*var\(--aether-ui-fg\) 6%[^}]*color: var\(--aether-ui-fg\)/,
+  );
+  assert.match(
+    AETHER_UI_CSS,
+    /\.aether-button\[data-variant="primary"\][^{]+:hover \{[^}]*var\(--aether-ui-fg\) 10%/,
+  );
+  assert.match(
+    AETHER_UI_CSS,
+    /\.aether-listbox-option\[aria-selected="true"\] \{[^}]*var\(--aether-ui-fg\) 7%/,
+  );
+  assert.match(
+    AETHER_UI_CSS,
+    /\.aether-input\[aria-invalid="true"\] \{ border-color: var\(--aether-ui-danger\)/,
+  );
+});
+
+function bounds(left: number, top: number, width: number, height: number): DOMRect {
+  const rect = {
+    x: left,
+    y: top,
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  };
+  return { ...rect, toJSON: () => rect };
+}
+
+test('tooltip delays on hover and focus, preserves descriptions, and can be hidden or destroyed', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { document } = rendererDom();
+  const target = document.createElement('button');
+  target.setAttribute('aria-describedby', 'existing-help');
+  document.body.append(target);
+  const tooltip = attachTooltip(document, target, { text: '保存', shortcut: '⌘S', delayMs: 50 });
+  const find = () => document.querySelector<HTMLElement>('.aether-tooltip');
+
+  target.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(49);
+  assert.equal(find(), null);
+  target.dispatchEvent(new Event('mouseleave'));
+  t.mock.timers.tick(1);
+  assert.equal(find(), null);
+
+  target.focus();
+  target.dispatchEvent(new Event('focus'));
+  t.mock.timers.tick(49);
+  assert.equal(find(), null);
+  t.mock.timers.tick(1);
+  const element = find();
+  assert.ok(element);
+  assert.equal(element.getAttribute('role'), 'tooltip');
+  assert.equal(element.querySelector('span')?.textContent, '保存');
+  const shortcut = element.querySelector('kbd');
+  assert.ok(shortcut);
+  assert.equal(shortcut.textContent, '⌘S');
+  assert.equal(shortcut.hidden, false);
+  assert.equal(element.querySelector('.aether-tooltip-arrow')?.getAttribute('aria-hidden'), 'true');
+  assert.equal(
+    target.getAttribute('aria-describedby'),
+    `existing-help ${element.getAttribute('id')}`,
+  );
+
+  target.dispatchEvent(new Event('mouseenter'));
+  target.dispatchEvent(new Event('blur'));
+  assert.equal(find(), element);
+  tooltip.update({ text: '提交', shortcut: null });
+  assert.equal(element.querySelector('span')?.textContent, '提交');
+  assert.equal(shortcut.hidden, true);
+  assert.equal(key(target, 'Escape').defaultPrevented, true);
+  assert.equal(find(), null);
+  assert.equal(target.getAttribute('aria-describedby'), 'existing-help');
+
+  target.dispatchEvent(new Event('mouseleave'));
+  target.dispatchEvent(new Event('mouseenter'));
+  tooltip.hide();
+  t.mock.timers.tick(50);
+  assert.equal(find(), null);
+  target.dispatchEvent(new Event('focus'));
+  t.mock.timers.tick(50);
+  assert.equal(find(), element);
+  target.dispatchEvent(new Event('mouseleave'));
+  assert.equal(find(), element);
+  target.dispatchEvent(new Event('blur'));
+  assert.equal(find(), null);
+  target.dispatchEvent(new Event('mouseenter'));
+  tooltip.destroy();
+  target.dispatchEvent(new Event('focus'));
+  t.mock.timers.tick(50);
+  assert.equal(find(), null);
+  assert.equal(target.getAttribute('aria-describedby'), 'existing-help');
+});
+
+test('tooltip flips, clamps, adjusts its arrow and repositions while visible', (t) => {
+  const { document, window } = rendererDom();
+  const target = document.createElement('button');
+  const portal = document.createElement('div');
+  document.body.append(target, portal);
+  let targetRect = bounds(1, 2, 12, 20);
+  t.mock.method(target, 'getBoundingClientRect', () => targetRect);
+  Object.assign(window, { innerWidth: 260, innerHeight: 150 });
+  const tooltip = attachTooltip(document, target, {
+    text: '提示',
+    delayMs: 0,
+    container: portal,
+  });
+  target.dispatchEvent(new Event('mouseenter'));
+  const element = portal.querySelector<HTMLElement>('.aether-tooltip');
+  const arrow = element?.querySelector<HTMLElement>('.aether-tooltip-arrow');
+  assert.ok(element && arrow);
+  t.mock.method(element, 'getBoundingClientRect', () => bounds(0, 0, 104, 32));
+  window.dispatchEvent(new Event('resize'));
+  assert.equal(element.getAttribute('data-side'), 'bottom');
+  assert.equal(element.style.left, '8px');
+  assert.equal(element.style.top, '30px');
+  assert.equal(arrow.style.left, '10px');
+
+  targetRect = bounds(240, 125, 18, 20);
+  window.dispatchEvent(new Event('scroll'));
+  assert.equal(element.getAttribute('data-side'), 'top');
+  assert.equal(element.style.left, '148px');
+  assert.equal(element.style.top, '85px');
+  assert.equal(arrow.style.left, '94px');
+  tooltip.update({ placement: 'right' });
+  assert.equal(element.getAttribute('data-side'), 'left');
+  assert.equal(element.style.left, '128px');
+  assert.equal(element.style.top, '110px');
+  assert.equal(arrow.style.left, '');
+  assert.equal(arrow.style.top, '22px');
+  tooltip.destroy();
+  assert.equal(portal.childElementCount, 0);
+});
+
+test('toast stack supports all tones, keyed replacement, ordered stacking, clear and destroy', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { document } = rendererDom();
+  const container = document.createElement('div');
+  document.body.append(container);
+  const manager = createToastManager(document, { container, defaultDurationMs: 30 });
+  const first = manager.show({ key: 'save', message: '保存中' });
+  const success = manager.show({ message: '完成', tone: 'success', durationMs: 0 });
+  const warning = manager.show({ message: '请检查', tone: 'warning', durationMs: 0 });
+  t.mock.timers.tick(10);
+  const message = document.createElement('strong');
+  message.textContent = '保存失败';
+  const error = manager.show({ key: 'save', message, tone: 'error', durationMs: 50 });
+  const stack = container.querySelector('.aether-toast-stack');
+  assert.ok(stack && first && success && warning && error);
+  assert.deepEqual(Array.from(stack.children), [success, warning, error]);
+  assert.equal(first.isConnected, false);
+  assert.deepEqual(
+    [first, success, warning, error].map((node) => node.getAttribute('data-tone')),
+    ['info', 'success', 'warning', 'error'],
+  );
+  assert.deepEqual(
+    [first, success, warning, error].map((node) => node.getAttribute('role')),
+    ['status', 'status', 'status', 'alert'],
+  );
+  assert.equal(
+    first.querySelector<HTMLElement>('.aether-toast-progress')?.style.animationDuration,
+    '30ms',
+  );
+  assert.equal(success.querySelector<HTMLElement>('.aether-toast-progress')?.hidden, true);
+  assert.equal(error.querySelector('strong'), message);
+  assert.equal(error.querySelector('.aether-notice-icon')?.getAttribute('aria-hidden'), 'true');
+
+  t.mock.timers.tick(20);
+  assert.equal(error.isConnected, true);
+  t.mock.timers.tick(29);
+  assert.equal(error.isConnected, true);
+  t.mock.timers.tick(1);
+  assert.equal(error.isConnected, false);
+  assert.deepEqual(Array.from(stack.children), [success, warning]);
+  manager.clear();
+  assert.equal(stack.childElementCount, 0);
+  const active = manager.show({ message: '继续', key: 'save' });
+  assert.equal(active?.parentNode, stack);
+  manager.destroy();
+  assert.equal(stack.isConnected, false);
+  assert.equal(active?.isConnected, false);
+  assert.equal(manager.show({ message: '已销毁' }), undefined);
+  t.mock.timers.tick(100);
+});
+
+test('toast stack follows the chat top right only while a toast is showing', (t) => {
+  const { document, doc, window, resizeObservers } = rendererDom();
+  const manager = createToastManager(document);
+  t.after(manager.destroy);
+  const stackRule = AETHER_UI_CSS.match(/\.aether-toast-stack\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(stackRule, /top: 52px; right: 16px;/);
+  assert.match(stackRule, /inline-size: min\(380px, calc\(100vw - 32px\)\)/);
+  assert.match(stackRule, /align-items: flex-end/);
+  assert.doesNotMatch(stackRule, /\bleft:|transform:/);
+  assert.match(stackRule, /z-index: 10002/);
+  assert.match(AETHER_UI_CSS, /\.aether-modal-scrim\s*\{[^}]*z-index: 10000/);
+
+  manager.show({ message: '主页通知', durationMs: 0 });
+  const stack = doc.body.querySelector('.aether-toast-stack');
+  assert.ok(stack);
+  const position = () => [stack.style.top, stack.style.right, stack.style.inlineSize];
+  assert.deepEqual(position(), ['', '', '']);
+  assert.equal(resizeObservers.length, 0);
+
+  const conversation = doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  conversation.rect = { ...conversation.rect, top: 30.6, width: 640, right: 908.6 };
+  doc.body.append(conversation);
+  manager.show({ message: '会话通知', durationMs: 0 });
+  assert.deepEqual(position(), ['52px', '307px', '380px']);
+  assert.equal(resizeObservers.length, 1);
+  const observer = resizeObservers[0];
+  assert.ok(observer);
+  assert.equal(observer.target, conversation);
+
+  window.innerWidth = 950;
+  window.dispatchEvent(new Event('resize'));
+  assert.deepEqual(position(), ['52px', '57px', '380px']);
+  conversation.rect = { ...conversation.rect, top: 64.6, width: 210, right: 950.4 };
+  observer.callback();
+  assert.deepEqual(position(), ['77px', '16px', '220px']);
+  conversation.rect = { ...conversation.rect, height: 0 };
+  observer.callback();
+  assert.deepEqual(position(), ['', '', '']);
+
+  conversation.rect = { ...conversation.rect, height: 300, right: 800 };
+  observer.callback();
+  assert.deepEqual(position(), ['77px', '166px', '220px']);
+  manager.clear();
+  assert.equal(observer.target, null);
+  assert.equal(stack.childElementCount, 0);
+  window.innerWidth = 1200;
+  window.dispatchEvent(new Event('resize'));
+  assert.deepEqual(position(), ['77px', '166px', '220px']);
+  manager.show({ message: '再次显示', durationMs: 0 });
+  assert.deepEqual(position(), ['77px', '416px', '220px']);
+  const lastObserver = resizeObservers.at(-1);
+  assert.equal(lastObserver?.target, conversation);
+  manager.destroy();
+  assert.equal(lastObserver?.target, null);
+  assert.equal(stack.isConnected, false);
+});
+
+test('default toast managers share a document stack and own their keys and dismissals', () => {
+  const { document, doc } = rendererDom();
+  const first = createToastManager(document);
+  const second = createToastManager(document);
+  const one = first.show({ key: 'save', message: '第一条', durationMs: 0 });
+  const two = second.show({ key: 'save', message: '第二条', durationMs: 0 });
+  const stack = doc.body.querySelector('.aether-toast-stack');
+  assert.ok(stack);
+  assert.equal(doc.querySelectorAll('.aether-toast-stack').length, 1);
+  assert.deepEqual(stack.children, [one, two]);
+
+  first.clear();
+  assert.deepEqual(stack.children, [two]);
+  first.show({ message: '另一条', durationMs: 0 });
+  first.destroy();
+  first.destroy();
+  assert.deepEqual(stack.children, [two]);
+  assert.equal(stack.isConnected, true);
+  second.clear();
+  assert.equal(stack.childElementCount, 0);
+  assert.equal(stack.isConnected, true);
+  second.destroy();
+  assert.equal(stack.isConnected, false);
+});
+
+test('toast pauses both progress and expiry on hover, resuming only the remaining time', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { document, setTime } = rendererDom();
+  const manager = createToastManager(document, { defaultDurationMs: 100 });
+  const toast = manager.show({ message: '处理中' });
+  assert.ok(toast);
+  const advance = (ms: number, time: number) => {
+    setTime(time);
+    t.mock.timers.tick(ms);
+  };
+  advance(35, 35);
+  toast.dispatchEvent(new Event('mouseenter'));
+  assert.equal(toast.getAttribute('data-paused'), '');
+  assert.match(
+    AETHER_UI_CSS,
+    /\.aether-toast\[data-paused\][^{]*\{[^}]*animation-play-state: paused/,
+  );
+  advance(200, 235);
+  assert.equal(toast.isConnected, true);
+  toast.dispatchEvent(new Event('mouseleave'));
+  assert.equal(toast.getAttribute('data-paused'), null);
+  advance(64, 299);
+  assert.equal(toast.isConnected, true);
+  advance(1, 300);
+  assert.equal(toast.isConnected, false);
+  manager.destroy();
+});
+
+test('alert renders persistent content, compact layout, accessible tones and optional actions', () => {
+  const { document } = rendererDom();
+  const action = document.createElement('button');
+  action.textContent = '重试';
+  const alert = createAlert(document, {
+    message: '网络异常',
+    title: '同步失败',
+    tone: 'error',
+    compact: true,
+    actions: [action],
+  });
+  const { element } = alert;
+  document.body.append(element);
+  const title = element.querySelector<HTMLElement>('.aether-alert-title');
+  const message = element.querySelector('.aether-alert-message');
+  const icon = element.querySelector('.aether-notice-icon');
+  assert.ok(title && message && icon);
+  assert.equal(element.getAttribute('data-compact'), '');
+  assert.equal(element.getAttribute('data-tone'), 'error');
+  assert.equal(element.getAttribute('role'), 'alert');
+  assert.equal(title.textContent, '同步失败');
+  assert.equal(title.hidden, false);
+  assert.equal(message.textContent, '网络异常');
+  assert.equal(icon.textContent, '×');
+  assert.equal(element.querySelector('.aether-alert-actions')?.firstElementChild, action);
+  assert.equal(icon.getAttribute('aria-hidden'), 'true');
+
+  alert.setTitle();
+  assert.equal(title.hidden, true);
+  alert.setTitle('同步状态');
+  assert.equal(title.hidden, false);
+  assert.equal(title.textContent, '同步状态');
+  const rich = document.createElement('strong');
+  rich.textContent = '已恢复';
+  alert.setMessage(rich);
+  assert.equal(message.firstElementChild, rich);
+  alert.setMessage('已完成');
+  assert.equal(message.childElementCount, 0);
+  assert.equal(message.textContent, '已完成');
+  for (const [tone, symbol, role] of [
+    ['info', 'ℹ', 'status'],
+    ['success', '✓', 'status'],
+    ['warning', '!', 'alert'],
+  ] as const) {
+    alert.setTone(tone);
+    assert.equal(element.getAttribute('data-tone'), tone);
+    assert.equal(element.getAttribute('role'), role);
+    assert.equal(icon.textContent, symbol);
+  }
+  assert.equal(element.parentNode, document.body);
+  const plain = createAlert(document, { message: '通知' }).element;
+  assert.equal(plain.getAttribute('data-tone'), 'info');
+  assert.equal(plain.getAttribute('data-compact'), null);
+  assert.equal(plain.querySelector('.aether-alert-actions'), null);
+  assert.equal(plain.querySelector<HTMLElement>('.aether-alert-title')?.hidden, true);
+});
+
+test('modal assembles sections, traps keyboard focus and restores the trigger on dismissal', () => {
+  const { document } = rendererDom();
+  const opener = document.createElement('button');
+  const body = document.createElement('p');
+  body.textContent = '确认设置内容';
+  const action = document.createElement('button');
+  action.textContent = '保存';
+  action.tabIndex = 0;
+  document.body.append(opener);
+  opener.focus();
+  let closes = 0;
+  const modal = createModal(document, {
+    title: '设置',
+    subtitle: '账户',
+    body,
+    footer: [action],
+    onClose: () => closes++,
+  });
+  const { root, dialog } = modal;
+  const heading = dialog.querySelector('.aether-modal-title');
+  const subtitle = dialog.querySelector('.aether-modal-subtitle');
+  const close = dialog.querySelector<HTMLButtonElement>('.aether-modal-close');
+  assert.ok(heading && subtitle && close);
+  close.tabIndex = 0;
+  assert.equal(root.hidden, true);
+  assert.equal(modal.isOpen(), false);
+  assert.equal(dialog.getAttribute('role'), 'dialog');
+  assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(dialog.getAttribute('aria-labelledby'), heading.getAttribute('id'));
+  assert.equal(dialog.getAttribute('aria-describedby'), subtitle.getAttribute('id'));
+  assert.equal(subtitle.textContent, '账户');
+  assert.equal(dialog.querySelector('.aether-modal-body')?.firstElementChild, body);
+  assert.equal(dialog.querySelector('.aether-modal-footer')?.firstElementChild, action);
+  assert.equal(close.getAttribute('aria-label'), '关闭');
+
+  modal.open();
+  modal.open();
+  assert.equal(modal.isOpen(), true);
+  assert.equal(root.hidden, false);
+  assert.equal(document.activeElement, dialog);
+  assert.equal(key(document, 'Tab').defaultPrevented, true);
+  assert.equal(document.activeElement, close);
+  assert.equal(key(document, 'Tab', { shiftKey: true }).defaultPrevented, true);
+  assert.equal(document.activeElement, action);
+  modal.setTitle('更新设置');
+  assert.equal(heading.textContent, '更新设置');
+
+  const insideClick = new Event('click', { bubbles: true });
+  Object.defineProperty(insideClick, 'target', { value: dialog });
+  root.dispatchEvent(insideClick);
+  assert.equal(modal.isOpen(), true);
+  assert.equal(key(document, 'Escape', { isComposing: true }).defaultPrevented, false);
+  assert.equal(modal.isOpen(), true);
+  assert.equal(key(document, 'Escape').defaultPrevented, true);
+  assert.equal(modal.isOpen(), false);
+  assert.equal(root.isConnected, false);
+  assert.equal(document.activeElement, opener);
+  assert.equal(key(document, 'Escape').defaultPrevented, false);
+
+  modal.open();
+  root.click();
+  assert.equal(modal.isOpen(), false);
+  assert.equal(document.activeElement, opener);
+  modal.open();
+  close.click();
+  assert.equal(document.activeElement, opener);
+  modal.close();
+  assert.equal(closes, 3);
+});
+
+test('popconfirm positions its warning card, ignores inside pointer events and dismisses on Escape or outside', (t) => {
+  const { document, doc, window, pointer } = rendererDom();
+  const anchor = doc.createElement('button');
+  const outside = doc.createElement('button');
+  doc.body.append(anchor, outside);
+  const anchorElement = document.querySelector('button');
+  assert.ok(anchorElement);
+  let anchorRect = bounds(235, 142, 20, 10);
+  t.mock.method(anchorElement, 'getBoundingClientRect', () => anchorRect);
+  Object.assign(window, { innerWidth: 260, innerHeight: 160 });
+  const create = () =>
+    createPopConfirm(document, {
+      anchor: anchorElement,
+      title: '继续操作？',
+      description: '此操作会更新项目。',
+      onConfirm: () => assert.fail('confirmation was not requested'),
+    });
+  const { element } = create();
+  const arrow = element.querySelector<HTMLElement>('.aether-popconfirm-arrow');
+  const title = element.querySelector('.aether-popconfirm-title');
+  const description = element.querySelector('.aether-popconfirm-description');
+  const cancel = element.querySelector('button');
+  assert.ok(arrow && cancel);
+  t.mock.method(element, 'getBoundingClientRect', () => bounds(0, 0, 130, 72));
+  window.dispatchEvent(new Event('resize'));
+  assert.equal(element.getAttribute('data-tone'), 'warning');
+  assert.equal(element.getAttribute('role'), 'dialog');
+  assert.equal(element.getAttribute('aria-labelledby'), title?.getAttribute('id'));
+  assert.equal(element.getAttribute('aria-describedby'), description?.getAttribute('id'));
+  assert.equal(title?.textContent, '继续操作？');
+  assert.equal(description?.textContent, '此操作会更新项目。');
+  assert.equal(document.activeElement, cancel);
+  assert.equal(arrow.getAttribute('aria-hidden'), 'true');
+  assert.equal(element.getAttribute('data-side'), 'top');
+  assert.equal(element.style.left, '122px');
+  assert.equal(element.style.top, '62px');
+  assert.equal(arrow.style.left, '120px');
+
+  anchorRect = bounds(1, 5, 10, 20);
+  window.dispatchEvent(new Event('scroll'));
+  assert.equal(element.getAttribute('data-side'), 'bottom');
+  assert.equal(element.style.left, '8px');
+  assert.equal(element.style.top, '33px');
+  assert.equal(arrow.style.left, '10px');
+  pointer(anchor, 'pointerdown');
+  const card = doc.querySelector('.aether-popconfirm');
+  assert.ok(card);
+  pointer(card, 'pointerdown');
+  assert.equal(element.isConnected, true);
+  assert.equal(key(document, 'Escape').defaultPrevented, true);
+  assert.equal(element.isConnected, false);
+  assert.equal(document.activeElement, anchorElement);
+
+  const second = create();
+  outside.focus();
+  pointer(outside, 'pointerdown');
+  assert.equal(second.element.isConnected, false);
+  assert.equal(doc.activeElement, outside);
+  assert.equal(key(document, 'Escape').defaultPrevented, false);
+
+  const third = create();
+  third.element.querySelector('button')?.click();
+  assert.equal(third.element.isConnected, false);
+  assert.equal(document.activeElement, anchorElement);
+});
+
+test('popconfirm blocks duplicate async confirmation, recovers from rejection and closes on success', async () => {
+  const { document } = rendererDom();
+  const anchor = document.createElement('button');
+  document.body.append(anchor);
+  let calls = 0;
+  let finish: () => void = () => assert.fail('no pending confirmation');
+  let reject: (error: Error) => void = () => assert.fail('no pending confirmation');
+  const pop = createPopConfirm(document, {
+    anchor,
+    title: '删除项目？',
+    tone: 'danger',
+    placement: 'top',
+    confirmLabel: '删除',
+    cancelLabel: '保留',
+    onConfirm() {
+      calls++;
+      return new Promise<void>((resolve, failed) => {
+        finish = resolve;
+        reject = failed;
+      });
+    },
+  });
+  const [cancel, confirm] = pop.element.querySelectorAll('button');
+  const error = pop.element.querySelector<HTMLElement>('[role="alert"]');
+  assert.ok(cancel && confirm && error);
+  assert.equal(error.matches('.aether-field-error'), true);
+  assert.equal(pop.element.getAttribute('data-tone'), 'danger');
+  assert.equal(cancel.innerText, '保留');
+  assert.equal(confirm.innerText, '删除');
+  assert.equal(confirm.getAttribute('data-variant'), 'danger');
+  assert.equal(error.hidden, true);
+  confirm.click();
+  assert.equal(confirm.getAttribute('aria-busy'), 'true');
+  confirm.click();
+  assert.equal(calls, 1);
+  reject(new Error('request failed'));
+  await Promise.resolve();
+  assert.equal(confirm.getAttribute('aria-busy'), null);
+  assert.equal(error.hidden, false);
+  assert.equal(pop.element.isConnected, true);
+  confirm.click();
+  assert.equal(error.hidden, true);
+  assert.equal(calls, 2);
+  finish();
+  await Promise.resolve();
+  assert.equal(confirm.getAttribute('aria-busy'), null);
+  assert.equal(pop.element.isConnected, false);
+  assert.equal(document.activeElement, anchor);
+  pop.close();
 });

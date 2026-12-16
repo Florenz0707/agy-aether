@@ -12,10 +12,13 @@ import type { RendererContext } from './index.ts';
 import {
   createButton,
   createCheckbox,
+  createFieldError,
   createInput,
   createSelect,
   type ButtonOptions,
   type InputOptions,
+  type NoticeTone,
+  type PopConfirmOptions,
   type UiOption,
 } from './ui-kit.ts';
 
@@ -24,13 +27,15 @@ export function createSubagentSettings({
   bridge,
   signal,
   report,
+  confirmAction,
   targetInput,
   writeTarget,
 }: {
   doc: Document;
   bridge: RendererContext['bridge'];
   signal: AbortSignal;
-  report: (message: string) => void;
+  report: (message: string, tone?: NoticeTone) => void;
+  confirmAction: (options: Omit<PopConfirmOptions, 'container'>) => void;
   targetInput: HTMLInputElement;
   writeTarget: (value: string) => void;
 }) {
@@ -135,7 +140,7 @@ export function createSubagentSettings({
         claudeStatus.textContent = backendText('Claude CLI', result.claude);
         renderTargets();
       })
-      .catch(() => report('无法检测本机 CLI。'));
+      .catch(() => report('无法检测本机 CLI。', 'error'));
   }
 
   function loadWakeupStatus() {
@@ -162,6 +167,10 @@ export function createSubagentSettings({
   const cards = element('div', '', 'aether-settings-provider-list');
   const form = element('form', '', 'aether-settings-details');
   form.hidden = true;
+  form.noValidate = true;
+  const formError = createFieldError(doc);
+  const clearFormError = () => formError.setMessage();
+  form.addEventListener('input', clearFormError, { signal });
 
   function field(label: string, control: HTMLElement) {
     const row = element('div', '', 'aether-settings-row');
@@ -185,13 +194,18 @@ export function createSubagentSettings({
     ariaLabel: '供应商协议',
     options: DIRECT_API_PROTOCOLS.map((value) => ({ value, label: value })),
     value: 'openai',
+    onChange: clearFormError,
     signal,
   });
   field('供应商协议', protocol.element);
   const baseUrl = input('Base URL', 'url');
   const models = input('模型（以逗号分隔）');
   const defaultModel = input('供应商默认模型');
-  const enabled = createCheckbox(doc, { ariaLabel: '启用此供应商', signal });
+  const enabled = createCheckbox(doc, {
+    ariaLabel: '启用此供应商',
+    onChange: clearFormError,
+    signal,
+  });
   field('启用此供应商', enabled.element);
   const key = input('API 密钥', 'password');
   key.setAttribute('autocomplete', 'new-password');
@@ -200,6 +214,7 @@ export function createSubagentSettings({
     ariaLabel: '清除已保存的密钥',
     signal,
     onChange(checked) {
+      clearFormError();
       if (checked) clearSecret();
       key.disabled = checked;
     },
@@ -222,7 +237,7 @@ export function createSubagentSettings({
   );
   const actions = element('div', '', 'aether-settings-actions');
   actions.append(save.element, cancel.element);
-  form.append(actions);
+  form.append(formError.element, actions);
   form.addEventListener(
     'submit',
     (event) => {
@@ -246,6 +261,7 @@ export function createSubagentSettings({
 
   function edit(provider?: DirectApiProvider) {
     if (busy) return;
+    clearFormError();
     editingId = provider?.id;
     formTitle.textContent = provider ? '编辑供应商' : '新增供应商';
     id.value = provider?.id ?? '';
@@ -298,15 +314,28 @@ export function createSubagentSettings({
       const remove = action(
         '删除',
         () => {
-          void mutate(
-            remove,
-            () => bridge.call('subagents:deleteProvider', { id: provider.id }),
-            '无法删除供应商。',
-            (result) => {
-              if (editingId === provider.id) closeEditor();
-              renderProviders(result);
-            },
-          );
+          if (busy) return;
+          confirmAction({
+            anchor: remove.element,
+            title: `删除供应商「${provider.name}」？`,
+            description: '关联密钥也将一并安全清除。',
+            confirmLabel: '确认删除',
+            tone: 'danger',
+            onConfirm: () =>
+              mutate(
+                remove,
+                () => bridge.call('subagents:deleteProvider', { id: provider.id }),
+                '无法删除供应商。',
+                (result) => {
+                  if (editingId === provider.id) closeEditor();
+                  renderProviders(result);
+                  report('已删除供应商。', 'success');
+                },
+                () => {
+                  throw new Error('无法删除供应商。');
+                },
+              ),
+          });
         },
         'danger',
       );
@@ -335,6 +364,7 @@ export function createSubagentSettings({
     request: () => Promise<T>,
     error: string,
     onResult: (value: T) => void,
+    onError: (message: string) => void = (message) => report(message, 'error'),
   ) {
     if (busy || signal.aborted) return;
     busy = true;
@@ -345,7 +375,7 @@ export function createSubagentSettings({
       const value = await request();
       if (!signal.aborted) onResult(value);
     } catch {
-      report(error);
+      if (!signal.aborted) onError(error);
     } finally {
       busy = false;
       button.setLoading(false);
@@ -381,9 +411,10 @@ export function createSubagentSettings({
       ...(clearApiKey ? { clearApiKey: true } : {}),
     };
     if (!isProviderMetadata(data) || !isApiKey(apiKey) || (clearApiKey && apiKey)) {
-      report('请检查供应商 ID、地址、模型或密钥格式。');
+      formError.setMessage('请检查供应商 ID、地址、模型或密钥格式。');
       return;
     }
+    clearFormError();
     clearSecret();
     void mutate(
       save,
@@ -397,6 +428,9 @@ export function createSubagentSettings({
         closeEditor();
         renderProviders(next);
       },
+      (message) => {
+        if (!form.hidden) formError.setMessage(message);
+      },
     );
   }
 
@@ -404,7 +438,8 @@ export function createSubagentSettings({
   targetInput.addEventListener(
     'change',
     () => {
-      if (!parseTarget(targetInput.value.trim())) report('请输入 后端::模型 格式的默认目标。');
+      if (!parseTarget(targetInput.value.trim()))
+        report('请输入 后端::模型 格式的默认目标。', 'warning');
       syncSelector();
     },
     { signal },

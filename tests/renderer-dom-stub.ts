@@ -4,6 +4,7 @@ class DomNode extends EventTarget {
   document?: DomDocument;
   attributes = new Map<string, string>();
   shadowRoot?: DomNode;
+  declare host?: DomNode;
   data = '';
   textContent = '';
   value = '';
@@ -51,7 +52,10 @@ class DomNode extends EventTarget {
     order: '',
     position: '',
     insetInlineEnd: '',
+    inlineSize: '',
     left: '',
+    top: '',
+    right: '',
     bottom: '',
     transform: '',
     height: '',
@@ -71,6 +75,10 @@ class DomNode extends EventTarget {
     super();
     this.tag = tag;
     this.nodeType = nodeType;
+  }
+
+  get ownerDocument() {
+    return this.document;
   }
 
   get parentElement(): DomNode | null {
@@ -104,7 +112,11 @@ class DomNode extends EventTarget {
   }
 
   get isConnected(): boolean {
-    return this.nodeType === 9 || this.parentNode?.isConnected === true;
+    return this.nodeType === 9 || (this.parentNode ?? this.host)?.isConnected === true;
+  }
+
+  getRootNode(): DomNode {
+    return this.parentNode?.getRootNode() ?? this;
   }
 
   get innerText(): string {
@@ -181,6 +193,10 @@ class DomNode extends EventTarget {
     return this.attributes.get(name) ?? null;
   }
 
+  hasAttribute(name: string) {
+    return this.getAttribute(name) !== null;
+  }
+
   removeAttribute(name: string) {
     this.attributes.delete(name);
   }
@@ -200,12 +216,13 @@ class DomNode extends EventTarget {
       if (main === ':disabled') return this.disabled;
       if (main === '[hidden]') return this.hidden || this.attributes.has('hidden');
       for (const [, attribute, op, wanted, caseFlag] of main.matchAll(
-        /\[([\w-]+)(?:(\*=|=)['"]([^'"]*)['"]( i)?)?\]/g,
+        /\[([\w-]+)(?:(\*=|\$=|=)['"]([^'"]*)['"]( i)?)?\]/g,
       )) {
         if (!attribute) continue;
         const value = attribute === 'class' ? this.className : this.getAttribute(attribute);
         if (value === null) return false;
         if (op === '*=' && !value.includes(wanted ?? '')) return false;
+        if (op === '$=' && !value.endsWith(wanted ?? '')) return false;
         if (
           op === '=' &&
           (caseFlag ? value.toLowerCase() !== wanted?.toLowerCase() : value !== wanted)
@@ -274,6 +291,10 @@ class DomDocument extends EventTarget {
     this.documentElement.append(this.body);
   }
 
+  getElementById(id: string) {
+    return this.root.querySelector(`#${id}`);
+  }
+
   querySelector(selector: string) {
     return this.root.querySelector(selector);
   }
@@ -295,7 +316,7 @@ class DomDocument extends EventTarget {
         attachShadow: () => {
           const root = new DomNode('#shadow', 11);
           root.document = this;
-          root.parentNode = node;
+          root.host = node;
           node.shadowRoot = root;
           return root;
         },
@@ -368,17 +389,20 @@ export function rendererDom({
   class Observer {
     active = false;
     options?: MutationObserverInit;
+    readonly targets = new Set<Node>();
     pending: MutationRecord[] = [];
     readonly callback: (records: MutationRecord[]) => void;
     constructor(callback: (records: MutationRecord[]) => void) {
       this.callback = callback;
       observers.push(this);
     }
-    observe(_target: Node, options: MutationObserverInit) {
+    observe(target: Node, options: MutationObserverInit) {
+      this.targets.add(target);
       this.active = true;
       this.options = options;
     }
     disconnect() {
+      this.targets.clear();
       this.active = false;
       this.pending = [];
     }

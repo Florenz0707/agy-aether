@@ -8,6 +8,11 @@ test('sanitizeConfig falls back safely on invalid or empty input', () => {
   assert.deepEqual(sanitizeConfig('invalid'), DEFAULT_CONFIG);
 });
 
+test('accepts en in config files as an alias for the native locale', () => {
+  assert.equal(sanitizeConfig({ locale: 'en' }).locale, 'native');
+  assert.equal(sanitizeConfig({ locale: 'native' }).locale, 'native');
+});
+
 test('sanitizeConfig clamps numeric ranges and filters unknown enums', () => {
   const result = sanitizeConfig({
     locale: 'unknown',

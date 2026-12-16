@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Aether Logo">
+  <defs>
+    <linearGradient id="aether-bg" x1="12%" y1="8%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="#6482f6" stop-opacity="0.14" />
+      <stop offset="55%" stop-color="#43d9c8" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#a882ff" stop-opacity="0.16" />
+    </linearGradient>
+    <linearGradient id="aether-border" x1="12%" y1="8%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="#6482f6" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#a882ff" stop-opacity="0.28" />
+    </linearGradient>
+    <linearGradient id="aether-arch" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#6482f6" />
+      <stop offset="100%" stop-color="#43d9c8" />
+    </linearGradient>
+    <linearGradient id="aether-orb" x1="20%" y1="15%" x2="80%" y2="85%">
+      <stop offset="0%" stop-color="#b794ff" />
+      <stop offset="100%" stop-color="#8b6ef6" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#aether-bg)" stroke="url(#aether-border)" stroke-width="2" />
+  <g transform="translate(16 16) scale(4)">
+    <path
+      d="M5.5 19 C7.5 13.2 9.6 8.4 12 4.5 C14.4 8.4 16.5 13.2 18.5 19"
+      fill="none"
+      stroke="url(#aether-arch)"
+      stroke-width="2.1"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="12" cy="15.4" r="2.3" fill="url(#aether-orb)" />
+  </g>
+</svg>

@@ -32,6 +32,7 @@ export function resolvePaths(env = process.env, home = homedir(), platform = pro
     providers: join(dataDir, 'providers.json'),
     secrets: join(dataDir, 'secrets.json'),
     workersDir: join(dataDir, 'workers'),
+    mcpLog: join(dataDir, 'mcp-diagnostics.log'),
     wakeupDir: join(dataDir, 'wakeup'),
     partitions: join(dataDir, 'project-partitions.json'),
     quotaCache: join(dataDir, 'quota-cache.json'),
