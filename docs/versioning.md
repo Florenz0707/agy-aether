@@ -33,7 +33,7 @@
   - `docs`、`test`、`chore`、`build`、`ci`、`style`、`revert`：文档、测试、工程杂项、构建、回滚等。
 - **破坏性变更（Breaking Change）**：满足以下任一条件即视为破坏性变更：
   1. `<type>` 或 `<type>(<scope>)` 后紧跟 `!`（例如 `feat(config)!:`、`refactor!:`）；
-  2. 提交页脚包含以 `BREAKING CHANGE:` 开头的说明。
+  2. 提交正文或页脚包含以 `BREAKING CHANGE:` 或 `BREAKING-CHANGE:` 开头的说明。
   - 典型破坏性场景：不向后兼容的配置 Schema 变更、公共 MCP 工具名称/必填参数变更、插件目录结构或桥接协议不兼容变更。
 - **合并提交处理**：`merge: <branch> into <target>` 不参与定级；推导版本号时只检查被合入的非 merge 提交。
 
@@ -41,7 +41,7 @@
 
 ## 3. 版本号自动推导矩阵
 
-设 `main` 分支上最新正式标签为 `vX.Y.Z`（通过 `git describe --tags --abbrev=0 main` 获取），检查范围 `git log vX.Y.Z..HEAD --no-merges` 内所有提交，按优先级 **`BREAKING > feat > fix/perf/other`** 取最高级别，且单次发布仅递增 1 步（多条 `feat` 合并计为一次 `MINOR` 递增，不累加跳号）：
+设 `main` 分支上最近可达的正式标签为 `vX.Y.Z`。自动定版从 Git 标签中筛选正式版本，再用 `git describe` 查找基线；也可用 `--from-tag vX.Y.Z` 显式指定已有的正式标签。脚本检查 `git log vX.Y.Z..HEAD --no-merges` 中的提交，按优先级 **`BREAKING > feat > fix/perf/other`** 取最高级别，单次只递增一步。多条 `feat` 合计递增一次 `MINOR`。
 
 | 当前阶段                      | 周期内最高变更级别                               | 自动推导的目标版本 | 说明                                                     |
 | :---------------------------- | :----------------------------------------------- | :----------------- | :------------------------------------------------------- |
@@ -56,7 +56,8 @@
 
 1. **晋升 `v1.0.0`**：仅当用户明确宣布 API/配置/核心体验稳定并指令发布 `v1.0.0` 时，才从 `0.x` 跃迁至 `1.0.0`。
 2. **纯非代码周期**：若 `vX.Y.Z..HEAD` 仅含 `docs` / `test` / `chore` / `ci` / `style` 且无用户侧产物变化，默认不单独发版；如确需发版，按 `PATCH` 递增。
-3. **预发布后缀（按需）**：仅当用户明确要求预发布时，在自动推导出的目标版本后附加 `-alpha.N` / `-beta.N` / `-rc.N`（同一目标版本下 `N` 从 `1` 递增）；正式发版时去掉预发布后缀。
+3. **预发布后缀（按需）**：用 `--pre alpha|beta|rc` 在自动推导出的目标版本后附加预发布后缀。同一目标版本、同一渠道从 `1` 开始，已有标签时取最大序号加一。
+4. **无提交周期**：基线到 `HEAD` 没有非合并提交时，脚本停止定版。
 
 ---
 
@@ -73,18 +74,17 @@
 
 ### 标准发版流程（须获用户明确授权）
 
-1. 检查基线标签与待发布提交：
+1. 在完整的本地 Git 历史中检查基线、提交分类统计和推导结果。可省略 `--json` 查看文本摘要。
    ```bash
-   git describe --tags --abbrev=0 main
-   git log <last-tag>..HEAD --no-merges --format="%h %s%n%b"
+   pnpm run release:check --json
    ```
-2. 按第 3 节矩阵自动推导唯一目标版本号 `X.Y.Z`，并向用户说明推导依据。
-3. 同步更新 3 处版本真源与 `CHANGE.md`。
-4. 执行完整门禁验证：`pnpm run typecheck && pnpm run lint && pnpm test && pre-commit run --all-files`。
-5. 提交发布记录（`chore(release): vX.Y.Z`）、合并至 `main` 并打附注标签：
+2. 确认推导结果后执行 `pnpm run release:prepare`。脚本更新三处版本声明，将 `[Unreleased]` 的内容归档并复位，缺少待归档条目时退出。可用 `--date YYYY-MM-DD` 指定日志日期。脚本结束时仅输出建议的 Git 命令。
+3. 执行完整门禁验证。需要本地发行包时，运行 `pnpm run release:pack`，输出路径默认为 `release-dist/`。
    ```bash
-   git tag -a vX.Y.Z -m "Release vX.Y.Z"
+   pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm test
+   pre-commit run --all-files
    ```
+4. 审核差异后提交发布记录（`chore(release): vX.Y.Z`），合并至 `main`，在发布提交上创建附注标签并推送。GitHub Actions 会校验标签、版本声明与变更日志，通过 Linux 和 macOS 门禁后创建 GitHub Release，上传两个压缩包和 `SHA256SUMS.txt`。预发布标签生成 GitHub 预发布版本，正式标签生成最新版本。
 
 ---
 

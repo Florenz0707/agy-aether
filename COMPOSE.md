@@ -82,6 +82,14 @@ node dist/sidecar/main.mjs
 | `pnpm run doctor`                             | 已就绪 | 检查 Node 版本、MCP/Hook 产物、供应商与 Keychain、Codex/Claude CLI、CDP 调试端口连通性、数据目录与冲突插件状态                                           |
 | `pnpm run uninstall:local` / `./uninstall.sh` | 已就绪 | 从 `~/.gemini/config/plugins/agy-aether` 安全卸载插件（默认保留个人数据目录，支持 `--purge-data` 与 `--purge-launcher`，绝不触碰旧插件）                 |
 
+### 3.3 发行包安装与本地打包
+
+从 GitHub Release 下载 `.tar.gz` 或 `.zip`，以及同批次的 `SHA256SUMS.txt`。在下载目录运行 `shasum -a 256 -c SHA256SUMS.txt`（macOS）或 `sha256sum -c SHA256SUMS.txt`（Linux），确认所下载压缩包的校验结果为 `OK`。只下载一种格式时，校验工具也会报告另一份压缩包缺失。
+
+解压后进入 `agy-aether-<tag>/`，运行 `./install.sh` 安装，重启 Antigravity 生效。发行包已包含构建产物。安装和卸载脚本优先使用 Node.js 22.13 或更高版本，macOS 上也可回退使用 Antigravity 自带的运行时。使用 `./uninstall.sh --help` 查看卸载选项。
+
+开发者可运行 `pnpm run release:pack` 在本地构建两个压缩包和校验文件，默认输出到 `release-dist/`。已构建时可运行 `node scripts/package-release.mjs --out <目录>`。自动定版和标签发布流程见 [版本号与发布规范](docs/versioning.md)。
+
 ---
 
 ## 4. 在 Antigravity 中启用与切换方式（macOS）
