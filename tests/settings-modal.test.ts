@@ -609,6 +609,7 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
     ['Token 速率', 'showSpeed'],
     ['缓存命中率', 'showCacheHit'],
     ['显示每轮回复指标', 'showTurnFooter'],
+    ['回复顶部耗时与工具明细', 'showTurnTiming'],
   ] as const) {
     const control = f.control(label);
     assert.equal(checked(control), true);
@@ -652,6 +653,101 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
   await flush();
   assert.equal(loading(reload), null);
   assert.match(f.root().innerText, /无法刷新配额/);
+});
+
+test('edits telemetry presentation, validates quota appearance inline and resets both settings together', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('遥测与仪表盘');
+  f.reply(EMPTY_QUOTA);
+  await flush();
+  const config = structuredClone(state.config);
+
+  for (const [label, key] of [
+    ['Token 总量', 'tokens'],
+    ['缓存命中率', 'cacheHit'],
+    ['耗时', 'duration'],
+    ['实际模型', 'model'],
+    ['子智能体消耗', 'subagent'],
+  ] as const) {
+    const field = f.control(label, '[role="checkbox"]');
+    assert.equal(checked(field), true);
+    field.click();
+    f.assertRequest('config:patch', { telemetry: { turnFooterFields: { [key]: false } } });
+    config.telemetry.turnFooterFields[key] = false;
+    f.reply(structuredClone(config));
+    await flush();
+    assert.equal(checked(field), false);
+  }
+  f.choose('Token 计数单位', '万 / 亿');
+  f.assertRequest('config:patch', { telemetry: { tokenUnit: 'zh' } });
+  config.telemetry.tokenUnit = 'zh';
+  f.reply(structuredClone(config));
+  f.choose('聊天栏指标配色', '静谧灰');
+  f.assertRequest('config:patch', { telemetry: { indicatorTone: 'muted' } });
+  config.telemetry.indicatorTone = 'muted';
+  f.reply(structuredClone(config));
+  await flush();
+  f.modal.update({ ...state, config });
+  assert.equal(f.choices('Token 计数单位').find(checked)?.textContent, '万 / 亿');
+
+  const card = f.root().querySelector('[data-aether-ui="telemetry-quota-appearance"]');
+  assert.ok(card);
+  const error = card.querySelector('.aether-field-error');
+  assert.ok(error?.hidden);
+  const warning = f.control('预警阈值（%）', 'input');
+  const healthy = f.control('健康阈值（%）', 'input');
+  const color = f.control('健康颜色', 'input');
+  const swatch = card.querySelector('[data-aether-ui="quota-color-preview"]');
+  assert.ok(swatch);
+  assert.equal(healthy.value, '75');
+  assert.equal(warning.value, '35');
+  warning.value = '90';
+  const before = f.requests.length;
+  f.click('保存阈值与色阶');
+  assert.equal(f.requests.length, before);
+  assert.match(error.textContent, /告急 < 预警 < 健康/);
+  healthy.value = '101';
+  f.click('保存阈值与色阶');
+  assert.equal(f.requests.length, before);
+  assert.match(error.textContent, /0 到 100/);
+  healthy.value = '95';
+  color.value = 'red';
+  color.dispatchEvent(new Event('input'));
+  f.click('保存阈值与色阶');
+  assert.equal(f.requests.length, before);
+  assert.match(error.textContent, /#RRGGBB/);
+  assert.equal(f.doc.querySelector('.aether-toast[data-tone="error"]'), null);
+  color.value = '#ABCDEF';
+  color.dispatchEvent(new Event('input'));
+  assert.equal(swatch.style.background, '#abcdef');
+  f.click('保存阈值与色阶');
+  config.telemetry.quotaThresholds = { healthy: 95, warning: 90, critical: 15 };
+  config.telemetry.quotaColors.healthy = '#abcdef';
+  f.assertRequest('config:patch', {
+    telemetry: {
+      quotaThresholds: config.telemetry.quotaThresholds,
+      quotaColors: { healthy: '#abcdef' },
+    },
+  });
+  f.reply(structuredClone(config));
+  await flush();
+  assert.equal(error.hidden, true);
+  assert.equal(color.value, '#abcdef');
+
+  f.click('恢复默认配色与阈值');
+  assert.ok(f.root().querySelector('.aether-popconfirm'));
+  f.click('恢复默认');
+  const { quotaThresholds, quotaColors } = state.config.telemetry;
+  f.assertRequest('config:patch', { telemetry: { quotaThresholds, quotaColors } });
+  f.reply({ ...config, telemetry: { ...config.telemetry, quotaThresholds, quotaColors } });
+  await flush();
+  assert.equal(healthy.value, '75');
+  assert.equal(warning.value, '35');
+  assert.equal(color.value, '');
+  assert.equal(swatch.style.background, '');
 });
 
 test('keeps refreshed quota when the initial status reply arrives late', async (t) => {

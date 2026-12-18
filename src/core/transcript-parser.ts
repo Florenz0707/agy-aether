@@ -7,6 +7,7 @@ import {
   type ContextCategory,
   type TelemetrySnapshot,
   type TurnMetrics,
+  type TurnToolCall,
 } from '../shared/telemetry.ts';
 import { createConversationDbReader, type ConversationDb } from './conversation-db.ts';
 
@@ -18,16 +19,28 @@ const LATEST_SCAN_MS = 5_000;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 type Tokens = Pick<TurnMetrics, 'inputTokens' | 'cacheReadTokens' | 'outputTokens'>;
+type ToolDetails = Omit<TurnToolCall, 'name' | 'status'> & {
+  id: string;
+  name: string;
+  status: TurnToolCall['status'] | null;
+};
+
 type Turn = Tokens & {
   stepIndex: number | null;
   startedAt: number | null;
   endedAt: number | null;
   explicitDuration: number | null;
   toolCalls: number;
+  model: string | null;
+  ttftMs: number | null;
+  tools: ToolDetails[];
+  toolPositions: Map<string, number>;
   subagentTokens: number;
   currentTokens: number;
   toolTokens: number;
 };
+
+const transcriptTools = new WeakMap<TelemetrySnapshot, Map<number | null, ToolDetails[]>>();
 
 const zeroTokens = { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
 
@@ -122,14 +135,132 @@ function contextCategories(
   ];
 }
 
+function nonempty(value: unknown) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function measurement(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : amount(value);
+}
+
+function toolStatus(value: unknown, error: unknown): ToolDetails['status'] {
+  if (error === true || nonempty(error) || isRecord(error)) return 'error';
+  const status = nonempty(value)
+    .toLowerCase()
+    .replace(/^(?:tool_call_|step_)?status_/, '');
+  if (/^(?:done|completed?|success|succeeded|finished)$/.test(status)) return 'done';
+  if (/^(?:error|failed|failure|cancelled|canceled|timed_out)$/.test(status)) return 'error';
+  if (/^(?:running|pending|in_progress|started|queued)$/.test(status)) return 'running';
+  return null;
+}
+
+const visibleArgumentNames = new Set([
+  'path',
+  'paths',
+  'file',
+  'files',
+  'file_path',
+  'directory',
+  'target',
+  'command',
+  'cmd',
+  'args',
+  'query',
+  'pattern',
+  'url',
+  'method',
+  'limit',
+  'offset',
+]);
+
+function summarizeArgs(raw: unknown): string | null {
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return null;
+    if (raw.length > 16_384) return '参数值已隐藏';
+    try {
+      raw = JSON.parse(raw) as unknown;
+    } catch {
+      return '参数值已隐藏';
+    }
+  }
+  if (!isRecord(raw)) return raw == null ? null : '参数值已隐藏';
+  const keys = Object.keys(raw);
+  if (!keys.length) return null;
+  // Argument values and arbitrary property names can contain credentials or private content.
+  const known = keys.filter((key) => visibleArgumentNames.has(key)).join('、');
+  return known ? `参数：${known}（值已隐藏）`.slice(0, 120) : '参数值已隐藏';
+}
+
+function mergeTool(primary: ToolDetails, other: ToolDetails): ToolDetails {
+  return {
+    id: primary.id || other.id,
+    name: primary.name || other.name,
+    status: primary.status ?? other.status,
+    durationMs: primary.durationMs ?? other.durationMs,
+    summary:
+      primary.summary === '参数值已隐藏' && other.summary
+        ? other.summary
+        : (primary.summary ?? other.summary),
+  };
+}
+
+function addTool(turn: Turn, tool: ToolDetails) {
+  const index = tool.id ? turn.toolPositions.get(tool.id) : undefined;
+  const previous = index === undefined ? undefined : turn.tools[index];
+  if (index !== undefined && previous) {
+    const latest = {
+      ...tool,
+      status:
+        tool.status === 'running' && previous.status && previous.status !== 'running'
+          ? previous.status
+          : tool.status,
+    };
+    turn.tools[index] = mergeTool(latest, previous);
+  } else {
+    if (tool.id) turn.toolPositions.set(tool.id, turn.tools.length);
+    turn.tools.push(tool);
+  }
+}
+
+function publicTools(tools: ToolDetails[]): TurnToolCall[] {
+  return tools.map(({ name, status, durationMs, summary }) => ({
+    name: name || '工具',
+    status: status ?? (durationMs === null ? 'running' : 'done'),
+    durationMs,
+    summary,
+  }));
+}
+
 function toolUsage(row: Record<string, unknown>) {
   const calls = Array.isArray(row.tool_calls) ? row.tool_calls : [];
   let subagentTokens = 0;
   let toolTokens = 0;
+  const tools: ToolDetails[] = [];
   for (const call of calls) {
     if (!isRecord(call)) continue;
     const details = isRecord(call.function) ? call.function : call;
-    toolTokens += estimateText(details.arguments ?? call.output);
+    const args = details.arguments ?? call.args ?? call.tool_args ?? call.parameters;
+    toolTokens += estimateText(args ?? call.output);
+    const id = nonempty(call.id ?? call.tool_call_id ?? call.toolCallId);
+    const name = nonempty(details.name ?? call.tool_name ?? call.toolName);
+    const result = isRecord(call.result) ? call.result : undefined;
+    const durationMs =
+      measurement(call.duration_ms ?? call.durationMs ?? result?.duration_ms) ??
+      elapsed(
+        timestamp(call.started_at ?? call.created_at),
+        timestamp(call.completed_at ?? call.finished_at ?? call.ended_at),
+      );
+    if (name || id) {
+      tools.push({
+        id,
+        name,
+        durationMs,
+        status:
+          toolStatus(call.status ?? result?.status, call.error ?? result?.error) ??
+          (durationMs !== null || call.result != null || call.output != null ? 'done' : null),
+        summary: summarizeArgs(args),
+      });
+    }
     const explicit = tokenCount(call.subagent_tokens ?? call.subagentTokens);
     if (explicit !== null) {
       subagentTokens += explicit;
@@ -145,7 +276,9 @@ function toolUsage(row: Record<string, unknown>) {
     }
   }
   return {
-    toolCalls: tokenCount(row.tool_calls) ?? calls.length,
+    toolCalls:
+      tokenCount(row.tool_calls ?? row.tool_call_count) ?? Math.max(0, calls.length - tools.length),
+    tools,
     subagentTokens: tokenCount(row.subagent_tokens ?? row.subagentTokens) ?? subagentTokens,
     toolTokens: tokenCount(row.tool_tokens) ?? toolTokens,
   };
@@ -159,6 +292,10 @@ function createTurn(startedAt: number | null, currentTokens = 0): Turn {
     endedAt: null,
     explicitDuration: null,
     toolCalls: 0,
+    model: null,
+    ttftMs: null,
+    tools: [],
+    toolPositions: new Map(),
     subagentTokens: 0,
     currentTokens,
     toolTokens: 0,
@@ -171,14 +308,17 @@ function turnMetrics(turn: Turn | undefined): TurnMetrics | null {
     ...stats(turn),
     stepIndex: turn.stepIndex,
     durationMs: elapsed(turn.startedAt, turn.endedAt) ?? turn.explicitDuration,
-    toolCalls: turn.toolCalls,
+    toolCalls: Math.max(turn.toolCalls, turn.tools.length),
     subagentTokens: turn.subagentTokens,
+    model: turn.model,
+    ttftMs: turn.ttftMs,
+    tools: publicTools(turn.tools),
   };
 }
 
 function aggregate(conversationId: string) {
   const total = { ...zeroTokens };
-  const turns: TurnMetrics[] = [];
+  const turns: Turn[] = [];
   let turn: Turn | undefined;
   let model: string | null = null;
   let contextUsedTokens = 0;
@@ -197,8 +337,7 @@ function aggregate(conversationId: string) {
       const type = row.type.replace(/^(?:CORTEX_)?STEP_TYPE_/, '');
       const at = timestamp(row.created_at);
       if (type === 'USER_INPUT') {
-        const previous = turnMetrics(turn);
-        if (previous) turns.push(previous);
+        if (turn && turn.stepIndex !== null) turns.push(turn);
         turn = createTurn(
           at,
           tokenCount(row.current_tokens) ?? estimateText(row.user_input ?? row.content ?? row.text),
@@ -210,11 +349,13 @@ function aggregate(conversationId: string) {
         compactions++;
         return true;
       }
-      if (type !== 'PLANNER_RESPONSE' && type !== 'GENERIC') return false;
+      if (type !== 'PLANNER_RESPONSE' && type !== 'GENERIC' && !Array.isArray(row.tool_calls))
+        return false;
 
       const tools = toolUsage(row);
       turn ??= createTurn(null);
       turn.toolCalls += tools.toolCalls;
+      for (const tool of tools.tools) addTool(turn, tool);
       turn.subagentTokens += tools.subagentTokens;
       turn.toolTokens += tools.toolTokens;
       if (at !== null && (turn.endedAt === null || at > turn.endedAt)) turn.endedAt = at;
@@ -234,25 +375,25 @@ function aggregate(conversationId: string) {
         accumulate(total, usage);
         accumulate(turn, usage);
       }
-      if (type === 'GENERIC') return true;
+      const nextModel = nonempty(row.model ?? row.model_name ?? row.modelName);
+      if (nextModel) turn.model = nextModel;
+      if (type !== 'PLANNER_RESPONSE') return true;
 
-      const nextModel = typeof row.model === 'string' ? row.model.trim() : '';
       const explicitLimit = tokenCount(row.context_max_tokens ?? row.context_window);
       if (explicitLimit || (nextModel && nextModel !== model))
         contextMaxTokens = explicitLimit || modelContext(nextModel);
       if (nextModel) model = nextModel;
-      const duration = amount(row.duration_ms ?? row.generation_duration_ms);
+      const duration = measurement(row.duration_ms ?? row.generation_duration_ms);
       const firstAt = timestamp(row.first_token_at);
       const finishedAt = timestamp(row.completed_at) ?? at;
       if (finishedAt !== null && (turn.endedAt === null || finishedAt > turn.endedAt))
         turn.endedAt = finishedAt;
-      if (turn.stepIndex === null) {
-        latestTtftMs =
-          amount(row.ttft_ms ?? row.time_to_first_token_ms) ??
-          elapsed(turn.startedAt, firstAt ?? at);
-      }
+      const explicitTtft = measurement(row.ttft_ms ?? row.time_to_first_token_ms);
+      turn.ttftMs ??=
+        explicitTtft ?? (turn.stepIndex === null ? elapsed(turn.startedAt, firstAt ?? at) : null);
+      latestTtftMs = turn.ttftMs;
       turn.stepIndex = step;
-      turn.explicitDuration = duration;
+      if (duration !== null) turn.explicitDuration = (turn.explicitDuration ?? 0) + duration;
       const generationMs =
         elapsed(firstAt, finishedAt) ??
         duration ??
@@ -263,8 +404,9 @@ function aggregate(conversationId: string) {
       return true;
     },
     snapshot(): TelemetrySnapshot {
-      const last = turnMetrics(turn);
-      return {
+      const recordedTurns = turn?.stepIndex != null ? [...turns, turn] : turns;
+      const metrics = recordedTurns.map(turnMetrics).filter((entry) => entry !== null);
+      const snapshot: TelemetrySnapshot = {
         ...stats(total),
         conversationId,
         model,
@@ -275,8 +417,13 @@ function aggregate(conversationId: string) {
         compactions,
         speedTokensPerSec,
         latestTtftMs,
-        turns: last ? [...turns, last] : [...turns],
+        turns: metrics,
       };
+      transcriptTools.set(
+        snapshot,
+        new Map(recordedTurns.map(({ stepIndex, tools }) => [stepIndex, tools.slice()])),
+      );
+      return snapshot;
     },
   };
 }
@@ -489,67 +636,248 @@ function databaseContext(database: ConversationDb, transcript: TelemetrySnapshot
   };
 }
 
+function firstStepAtOrAfter(steps: readonly number[], target: number) {
+  let low = 0;
+  let high = steps.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (steps[mid]! < target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+type DatabaseStep = ConversationDb['steps'] extends Map<number, infer Step> ? Step : never;
+const USER_INPUT = 14;
+const PLANNER_RESPONSE = 15;
+
+function addDatabaseStep(turn: Turn, step: DatabaseStep) {
+  const start = step.startedMs ?? step.createdMs ?? step.viewableMs;
+  const end = step.completedMs ?? step.finishedMs;
+  if (start !== null) turn.startedAt = Math.min(turn.startedAt ?? start, start);
+  if (end !== null) turn.endedAt = Math.max(turn.endedAt ?? end, end);
+  if (!step.toolCallId && !step.toolName) return;
+  addTool(turn, {
+    id: step.toolCallId,
+    name: step.toolName,
+    status: toolStatus(step.status, step.failed) ?? (end === null ? null : 'done'),
+    durationMs: elapsed(start, end),
+    summary: summarizeArgs(step.toolArgs),
+  });
+}
+
+function databaseTurns({ generations, steps }: ConversationDb) {
+  const userSteps = [...steps]
+    .filter(([, step]) => step.stepType === USER_INPUT)
+    .map(([index]) => index);
+  const groups = new Map<
+    number,
+    { turn: Turn; linked: Set<number>; userStep: number | undefined }
+  >();
+  const total = { ...zeroTokens };
+  const unlinked = { ...zeroTokens };
+  for (const generation of generations) {
+    accumulate(total, generation);
+    let last = -1;
+    let planner = -1;
+    for (const index of generation.stepIndices) {
+      last = Math.max(last, index);
+      if (steps.get(index)?.stepType === PLANNER_RESPONSE) planner = Math.max(planner, index);
+    }
+    const anchor = planner >= 0 ? planner : last;
+    if (anchor < 0) {
+      accumulate(unlinked, generation);
+      continue;
+    }
+    const userStep = userSteps[firstStepAtOrAfter(userSteps, anchor + 1) - 1];
+    const key = userStep ?? anchor;
+    const group = groups.get(key) ?? {
+      turn: createTurn(null),
+      linked: new Set<number>(),
+      userStep,
+    };
+    const { turn, linked } = group;
+    turn.stepIndex = Math.max(turn.stepIndex ?? anchor, anchor);
+    accumulate(turn, generation);
+    turn.model = nonempty(generation.modelName) || turn.model;
+    turn.ttftMs ??= generation.ttftMs;
+    const { ttftMs, streamingMs } = generation;
+    if (ttftMs !== null || streamingMs !== null)
+      turn.explicitDuration = (turn.explicitDuration ?? 0) + (ttftMs ?? 0) + (streamingMs ?? 0);
+    for (const index of generation.stepIndices) linked.add(index);
+    groups.set(key, group);
+  }
+
+  // Tools and user/completion timestamps may be present on steps absent from generation metadata.
+  const turns = [...groups.values()].sort(
+    (a, b) => (a.turn.stepIndex ?? -1) - (b.turn.stepIndex ?? -1),
+  );
+  const anchors = turns.map(({ turn }) => turn.stepIndex ?? -1);
+  const linkedSteps = new Set(turns.flatMap(({ linked }) => [...linked]));
+  for (const [index, step] of steps) {
+    if (linkedSteps.has(index)) continue;
+    const user = userSteps[firstStepAtOrAfter(userSteps, index + 1) - 1];
+    if (user !== undefined) groups.get(user)?.linked.add(index);
+    else if (step.toolCallId || step.toolName)
+      turns[firstStepAtOrAfter(anchors, index)]?.linked.add(index);
+  }
+  for (const { turn, linked } of turns) {
+    for (const index of [...linked].sort((a, b) => a - b)) {
+      const step = steps.get(index);
+      if (step) addDatabaseStep(turn, step);
+    }
+  }
+  return { turns, total, unlinked };
+}
+
+function mergeDatabaseTurn(target: Turn, source: Turn) {
+  accumulate(target, source);
+  target.model = source.model ?? target.model;
+  target.ttftMs ??= source.ttftMs;
+  if (source.startedAt !== null)
+    target.startedAt = Math.min(target.startedAt ?? source.startedAt, source.startedAt);
+  if (source.endedAt !== null)
+    target.endedAt = Math.max(target.endedAt ?? source.endedAt, source.endedAt);
+  if (source.explicitDuration !== null)
+    target.explicitDuration = (target.explicitDuration ?? 0) + source.explicitDuration;
+  for (const tool of source.tools) addTool(target, tool);
+}
+
+function fuseTools(database: ToolDetails[], transcript: ToolDetails[]) {
+  const merged = [...database];
+  const available = new Set(database.keys());
+  const byId = new Map(database.flatMap(({ id }, index) => (id ? [[id, index] as const] : [])));
+  const unmatched: ToolDetails[] = [];
+  for (const tool of transcript) {
+    const index = tool.id ? byId.get(tool.id) : undefined;
+    if (index === undefined) unmatched.push(tool);
+    else {
+      const previous = database[index]!;
+      merged[index] = mergeTool(previous, tool);
+      available.delete(index);
+    }
+  }
+  for (const tool of unmatched) {
+    const index = [...available].find((candidate) => {
+      const previous = database[candidate]!;
+      return (
+        (!tool.id || !previous.id) &&
+        (!tool.name || !previous.name || tool.name.toLowerCase() === previous.name.toLowerCase())
+      );
+    });
+    if (index === undefined) merged.push(tool);
+    else {
+      merged[index] = mergeTool(database[index]!, tool);
+      available.delete(index);
+    }
+  }
+  return publicTools(merged);
+}
+
 function fuseDatabase(
   id: string,
   database: ConversationDb,
   transcript: TelemetrySnapshot | null,
 ): TelemetrySnapshot | null {
-  const { generations, checkpoints, steps } = database;
+  const { generations, checkpoints } = database;
   if (!generations.length && !checkpoints.length) return transcript;
 
-  const total = { ...zeroTokens };
-  const databaseTurns = new Map<number, Turn & { callIds: Set<string> }>();
-  for (const generation of generations) {
-    accumulate(total, generation);
-    let anchor = -1;
-    let planner = -1;
-    let startedAt: number | null = null;
-    let endedAt: number | null = null;
-    const callIds = new Set<string>();
-    for (const index of generation.stepIndices) {
-      anchor = Math.max(anchor, index);
-      const step = steps.get(index);
-      if (step?.stepType === 15) planner = Math.max(planner, index);
-      const start = step?.startedMs ?? step?.createdMs ?? step?.viewableMs;
-      const end = step?.completedMs ?? step?.finishedMs;
-      if (start != null) startedAt = Math.min(startedAt ?? start, start);
-      if (end != null) endedAt = Math.max(endedAt ?? end, end);
-      if (step?.toolCallId) callIds.add(step.toolCallId);
+  const logged = transcript?.turns ?? [];
+  const endpoints = logged.map(({ stepIndex }) => stepIndex);
+  const { turns: databaseGroups, total: databaseTotal, unlinked } = databaseTurns(database);
+  const dbFirst = databaseGroups[0]?.turn.stepIndex;
+  const dbLast = databaseGroups.at(-1)?.turn.stepIndex;
+  const first = endpoints[0];
+  const last = endpoints.at(-1);
+  // A complete set from another step numbering scheme can still align by turn order.
+  const ordinalMatch =
+    databaseGroups.length === logged.length &&
+    logged.length > 0 &&
+    first !== undefined &&
+    last !== undefined &&
+    dbFirst != null &&
+    dbLast != null &&
+    (dbLast < first ||
+      (dbFirst > last && databaseGroups.every(({ userStep }) => userStep === undefined)));
+  const aligned = new Map<number, Turn>();
+  const extra: TurnMetrics[] = [];
+  for (const [ordinal, { turn, userStep }] of databaseGroups.entries()) {
+    if (turn.stepIndex === null) continue;
+    const position = ordinalMatch ? ordinal : firstStepAtOrAfter(endpoints, turn.stepIndex);
+    const earlier = endpoints[position - 1];
+    const index =
+      userStep !== undefined &&
+      earlier !== undefined &&
+      userStep <= earlier &&
+      endpoints[position] !== turn.stepIndex
+        ? position - 1
+        : position;
+    if (!logged[index]) {
+      const metrics = turnMetrics(turn);
+      if (metrics) extra.push(metrics);
+      continue;
     }
-    if (planner >= 0) anchor = planner;
-    if (anchor < 0) continue;
-    const turn = databaseTurns.get(anchor) ?? { ...createTurn(null), callIds: new Set<string>() };
-    turn.stepIndex = anchor;
-    accumulate(turn, generation);
-    if (startedAt !== null) turn.startedAt = Math.min(turn.startedAt ?? startedAt, startedAt);
-    if (endedAt !== null) turn.endedAt = Math.max(turn.endedAt ?? endedAt, endedAt);
-    const { ttftMs, streamingMs } = generation;
-    if (ttftMs !== null || streamingMs !== null)
-      turn.explicitDuration = (turn.explicitDuration ?? 0) + (ttftMs ?? 0) + (streamingMs ?? 0);
-    for (const call of callIds) turn.callIds.add(call);
-    turn.toolCalls = turn.callIds.size;
-    databaseTurns.set(anchor, turn);
+    const target = aligned.get(index) ?? createTurn(null);
+    mergeDatabaseTurn(target, turn);
+    aligned.set(index, target);
+  }
+
+  const details = transcript && transcriptTools.get(transcript);
+  const turns = logged
+    .map((turn, index): TurnMetrics => {
+      const db = aligned.get(index);
+      if (!db) return turn;
+      const dbStats = stats(db);
+      const tools = fuseTools(db.tools, details ? (details.get(turn.stepIndex) ?? []) : []);
+      return {
+        ...turn,
+        ...(dbStats.totalTokens ? dbStats : {}),
+        model: db.model ?? turn.model ?? null,
+        ttftMs: db.ttftMs ?? turn.ttftMs ?? null,
+        durationMs: turn.durationMs ?? elapsed(db.startedAt, db.endedAt) ?? db.explicitDuration,
+        tools,
+        toolCalls: Math.max(turn.toolCalls, db.tools.length, tools.length),
+      };
+    })
+    .concat(extra);
+
+  let total = stats(databaseTotal);
+  if (transcript && (!databaseGroups.length || !logged.length)) {
+    if (transcript.totalTokens && (!databaseGroups.length || !total.totalTokens))
+      total = stats(transcript);
+  } else if (transcript) {
+    const combined = { ...unlinked };
+    const loggedTotal = { ...zeroTokens };
+    for (const turn of logged) accumulate(loggedTotal, turn);
+    for (const turn of turns) accumulate(combined, turn);
+    accumulate(combined, {
+      inputTokens: Math.max(0, transcript.inputTokens - loggedTotal.inputTokens),
+      cacheReadTokens: Math.max(0, transcript.cacheReadTokens - loggedTotal.cacheReadTokens),
+      outputTokens: Math.max(0, transcript.outputTokens - loggedTotal.outputTokens),
+    });
+    total = stats(combined);
   }
 
   const speed = generations.findLast(
     ({ outputTokens, streamingMs }) => outputTokens && streamingMs,
   );
-  const ttft = generations.findLast(({ ttftMs }) => ttftMs !== null)?.ttftMs;
+  const latest = turns.at(-1);
+  const lastModel = latest?.model ?? generations.findLast(({ modelName }) => modelName)?.modelName;
   return {
-    ...stats(transcript?.totalTokens ? transcript : total),
+    ...total,
     conversationId: id,
     ...databaseContext(database, transcript),
+    ...(lastModel ? { model: lastModel } : {}),
     compactions: Math.max(checkpoints.length, transcript?.compactions ?? 0),
     speedTokensPerSec: speed?.streamingMs
       ? (speed.outputTokens * 1000) / speed.streamingMs
       : (transcript?.speedTokensPerSec ?? null),
-    latestTtftMs: ttft ?? transcript?.latestTtftMs ?? null,
-    turns: transcript?.turns.length
-      ? transcript.turns
-      : Array.from(databaseTurns.values())
-          .map(turnMetrics)
-          .filter((turn): turn is TurnMetrics => turn !== null)
-          .sort((a, b) => a.stepIndex - b.stepIndex),
+    latestTtftMs:
+      latest?.ttftMs ??
+      generations.findLast(({ ttftMs }) => ttftMs !== null)?.ttftMs ??
+      transcript?.latestTtftMs ??
+      null,
+    turns,
   };
 }
 

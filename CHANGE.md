@@ -10,6 +10,10 @@
 
 ### 新增
 
+- 完成 **M5.2** 单次聊天遥测三位一体展示与配额/指标深度自定义：
+  - 扩展 `src/shared/telemetry.ts`、`src/shared/config.ts`、`src/shared/protocol.ts` 与 `src/core/config-store.ts`：新增 `TurnToolCall`、`TurnMetrics` 可选 `model`/`ttftMs`/`tools` 字段、`formatTokens(value, 'compact' | 'zh')`（`K/M/B` 与 `万/亿` 单位）、`resolveQuotaTone` / `resolveQuotaColorMap` / `sanitizeQuotaThresholds` 纯函数、递归深层 `ConfigPatch` 局部合并，以及 `telemetry.showTurnTiming`、`turnFooterFields`、`tokenUnit`、`indicatorTone`、`quotaThresholds`、`quotaColors` 配置契约（旧版 `config.json` 严格向后兼容）；
+  - 渲染端 `src/injected/telemetry-ui.ts` 落地回复顶部单行耗时徽标与可展开工具调用明细（记忆展开态、保护原生思考块与代码块）、可逐项开关字段的每轮底栏与完整四项明细 `Tooltip`、全局统一 `compact`/`zh` 计数单位、`semantic`/`muted` 指标风格、自定义配额阈值与对比度安全自定义色阶，并在仪表盘「速率与会话用量」卡片补齐会话各轮汇总与实际模型标注；
+  - 「遥测与仪表盘」设置页（`src/injected/settings-modal.ts`）新增回复顶部耗时开关、每轮底栏 5 项字段复选组、Token 计数单位与指标配色分段控制器、剩余额度阈值与四档色卡配置（带内联校验提示、`PopConfirm` 与「恢复默认配色与阈值」按钮），单元测试扩展至 379 项。
 - 完成 **M5.1** 全链路热重载重构与开发/更新无缝闭环：
   - 新增 `runtime:reloadRenderer`、`runtime:restartSidecar` 维护 RPC、`runtime:notice` 通知推送事件、`RuntimeStatus.bundleHash` 与 `Asset.status: 'symlink'` 协议契约；
   - 在「系统与启动」设置页新增「热重载与维护」卡片，展示当前运行模式（开发软链模式 / 正式安装目录）与已注入 Bundle 哈希短码，并提供「重新加载前端注入」与「重启 Sidecar 服务」两个五态异步按钮（含 `Toast` 结果反馈与组件内联错误提示）；
@@ -18,6 +22,10 @@
 
 ### 修复
 
+- 修复单次聊天/单轮遥测数据丢失与 DOM 锚点匹配缺陷（M5.2）：
+  - 重构 `src/core/conversation-db.ts` 与 `src/core/transcript-parser.ts` 的 `fuseDatabase()`：修复 `transcript.jsonl` 存在但每轮 Token 为 0 时直接丢弃 `.pb` 会话库真实单轮统计的 Bug，改为按 `stepIndex` 区间与轮次序深度融合 `.pb` 权威 Token、缓存命中率、实际返回模型、TTFT 与脱敏工具调用明细，并兼容多 generation 单轮聚合与纯 `.pb` / 纯 JSONL 降级；
+  - 加固 `src/injected/selectors.ts` 与 `src/injected/telemetry-ui.ts` 的助手回复锚点探测与轮次映射（优先 `stepIndex` / React Fiber → `turnIndex` → 排除流式与纯思考块后的稳定对齐，忽略插件自身 `aria-busy` 加载态且不监听高频 `characterData`），避免新增流式回复或局部折叠导致整页底栏隐藏；
+  - `src/sidecar/main.ts` 的 `telemetryEnabled` 判定同步纳入 `telemetry.showTurnTiming`。
 - 修复热重载全链路 5 项根因：
   - `scripts/build.mjs` 改为 `esbuild` `write: false` + `onEnd` 临时文件原子替换（内容未变时跳过写入，消除半写/空包竞态），并在 `--watch` 模式输出带时间戳的分类重建日志；
   - `scripts/install.mjs` 与 `scripts/dev.mjs` 在覆盖安装或切换软链后校验 `sidecar.pid` 进程身份并向旧 Sidecar 发送 `SIGTERM` 触发宿主自动重启拉起新版（防误杀无关进程）；

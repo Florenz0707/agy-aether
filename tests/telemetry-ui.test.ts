@@ -114,7 +114,9 @@ function fixture() {
     const item = dom.doc.createElement('div');
     item.setAttribute('data-testid', 'agent-response');
     if (step !== undefined) item.setAttribute('data-step-index', String(step));
-    item.textContent = 'Native response';
+    const content = dom.doc.createElement('p');
+    content.textContent = 'Native response';
+    item.append(content);
     conversation.append(item);
     return item;
   }
@@ -316,7 +318,7 @@ test('retries an empty activation once on popover open and once on tab return', 
   assert.equal(f.requests.length, 3);
   f.reply(f.activate('chat-a'), telemetry());
   await Promise.resolve();
-  assert.match(details.innerText, /1,000 \/ 200,000 Token/);
+  assert.match(details.innerText, /1K \/ 200K Token/);
   assert.doesNotMatch(details.innerText, /暂无会话数据/);
   f.doc.dispatchEvent(new Event('visibilitychange'));
   assert.equal(f.requests.length, 3);
@@ -334,17 +336,17 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.equal(f.conversation.querySelector(footer), null);
   f.reply(request, telemetry());
   await Promise.resolve();
-  assert.match(first.querySelector(footer)?.innerText ?? '', /250 Token · 2 s · 缓存 66\.7%/);
+  assert.match(first.querySelector(footer)?.innerText ?? '', /250 Token · 缓存 66\.7% · 2 s/);
   assert.match(
     second.querySelector(footer)?.innerText ?? '',
-    /984 Token · 4 s · 缓存 82\.4% · 子智能体 35 Token/,
+    /984 Token · 缓存 82\.4% · 4 s · 子智能体 35 Token/,
   );
   assert.match(
     second.querySelector(footer)?.title ?? '',
-    /输入 150 · 缓存读取 700 · 输出 134 · 工具调用 2/,
+    /新输入 150 · 缓存读取 700 · 输出 134 · 合计 984 · TTFT — · 工具调用 2/,
   );
   assert.equal(nonTurn.querySelector(footer), null);
-  assert.equal(first.textContent, 'Native response');
+  assert.equal(first.querySelector('p')?.textContent, 'Native response');
 
   const toolbar = f.toolbar();
   assert.ok(toolbar);
@@ -393,13 +395,10 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   );
   assert.match(details.innerText, /Claude5 小时窗口65%重置 \d+ 分钟一周窗口40%/);
   assert.match(details.innerText, /Gemini5 小时窗口90%一周窗口—/);
+  assert.match(details.innerText, /1K \/ 200K Token · 压缩 2 次系统700工具0对话历史300本轮输入0/);
   assert.match(
     details.innerText,
-    /1,000 \/ 200,000 Token · 压缩 2 次系统700工具0对话历史300本轮输入0/,
-  );
-  assert.match(
-    details.innerText,
-    /合计 1,234 Token.*42 tok\/s.*命中率80%.*首字耗时（TTFT）600 ms.*输入200缓存读取800输出234/,
+    /合计 1\.2K Token.*42 tok\/s.*命中率80%.*首字耗时（TTFT）600 ms.*输入200缓存读取800输出234/,
   );
   assert.equal(details.querySelectorAll('progress').length, 0);
   assert.deepEqual(
@@ -410,7 +409,7 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   );
   const bars = details.querySelectorAll('.aether-stacked-bar');
   assert.equal(bars.length, 2);
-  assert.match(bars[0]?.getAttribute('aria-label') ?? '', /系统 700.*对话历史 300.*可用 199000/);
+  assert.match(bars[0]?.getAttribute('aria-label') ?? '', /系统 700.*对话历史 300.*可用 199K/);
   assert.match(bars[1]?.getAttribute('aria-label') ?? '', /输入 200.*缓存读取 800.*输出 234/);
   assert.match(details.querySelector('path')?.getAttribute('d') ?? '', /^M2 3 C41 3 41 21 80 21$/);
   const cachedQuota = f.state.quota;
@@ -542,6 +541,7 @@ test('renders each direct telemetry metric independently', (t) => {
   f.attach();
   f.mount();
   const disabled = {
+    ...DEFAULT_CONFIG.telemetry,
     enabled: true,
     showQuota5h: false,
     showQuotaWeekly: false,
@@ -549,6 +549,7 @@ test('renders each direct telemetry metric independently', (t) => {
     showCacheHit: false,
     showContext: false,
     showTurnFooter: false,
+    showTurnTiming: false,
   };
   const metrics = [
     ['showQuota5h', '5h 65% 离线缓存'],
@@ -670,10 +671,10 @@ test('reacts to late anchors, switches conversations without leaking prior turns
   assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), null);
   assert.ok(f.observers.every(({ active }) => !active));
   assert.equal(f.key({ key: 'Escape' }).defaultPrevented, false);
-  assert.equal(response.textContent, 'Native response');
+  assert.equal(response.querySelector('p')?.textContent, 'Native response');
 });
 
-test('uses positional alignment for unmarked response lists only when all turns are present', async (t) => {
+test('tail-aligns partially visible response lists and ignores new streaming and thinking placeholders', async (t) => {
   const f = fixture();
   t.after(f.close);
   const first = f.response();
@@ -681,13 +682,194 @@ test('uses positional alignment for unmarked response lists only when all turns 
   f.mount();
   f.reply(f.activate('chat-a'), telemetry());
   await Promise.resolve();
-  assert.equal(first.querySelector(footer), null);
+  assert.match(first.querySelector(footer)?.innerText ?? '', /984 Token/);
 
   const second = f.response();
-  f.mutation({ type: 'childList', target: f.conversation, addedNodes: [second] });
+  const stream = f.response();
+  stream.replaceChildren();
+  stream.setAttribute('data-streaming', 'true');
+  const thinking = f.response();
+  thinking.firstElementChild?.setAttribute('data-testid', 'thinking-block');
+  const own = f.response();
+  own.setAttribute('data-aether-ui', 'other-module');
+  f.mutation({
+    type: 'childList',
+    target: f.conversation,
+    addedNodes: [second, stream, thinking, own],
+  });
   f.deliver();
   assert.match(first.querySelector(footer)?.innerText ?? '', /250 Token/);
   assert.match(second.querySelector(footer)?.innerText ?? '', /984 Token/);
+  for (const root of [stream, thinking, own]) assert.equal(root.querySelector(footer), null);
+});
+
+test('reserves exact step matches before ordinal matches and bounds positional fallback', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const first = f.response();
+  const duplicateOrdinal = f.response();
+  duplicateOrdinal.setAttribute('data-turn-index', '1');
+  const exact = f.response(7);
+  exact.setAttribute('data-turn-index', '0');
+  f.attach();
+  f.mount();
+  f.push(telemetry());
+  assert.match(first.querySelector(footer)?.innerText ?? '', /250 Token/);
+  assert.match(exact.querySelector(footer)?.innerText ?? '', /984 Token/);
+  assert.equal(duplicateOrdinal.querySelector(footer), null);
+});
+
+test('renders per-turn timing and keeps expanded access across telemetry updates and remounts', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const first = f.response(3);
+  const second = f.response(7);
+  f.attach();
+  f.mount();
+  const snapshot = telemetry();
+  const turn = snapshot.turns[1];
+  assert.ok(turn);
+  turn.durationMs = 12_400;
+  turn.tools = [
+    { name: 'search', status: 'done', durationMs: 500, summary: '参数：query（值已隐藏）' },
+    { name: '<check>', status: 'running', durationMs: null, summary: null },
+  ];
+  const timing = '[data-aether-ui="turn-timing"]';
+  const tools = '[data-aether-ui="turn-timing-list"]';
+  const refresh = (showTurnTiming = true) =>
+    f.ui.update({
+      ...f.state,
+      telemetry: structuredClone(snapshot),
+      config: { ...f.state.config, telemetry: { ...f.state.config.telemetry, showTurnTiming } },
+    });
+  refresh();
+  const strip = second.querySelector(timing);
+  assert.equal(second.firstElementChild, strip);
+  const button = strip?.querySelector('button');
+  const list = strip?.querySelector(tools);
+  assert.ok(button && list);
+  assert.equal(first.querySelector(timing)?.querySelector('button')?.hidden, true);
+  assert.equal(button.getAttribute('aria-label'), '用时 12.4 s · 2 次工具调用');
+  assert.equal(button.getAttribute('aria-controls'), list.id);
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(list.hidden, true);
+  button.click();
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  assert.equal(list.hidden, false);
+  assert.match(list.innerText, /search已完成500 ms参数：query（值已隐藏）<check>运行中/);
+  turn.tools[1] = { name: '<check>', status: 'error', durationMs: 620, summary: null };
+  refresh();
+  assert.equal(second.querySelector(timing)?.querySelector('button'), button);
+  assert.equal(list.hidden, false);
+  assert.match(list.innerText, /<check>出错620 ms/);
+  button.click();
+  assert.equal(list.hidden, true);
+  refresh(false);
+  assert.equal(f.doc.querySelector(timing), null);
+  assert.equal(f.doc.querySelector(tools), null);
+  assert.ok(second.querySelector(footer));
+  refresh();
+  assert.ok(second.querySelector(timing));
+  f.ui.unmount();
+  assert.equal(f.doc.querySelector(timing), null);
+  assert.equal(f.doc.querySelector(tools), null);
+  assert.equal(f.doc.querySelector(footer), null);
+});
+
+test('updates footer fields, token units and quota style across all telemetry surfaces', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const response = f.response(7);
+  f.attach();
+  f.mount();
+  const snapshot = telemetry();
+  snapshot.totalTokens = 18_200;
+  snapshot.contextUsedTokens = 18_200;
+  snapshot.speedTokensPerSec = 2_500;
+  const turn = snapshot.turns[1];
+  assert.ok(turn);
+  turn.totalTokens = 18_200;
+  turn.model = 'MODEL_GEMINI_FLASH';
+  turn.ttftMs = 610;
+  const toolbar = f.toolbar();
+  assert.ok(toolbar);
+  toolbar.querySelector('button')?.click();
+  const dashboard = f.popover();
+  assert.ok(dashboard);
+  const toolbarStyles = t.mock.method(toolbar.style, 'setProperty');
+  const popoverStyles = t.mock.method(dashboard.style, 'setProperty');
+  const { telemetry: defaults } = f.state.config;
+  const update = (flags: Partial<typeof defaults>) =>
+    f.ui.update({
+      ...f.state,
+      telemetry: snapshot,
+      config: { ...f.state.config, telemetry: { ...defaults, ...flags } },
+    });
+  update({});
+  assert.match(toolbar.innerText, /速度 2\.5K tok\/s/);
+  assert.match(
+    response.querySelector(footer)?.innerText ?? '',
+    /18\.2K Token · 缓存 82\.4% · 4 s · GEMINI FLASH · 子智能体 35 Token/,
+  );
+  assert.match(
+    dashboard.innerText,
+    /合计 18\.2K Token.*2 轮 · 总耗时 6 s平均速率 39 tok\/s实际模型GEMINI FLASH/,
+  );
+  const quotaSelector = '[data-quota][data-tone="normal"]';
+  assert.equal(toolbar.querySelectorAll(quotaSelector).length, 2);
+  update({
+    tokenUnit: 'zh',
+    indicatorTone: 'muted',
+    quotaThresholds: { healthy: 80, warning: 60, critical: 45 },
+    quotaColors: { ...defaults.quotaColors, normal: '#abcdef', critical: '#184769' },
+    turnFooterFields: {
+      tokens: true,
+      cacheHit: false,
+      duration: false,
+      model: true,
+      subagent: false,
+    },
+  });
+  assert.equal(toolbar.getAttribute('data-indicator-tone'), 'muted');
+  assert.match(toolbar.innerText, /速度 2,500 tok\/s/);
+  assert.match(dashboard.innerText, /1\.8万 \/ 20万 Token.*合计 1\.8万 Token/);
+  assert.equal(response.querySelector(footer)?.innerText, '1.8万 Token · GEMINI FLASH');
+  assert.equal(toolbar.querySelectorAll(quotaSelector).length, 1);
+  assert.equal(toolbar.querySelector('[data-quota][data-tone="critical"]')?.innerText, '40%');
+  assert.match(
+    dashboard.querySelector('[data-quota][data-tone="critical"]')?.innerText ?? '',
+    /一周窗口40%/,
+  );
+  for (const styles of [toolbarStyles, popoverStyles]) {
+    const calls = styles.mock.calls.map(({ arguments: args }) => args);
+    assert.ok(calls.some((args) => JSON.stringify(args) === '["--aether-quota-normal","#abcdef"]'));
+    assert.ok(
+      calls.some((args) => JSON.stringify(args) === '["--aether-quota-critical","#184769"]'),
+    );
+  }
+  response.querySelector(footer)?.dispatchEvent(new Event('focus'));
+  t.mock.timers.tick(350);
+  assert.match(
+    f.doc.querySelector('[role="tooltip"]')?.innerText ?? '',
+    /新输入 150.*合计 1\.8万 · TTFT 610 ms.*模型 GEMINI FLASH/,
+  );
+  update({
+    turnFooterFields: {
+      tokens: false,
+      cacheHit: false,
+      duration: false,
+      model: false,
+      subagent: false,
+    },
+  });
+  assert.equal(response.querySelector(footer), null);
+  assert.equal(toolbar.getAttribute('data-indicator-tone'), 'semantic');
+  assert.equal(toolbar.querySelectorAll(quotaSelector).length, 2);
+  assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+  f.ui.unmount();
+  assert.equal(f.toolbar(), null);
+  assert.equal(f.popover(), null);
 });
 
 test('detects pushState, replaceState, mutation, hash and visibility navigation and stops checking on unmount', (t) => {
