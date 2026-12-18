@@ -10,8 +10,10 @@ import {
   changesEffectApprovalLabel,
   changesEffectStream,
   effectActivityAttributes,
+  findActiveConversationId,
   findEffectComposer,
   findEffectSurface,
+  findUserStepAnchors,
   readEffectActivity,
   readSidebarActivity,
 } from './selectors.ts';
@@ -62,6 +64,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   let state: ActivityState | undefined;
   let conversationId: string | null | undefined;
   let wasHome: boolean | undefined;
+  let userStepCount = 0;
   let streamingUntil = 0;
   let streamChanged = false;
   let lastRevision = -1;
@@ -80,8 +83,9 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     composer: null,
   };
 
-  function publish(next: ActivitySnapshot) {
+  function publish(next: ActivitySnapshot, viewChanged = false) {
     if (
+      !viewChanged &&
       snapshot.phase === next.phase &&
       snapshot.isHome === next.isHome &&
       snapshot.isRenderActive === next.isRenderActive &&
@@ -100,13 +104,14 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     timer = undefined;
     const now = Date.now();
     const surface = findEffectSurface(doc);
-    const viewChanged = conversationId !== surface.conversationId || wasHome !== surface.isHome;
+    const activeId = surface.isHome ? null : findActiveConversationId(doc);
+    const viewChanged = conversationId !== activeId || wasHome !== surface.isHome;
     if (viewChanged) {
       completed = false;
       telemetry = null;
       state = undefined;
       streamingUntil = 0;
-      conversationId = surface.conversationId;
+      conversationId = activeId;
       wasHome = surface.isHome;
     }
     const signals = readEffectActivity(doc, surface.element);
@@ -125,15 +130,21 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     const composer = surface.element
       ? (findEffectComposer(surface.element) ?? findEffectComposer(doc))
       : null;
-    publish({
-      phase: state.phase,
-      isHome: surface.isHome,
-      isRenderActive: !doc.hidden && focused,
-      reducedMotion: motion?.matches ?? false,
-      sidebarStates: readSidebarActivity(doc, surface.conversationId, state.phase),
-      surface: surface.element,
-      composer,
-    });
+    const count = surface.element && !surface.isHome ? findUserStepAnchors(doc).length : 0;
+    const turnsChanged = count !== userStepCount;
+    userStepCount = count;
+    publish(
+      {
+        phase: state.phase,
+        isHome: surface.isHome,
+        isRenderActive: !doc.hidden && focused,
+        reducedMotion: motion?.matches ?? false,
+        sidebarStates: readSidebarActivity(doc, activeId, state.phase),
+        surface: surface.element,
+        composer,
+      },
+      viewChanged || turnsChanged,
+    );
     if (disposed) return;
 
     let deadline = Infinity;
@@ -162,7 +173,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   };
   const visibility = () => {
     focused = doc.hasFocus();
-    visibilityChanged();
+    refresh();
   };
 
   function consume(records: MutationRecord[]) {
@@ -201,6 +212,15 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   win?.addEventListener('hashchange', refresh);
   const navigation = (win as (Window & { navigation?: EventTarget }) | null)?.navigation;
   navigation?.addEventListener('currententrychange', refresh);
+  let href = win?.location?.href;
+  const routeTimer =
+    !navigation && win?.location
+      ? setInterval(() => {
+          if (doc.hidden || win.location.href === href) return;
+          href = win.location.href;
+          refresh();
+        }, 1000)
+      : undefined;
   motion?.addEventListener('change', visibilityChanged);
   refresh();
 
@@ -238,6 +258,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
       observer?.disconnect();
       clearTimeout(timer);
       clearTimeout(batch);
+      clearInterval(routeTimer);
       doc.removeEventListener('visibilitychange', visibility);
       win?.removeEventListener('focus', focus);
       win?.removeEventListener('blur', blur);

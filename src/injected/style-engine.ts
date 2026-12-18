@@ -1,4 +1,4 @@
-import type { AetherConfig } from '../shared/config.ts';
+import type { AetherConfig, UserBubblePreset } from '../shared/config.ts';
 import type { Assets } from '../shared/protocol.ts';
 import { buildFontCss } from './font-css.ts';
 import {
@@ -54,16 +54,42 @@ ${compactSidebarRoot} :is(${sidebarDensityRoots})${sidebarContentProtection} {
 
 const userBubbleAttribute = 'data-aether-user-bubble';
 const userBubbleRoot = `html[${userBubbleAttribute}]`;
-const userBubbleBorder =
-  'color-mix(in srgb, var(--primary, #2f6fb8) 36%, var(--border, currentColor))';
-const userBubbleCss = `
+export const USER_BUBBLE_PRESETS = {
+  accent: 'var(--primary, #6482f6)',
+  slate: '#78869c',
+  ocean: '#4e9bc2',
+  sage: '#729a7a',
+  sand: '#b8905c',
+  plum: '#a47cac',
+} satisfies Record<Exclude<UserBubblePreset, 'custom'>, string>;
+
+export function buildUserBubbleDeclaration({
+  userBubblePreset,
+  userBubbleColor,
+  userBubbleStrength,
+}: Pick<AetherConfig, 'userBubblePreset' | 'userBubbleColor' | 'userBubbleStrength'>) {
+  const color =
+    userBubblePreset === 'custom' ? userBubbleColor : USER_BUBBLE_PRESETS[userBubblePreset];
+  // Keep the tint near the theme surface even when the selected color is black or white.
+  const tint = `light-dark(oklch(from ${color} clamp(0.76, l, 0.92) min(c, 0.08) h), oklch(from ${color} clamp(0.30, l, 0.48) min(c, 0.08) h))`;
+  const borderStrength = Math.min(72, userBubbleStrength + 14);
+  const border = `color-mix(in srgb, var(--aether-user-bubble-tint) ${borderStrength}%, var(--border, currentColor))`;
+  return `
+  --aether-user-bubble-tint: ${tint};
+  background: color-mix(in srgb, var(--aether-user-bubble-tint) ${userBubbleStrength}%, var(--card, var(--background, Canvas))) !important;
+  border-color: ${border} !important;
+  box-shadow: inset 0 0 0 1px ${border} !important;
+`;
+}
+
+function userBubbleCss(config: AetherConfig) {
+  return `
 ${userBubbleRoot} ${chat.userStep} ${chat.userBubble},
 ${userBubbleRoot} ${chat.userBubble} {
-  background: color-mix(in srgb, var(--primary, #2f6fb8) 20%, var(--card, var(--background, Canvas))) !important;
-  border-color: ${userBubbleBorder} !important;
-  box-shadow: inset 0 0 0 1px ${userBubbleBorder} !important;
+  ${buildUserBubbleDeclaration(config)}
 }
 `;
+}
 
 interface StyleState {
   config: AetherConfig;
@@ -92,7 +118,7 @@ export function createStyleEngine(
     const content = {
       compact: config.compactChat ? compactCss : '',
       'compact-sidebar': compactSidebar ? compactSidebarCss : '',
-      'user-bubble': tintBubble ? userBubbleCss : '',
+      'user-bubble': tintBubble ? userBubbleCss(config) : '',
       fonts: config.enabled ? buildFontCss(config.fonts) : '',
       'custom-css': config.customCssEnabled && css?.status === 'ready' ? css.content : '',
     };

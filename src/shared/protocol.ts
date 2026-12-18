@@ -83,6 +83,32 @@ export interface ForkSessionResult {
   title: string | null;
 }
 
+export interface WorkspaceEditor {
+  id: 'default' | 'vscode' | 'cursor' | 'zed' | 'antigravity';
+  label: string;
+  command: string;
+  supportsLine: boolean;
+}
+
+export interface OpenFileInput {
+  path: string;
+  editor?: WorkspaceEditor['id'] | 'reveal';
+  line?: number;
+  column?: number;
+}
+
+export interface ExportMarkdownInput {
+  conversationId: string;
+  title?: string;
+  includeTools?: boolean;
+}
+
+export interface ExportMarkdownResult {
+  path: string;
+  bytes: number;
+  turns: number;
+}
+
 export interface RpcResults {
   'config:get': AetherConfig;
   'config:patch': AetherConfig;
@@ -99,6 +125,9 @@ export interface RpcResults {
   'telemetry:get': TelemetrySnapshot | null;
   'telemetry:setActive': TelemetrySnapshot | null;
   'branch:resolveStep': BranchStepResolution | null;
+  'workspace:detectEditors': WorkspaceEditor[];
+  'workspace:openFile': { opened: true };
+  'conversation:exportMarkdown': ExportMarkdownResult;
   'quota:get': QuotaSnapshot;
   'quota:refresh': QuotaSnapshot;
   'quota:report': QuotaSnapshot;
@@ -120,6 +149,8 @@ type Params = {
   'assets:open': AssetAction;
   'telemetry:setActive': { conversationId: string | null };
   'branch:resolveStep': { conversationId: string; turnNumber?: number };
+  'workspace:openFile': OpenFileInput;
+  'conversation:exportMarkdown': ExportMarkdownInput;
   'quota:report': QuotaSnapshot;
   'partitions:save': ProjectPartitionsState;
   'partitions:importPrismJson': { content: string };
@@ -229,6 +260,54 @@ const nonnegative = (value: unknown): value is number =>
 const count = (value: unknown): value is number =>
   nonnegative(value) && Number.isSafeInteger(value);
 const positiveCount = (value: unknown): value is number => count(value) && value > 0;
+
+const editorIds = ['default', 'vscode', 'cursor', 'zed', 'antigravity'];
+const isEditorId = (value: unknown) => isString(value) && editorIds.includes(value);
+const isPath = (value: unknown): value is string =>
+  isString(value) && value.length <= 4096 && !!value.trim() && !/\p{Cc}/u.test(value);
+
+export function isOpenFileInput(value: unknown): value is OpenFileInput {
+  return (
+    isRecord(value) &&
+    Object.hasOwn(value, 'path') &&
+    Object.entries(value).every(([key, entry]) => {
+      switch (key) {
+        case 'path':
+          return isPath(entry);
+        case 'editor':
+          return entry === 'reveal' || isEditorId(entry);
+        case 'line':
+        case 'column':
+          return positiveCount(entry);
+        default:
+          return false;
+      }
+    })
+  );
+}
+
+export function isExportMarkdownInput(value: unknown): value is ExportMarkdownInput {
+  return (
+    isRecord(value) &&
+    Object.hasOwn(value, 'conversationId') &&
+    isConversationId(value.conversationId) &&
+    Object.entries(value).every(
+      ([key, entry]) =>
+        key === 'conversationId' ||
+        (key === 'title' && isString(entry) && !/\p{Cc}/u.test(entry)) ||
+        (key === 'includeTools' && isBoolean(entry)),
+    )
+  );
+}
+
+function isWorkspaceEditor(value: unknown): value is WorkspaceEditor {
+  return fields<WorkspaceEditor>(value, {
+    id: isEditorId,
+    label: isPath,
+    command: isPath,
+    supportsLine: isBoolean,
+  });
+}
 const fraction = (value: unknown) => nonnegative(value) && value <= 1;
 const timestamp = (value: unknown) => value === null || count(value);
 const measurement = (value: unknown) => value === null || nonnegative(value);
@@ -422,6 +501,7 @@ function matchesPatch(value: unknown, sanitized: Record<string, unknown>, hex = 
       if (typeof field === 'number') return Number.isFinite(entry);
       if (typeof entry === 'string') {
         if (hex) return entry.trim() === '' || normalizeHexColor(entry) !== '';
+        if (key === 'userBubbleColor') return /^#[\da-f]{6}$/i.test(entry);
         return entry.trim() === field;
       }
       return entry === field;
@@ -462,6 +542,10 @@ export function decodeRequest(payload: string): RpcRequest | null {
       })
         ? { id, method, params }
         : null;
+    case 'workspace:openFile':
+      return isOpenFileInput(params) ? { id, method, params } : null;
+    case 'conversation:exportMarkdown':
+      return isExportMarkdownInput(params) ? { id, method, params } : null;
     case 'branch:resolveStep': {
       if (!isRecord(params) || !isConversationId(params.conversationId)) return null;
       const { conversationId } = params;
@@ -517,6 +601,7 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'runtime:status':
     case 'runtime:reloadRenderer':
     case 'runtime:restartSidecar':
+    case 'workspace:detectEditors':
     case 'telemetry:get':
     case 'quota:get':
     case 'quota:refresh':
@@ -605,6 +690,16 @@ const resultChecks = {
   'telemetry:get': isTelemetry,
   'telemetry:setActive': isTelemetry,
   'branch:resolveStep': isBranchResolution,
+  'workspace:detectEditors': (value) =>
+    arrayOf(value, isWorkspaceEditor) && new Set(value.map(({ id }) => id)).size === value.length,
+  'workspace:openFile': (value) =>
+    fields<{ opened: true }>(value, { opened: (entry) => entry === true }),
+  'conversation:exportMarkdown': (value) =>
+    fields<ExportMarkdownResult>(value, {
+      path: isPath,
+      bytes: positiveCount,
+      turns: positiveCount,
+    }),
   'quota:get': isQuotaSnapshot,
   'quota:refresh': isQuotaSnapshot,
   'quota:report': isReportedQuota,

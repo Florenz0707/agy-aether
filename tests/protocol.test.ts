@@ -525,3 +525,93 @@ test('target parsing preserves model IDs and clamps permissions consistently', a
   assert.equal(clampPermission('full-access', 'read-only', 'claude'), 'read-only');
   assert.throws(() => clampPermission('full-access', 'full-access', 'direct-api'), /full-access/);
 });
+
+test('accepts only hexadecimal user bubble colors in config patches', () => {
+  const request = (userBubbleColor: unknown) => ({
+    id: 1,
+    method: 'config:patch',
+    params: { userBubbleColor },
+  });
+  for (const valid of ['#6482f6', '#A1B2C3']) {
+    assert.deepEqual(decodeRequest(JSON.stringify(request(valid))), request(valid));
+  }
+  for (const invalid of ['', '#abc', '#1234567', '#00not0', 'red', 10]) {
+    assert.equal(decodeRequest(JSON.stringify(request(invalid))), null);
+  }
+});
+
+test('workspace and export RPC parameters and results are validated at the wire boundary', () => {
+  const detect = { id: 1, method: 'workspace:detectEditors' };
+  assert.deepEqual(decodeRequest(JSON.stringify(detect)), detect);
+  assert.equal(decodeRequest(JSON.stringify({ ...detect, params: {} })), null);
+
+  const request = (method: string, params: unknown) => ({ id: 1, method, params });
+  const decode = (method: string, params: unknown) =>
+    decodeRequest(JSON.stringify(request(method, params)));
+  const open = 'workspace:openFile';
+  for (const params of [
+    { path: '/file' },
+    { path: '~/dir with spaces/文.md', editor: 'cursor', line: 4, column: 1 },
+    { path: '/file', editor: 'reveal' },
+  ]) {
+    assert.deepEqual(decode(open, params), request(open, params));
+  }
+  for (const params of [
+    null,
+    {},
+    { path: '' },
+    { path: '  ' },
+    { path: '/x\u0000' },
+    { path: '/x\u0085' },
+    { path: '/'.repeat(4097) },
+    { path: '/x', editor: 'terminal' },
+    { path: '/x', line: 0 },
+    { path: '/x', line: '2' },
+    { path: '/x', line: 1.5 },
+    { path: '/x', column: -1 },
+    { path: '/x', column: Number.MAX_SAFE_INTEGER + 1 },
+    { path: '/x', extra: true },
+  ])
+    assert.equal(decode(open, params), null);
+
+  const exp = 'conversation:exportMarkdown';
+  for (const params of [
+    { conversationId: 'conv_1-A' },
+    { conversationId: 'conv_1-A', title: '对话', includeTools: false },
+  ])
+    assert.deepEqual(decode(exp, params), request(exp, params));
+  for (const params of [
+    {},
+    { conversationId: '../secret' },
+    { conversationId: ' id' },
+    { conversationId: 'x'.repeat(129) },
+    { conversationId: 'id', title: 2 },
+    { conversationId: 'id', title: 'bad\nheading' },
+    { conversationId: 'id', includeTools: 'true' },
+    { conversationId: 'id', other: true },
+  ])
+    assert.equal(decode(exp, params), null);
+
+  const editor = { id: 'default', label: '系统默认', command: 'open', supportsLine: false };
+  assert.equal(isRpcResult('workspace:detectEditors', [editor]), true);
+  for (const invalid of [
+    [editor, editor],
+    [{ ...editor, supportsLine: 1 }],
+    [{ ...editor, id: 'other' }],
+    [{ ...editor, command: '' }],
+    [{ ...editor, extra: true }],
+  ]) {
+    assert.equal(isRpcResult('workspace:detectEditors', invalid), false);
+  }
+  assert.equal(isRpcResult(open, { opened: true }), true);
+  assert.equal(isRpcResult(open, { opened: false }), false);
+  assert.equal(isRpcResult(open, { opened: true, extra: true }), false);
+  assert.equal(isRpcResult(exp, { path: '/out.md', bytes: 500, turns: 2 }), true);
+  for (const invalid of [
+    { path: '', bytes: 500, turns: 2 },
+    { path: '/out.md', bytes: -1, turns: 2 },
+    { path: '/out.md', bytes: 500, turns: 1.5 },
+    { path: '/out.md', bytes: 500, turns: 2, extra: true },
+  ])
+    assert.equal(isRpcResult(exp, invalid), false);
+});

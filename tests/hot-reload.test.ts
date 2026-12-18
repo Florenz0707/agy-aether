@@ -9,7 +9,7 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
@@ -384,6 +384,80 @@ test('Sidecar reports invalid config and acknowledges maintenance before tearing
   assert.deepEqual(exits, [0]);
   assert.ok(first.closed && second.closed);
   assert.equal(existsSync(paths.pid), false);
+});
+
+test('Sidecar replays unchanged task progress after manual and bundle reloads', async (t) => {
+  const paths = resolvePaths({}, tempDir(t));
+  const bundleFile = join(paths.dataDir, 'bundle.js');
+  const conversationId = 'restored-chat';
+  const transcript = join(
+    paths.brainDir,
+    conversationId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  mkdirSync(dirname(transcript), { recursive: true });
+  writeFileSync(
+    transcript,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      { type: 'PLANNER_RESPONSE', step_index: 1, tool_calls: [{ name: 'saved', status: 'done' }] },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join('\n') + '\n',
+  );
+  atomicWrite(bundleFile, firstBundle.code);
+  atomicWrite(paths.config, '{"telemetry":{"enabled":true}}');
+  const socket = new RendererTransport();
+  const stop = startSidecar(
+    paths,
+    bundleFile,
+    async () => [target],
+    async () => socket,
+    { env: {} },
+  );
+  t.after(stop);
+  const updates = () =>
+    socket.messages.flatMap(({ message, index }) =>
+      'event' in message &&
+      message.event === 'telemetry:updated' &&
+      message.data?.conversationId === conversationId
+        ? [{ snapshot: message.data, index }]
+        : [],
+    );
+
+  await until(() => socket.evaluations.some(({ expression }) => expression === firstBundle.code));
+  socket.request({ id: 1, method: 'telemetry:setActive', params: { conversationId } });
+  const initialReply = () =>
+    socket.messages.find(({ message }) => 'id' in message && message.id === 1)?.message;
+  await until(() => !!initialReply());
+  const response = initialReply();
+  assert.ok(response && 'ok' in response && response.ok);
+  const initial = response.result;
+  assert.equal(updates().length, 0);
+
+  socket.request({ id: 2, method: 'runtime:reloadRenderer' });
+  await until(
+    () =>
+      socket.evaluations.filter(({ expression }) => expression === firstBundle.code).length === 2,
+  );
+  socket.request({ id: 3, method: 'telemetry:setActive', params: { conversationId } });
+  await until(() => updates().length === 1);
+  assert.equal(updates()[0]?.snapshot.turns.at(-1)?.tools?.[0]?.name, 'saved');
+  assert.deepEqual(updates()[0]?.snapshot, initial);
+  assert.ok(
+    updates()[0]!.index >
+      socket.evaluations.findLastIndex(({ expression }) => expression === firstBundle.code),
+  );
+
+  const next = 'updated telemetry renderer';
+  atomicWrite(bundleFile, next);
+  await until(() => socket.evaluations.some(({ expression }) => expression === next));
+  await until(() => updates().length === 2);
+  const reinjected = socket.evaluations.findIndex(({ expression }) => expression === next);
+  assert.ok(reinjected >= 0 && updates()[1]!.index > reinjected);
+  assert.deepEqual(updates()[1]?.snapshot, initial);
 });
 
 test('MCP entry changes shut down an idle server and defer while any tasks are active', async (t) => {

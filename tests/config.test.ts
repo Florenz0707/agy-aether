@@ -191,3 +191,119 @@ test('subagent configuration preserves legacy flags and validates the new defaul
     DEFAULT_CONFIG.subagents,
   );
 });
+
+test('Wave 1 options default correctly for existing config files', () => {
+  const config = sanitizeConfig({
+    configVersion: 1,
+    userBubbleTint: true,
+    effects: { composerGlowStyle: 'mono', sidebarGlow: false },
+    workflow: { messageEdit: false },
+  });
+  assert.equal(config.userBubbleTint, true);
+  assert.equal(config.userBubblePreset, 'accent');
+  assert.equal(config.userBubbleColor, '#6482f6');
+  assert.equal(config.userBubbleStrength, 20);
+  assert.deepEqual(config.effects, {
+    ...DEFAULT_CONFIG.effects,
+    composerGlowStyle: 'mono',
+    sidebarGlow: false,
+    composerGlowThickness: 1.5,
+    sidebarGlowColor: 'sync',
+    sidebarGlowSpeed: 1,
+    sidebarHideNativeSpinner: true,
+  });
+  assert.deepEqual(config.workflow, {
+    projectPartitions: true,
+    branchSession: true,
+    messageEdit: false,
+    sidebarProjectLimit: 0,
+    turnOutline: true,
+    taskbarUnreadBadge: true,
+    fileContextMenu: true,
+  });
+});
+
+test('sanitizes Wave 1 appearance and workflow settings', () => {
+  const valid = sanitizeConfig({
+    userBubblePreset: 'custom',
+    userBubbleColor: ' #A1B2c3 ',
+    userBubbleStrength: 35.7,
+    workflow: {
+      sidebarProjectLimit: -1,
+      turnOutline: false,
+      taskbarUnreadBadge: false,
+      fileContextMenu: false,
+      modelPickerEnhanced: true,
+    },
+    effects: {
+      composerGlowThickness: 1.75,
+      sidebarGlowColor: 'rose',
+      sidebarGlowSpeed: 0.6,
+      sidebarHideNativeSpinner: false,
+    },
+  });
+  assert.equal(valid.userBubblePreset, 'custom');
+  assert.equal(valid.userBubbleColor, '#a1b2c3');
+  assert.equal(valid.userBubbleStrength, 36);
+  assert.equal(valid.effects.composerGlowThickness, 2);
+  assert.equal(valid.effects.sidebarGlowColor, 'rose');
+  assert.equal(valid.effects.sidebarGlowSpeed, 0.6);
+  assert.equal(valid.effects.sidebarHideNativeSpinner, false);
+  assert.deepEqual(valid.workflow, {
+    ...DEFAULT_CONFIG.workflow,
+    sidebarProjectLimit: -1,
+    turnOutline: false,
+    taskbarUnreadBadge: false,
+    fileContextMenu: false,
+  });
+
+  const low = sanitizeConfig({
+    userBubbleColor: '',
+    userBubblePreset: 'pink',
+    userBubbleStrength: 3,
+    workflow: { sidebarProjectLimit: -9, turnOutline: 'false', taskbarUnreadBadge: 0 },
+    effects: { composerGlowThickness: 0, sidebarGlowColor: 'pink', sidebarGlowSpeed: 0 },
+  });
+  assert.equal(low.userBubblePreset, 'accent');
+  assert.equal(low.userBubbleColor, '#6482f6');
+  assert.equal(low.userBubbleStrength, 10);
+  assert.equal(low.workflow.sidebarProjectLimit, -1);
+  assert.equal(low.workflow.turnOutline, true);
+  assert.equal(low.workflow.taskbarUnreadBadge, true);
+  assert.equal(low.effects.composerGlowThickness, 1);
+  assert.equal(low.effects.sidebarGlowColor, 'sync');
+  assert.equal(low.effects.sidebarGlowSpeed, 0.25);
+
+  const high = sanitizeConfig({
+    userBubbleColor: 'rgb(0 0 0)',
+    userBubbleStrength: 80,
+    workflow: { sidebarProjectLimit: 15, fileContextMenu: 'false' },
+    effects: { composerGlowThickness: 4, sidebarGlowSpeed: 8, sidebarHideNativeSpinner: 0 },
+  });
+  assert.equal(high.userBubbleColor, '#6482f6');
+  assert.equal(high.userBubbleStrength, 60);
+  assert.equal(high.workflow.sidebarProjectLimit, 10);
+  assert.equal(high.workflow.fileContextMenu, true);
+  assert.equal(high.effects.composerGlowThickness, 3);
+  assert.equal(high.effects.sidebarGlowSpeed, 2);
+  assert.equal(high.effects.sidebarHideNativeSpinner, true);
+  assert.equal(
+    sanitizeConfig({ workflow: { sidebarProjectLimit: '4' } }).workflow.sidebarProjectLimit,
+    0,
+  );
+  assert.equal(
+    sanitizeConfig({ workflow: { sidebarProjectLimit: 6 } }).workflow.sidebarProjectLimit,
+    6,
+  );
+});
+
+test('conversation glow defaults on in old configs and accepts only booleans', () => {
+  assert.equal(DEFAULT_CONFIG.effects.convGlow, true);
+  for (const value of [undefined, null, 'false', 0, {}]) {
+    const { effects } = sanitizeConfig({ effects: { homeGlow: false, convGlow: value } });
+    assert.equal(effects.homeGlow, false);
+    assert.equal(effects.convGlow, true);
+  }
+  assert.equal(sanitizeConfig({ effects: { convGlow: false } }).effects.convGlow, false);
+  assert.equal(sanitizeConfig({ effects: { convGlow: true } }).effects.convGlow, true);
+});

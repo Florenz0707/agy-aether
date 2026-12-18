@@ -1219,6 +1219,9 @@ const mainSurfaces = [
   '.surface-main',
 ];
 const composerShell = '.surface-composer';
+const effectSidebars = "[data-testid='sidebar'], nav, aside";
+const effectTurnSelector = `${chat.response}, ${chat.userStep}`;
+const inactiveEffectTurnRoots = `${effectSidebars}, ${conversationRows}`;
 const conversationSurfaces = [
   chat.conversation,
   "[data-testid='active-conversation']",
@@ -1227,7 +1230,6 @@ const conversationSurfaces = [
 const inactiveEffectRoots = [
   '[data-aether-ui]',
   '[hidden]',
-  '[inert]',
   '.hidden',
   chat.markdown,
   chat.userBubble,
@@ -1324,59 +1326,168 @@ export const effectActivityAttributes = [
   ]),
 ];
 
-function visibleEffectAnchor(element: Element) {
-  return (
-    !element.closest(inactiveEffectRoots) &&
-    (element.matches(decorativeActivity) || !element.closest("[aria-hidden='true']"))
-  );
+type EffectAnchorVisibility = ReadonlySet<Element> | 'backdrop';
+
+function visibleEffectAnchor(element: Element, visibility?: EffectAnchorVisibility) {
+  if (element.closest(inactiveEffectRoots)) return false;
+  if (visibility === 'backdrop') return true;
+  for (
+    let inert = element.closest('[inert]');
+    inert;
+    inert = inert.parentElement?.closest('[inert]') ?? null
+  ) {
+    if (!visibility?.has(inert)) return false;
+  }
+  return element.matches(decorativeActivity) || !element.closest("[aria-hidden='true']");
 }
 
-function effectAnchors(root: ParentNode, selector: string): Element[] {
+function effectAnchors(
+  root: ParentNode,
+  selector: string,
+  visibility?: EffectAnchorVisibility,
+): Element[] {
   const elements = Array.from(root.querySelectorAll(selector));
   if ('matches' in root && (root as Element).matches(selector)) elements.unshift(root as Element);
-  return elements.filter(visibleEffectAnchor);
+  return elements.filter((element) => visibleEffectAnchor(element, visibility));
 }
 
-function firstEffectAnchor(root: ParentNode, selectors: readonly string[]) {
+function firstEffectAnchor(
+  root: ParentNode,
+  selectors: readonly string[],
+  accepts: (element: Element) => boolean = () => true,
+  visibility?: EffectAnchorVisibility,
+) {
   for (const selector of selectors) {
-    const anchor = effectAnchors(root, selector)[0];
+    const anchor = effectAnchors(root, selector, visibility).find(accepts);
     if (anchor) return anchor;
   }
   return null;
 }
 
+function renderedEffectBox(element: Element, root: Document) {
+  if (!(root.defaultView && root.defaultView.innerWidth > 0)) return;
+  const documentBox = root.documentElement?.getBoundingClientRect?.();
+  const bodyBox = root.body?.getBoundingClientRect?.();
+  if (![documentBox, bodyBox].some((box) => box && box.width > 0 && box.height > 0)) return;
+  return element.getBoundingClientRect?.();
+}
+
+function hasUsableSurfaceBox(element: Element, root: Document) {
+  const box = renderedEffectBox(element, root);
+  return !box || (box.width >= 80 && box.height >= 80);
+}
+
+function findComposerSurface(composer: Element, root: Document) {
+  let surface: Element | null = null;
+  for (let node = composer.parentElement; node; node = node.parentElement) {
+    if (node.matches('body, html, #root') || node.querySelector(effectSidebars)) break;
+    if (hasUsableSurfaceBox(node, root)) surface = node;
+  }
+  return surface ?? composer.parentElement ?? root.getElementById('root') ?? root.body;
+}
+
+function findEffectTurn(surface: Element | null, visibility?: EffectAnchorVisibility) {
+  return surface
+    ? firstEffectAnchor(
+        surface,
+        [effectTurnSelector],
+        (anchor) => !anchor.closest(inactiveEffectTurnRoots),
+        visibility,
+      )
+    : null;
+}
+
 function effectRoute(root: Document) {
   const url = root.defaultView?.location;
   const path = url?.hash.startsWith('#/') ? url.hash.slice(1).split('?')[0] : url?.pathname;
-  return { path, id: conversationPath.exec(path ?? '')?.[2] ?? null };
+  const search = url?.search;
+  const hashSearch = url?.hash.split('?')[1];
+  const query = search ? new URLSearchParams(search) : undefined;
+  const hashQuery = hashSearch ? new URLSearchParams(hashSearch) : undefined;
+  const id =
+    conversationPath.exec(path ?? '')?.[2] ??
+    conversationQueryKeys
+      .flatMap((key) => [query?.get(key), hashQuery?.get(key)])
+      .find(isConversationId);
+  const desktop = /^(?:file|vscode-file|app|antigravity):$/i.test(url?.protocol ?? '');
+  return { path: path ?? '', id, desktop };
 }
 
-export function findEffectSurface(root: Document) {
-  const { path, id } = effectRoute(root);
-  const conversation = firstEffectAnchor(root, conversationSurfaces);
-  const home = firstEffectAnchor(root, homeSurfaces);
-  const main = firstEffectAnchor(root, mainSurfaces);
-  const homeRoute = !path || /^\/(?:home\/?)?$/.test(path);
-  const viewId = conversationId(conversation);
-  const hasTurns = conversation?.querySelector(`${chat.response}, ${chat.userStep}`);
-  if (id || (!home && conversation && (!homeRoute || viewId || hasTurns))) {
+function resolveEffectSurface(root: Document, visibility?: EffectAnchorVisibility) {
+  const { path, id, desktop } = effectRoute(root);
+  const backdrop = visibility === 'backdrop';
+  const usable = (element: Element) => hasUsableSurfaceBox(element, root);
+  const conversation = firstEffectAnchor(root, conversationSurfaces, usable, visibility);
+  const home = firstEffectAnchor(root, homeSurfaces, usable, visibility);
+  const main = firstEffectAnchor(root, mainSurfaces, usable, visibility);
+  const composer = findComposerAnchor(root, visibility);
+  let composerMain = composer?.closest(mainSurfaces.join(', ')) ?? null;
+  while (composerMain && !usable(composerMain)) {
+    composerMain = composerMain.parentElement?.closest(mainSurfaces.join(', ')) ?? null;
+  }
+  const workArea = composerMain ?? main;
+  const fallback =
+    !home && !workArea && !conversation && composer ? findComposerSurface(composer, root) : null;
+  const element = backdrop
+    ? ([conversation, home, main, fallback, root.getElementById('root'), root.body].find(
+        (candidate) => candidate && visibleEffectAnchor(candidate, visibility) && usable(candidate),
+      ) ?? null)
+    : (home ?? workArea ?? conversation ?? fallback);
+  const turn =
+    findEffectTurn(conversation, visibility) ??
+    findEffectTurn(workArea ?? fallback, visibility) ??
+    findEffectTurn(home, visibility);
+  const viewId =
+    conversationId(conversation?.closest(conversationIdSelector) ?? null) ??
+    conversationId(turn?.closest(conversationIdSelector) ?? null);
+  if (id || viewId || turn) {
     return {
-      element: conversation ?? (home && main?.contains(home) ? null : main),
+      element: backdrop
+        ? element
+        : (conversation ??
+          workArea ??
+          fallback ??
+          (composer ? findComposerSurface(composer, root) : home)),
       isHome: false,
       conversationId: id ?? viewId,
     };
   }
-  const composer = findEffectComposer(root);
-  const composerMain = composer?.closest(mainSurfaces.join(', '));
-  const element = home ?? (homeRoute ? (composerMain ?? main ?? conversation) : null);
-  return { element, isHome: !!element, conversationId: null };
+  const homeRoute =
+    !path ||
+    /^\/(?:(?:home|new|start|welcome|launchpad)\/?)?$/i.test(path) ||
+    /\/(?:index|workbench)\.html$/i.test(path);
+  const settingsRoute = /^\/settings(?:\/|$)/i.test(path);
+  const projectRoute = /^\/(?:projects|p)(?:\/|$)/i.test(path);
+  const isHome =
+    !!element &&
+    !settingsRoute &&
+    (projectRoute ? !!composer : homeRoute || desktop || !!(home || conversation || composer));
+  return { element: isHome || backdrop ? element : conversation, isHome, conversationId: null };
 }
 
-export function findEffectComposer(root: ParentNode) {
-  const input = firstEffectAnchor(root, [chat.composer]);
-  if (!input) return firstEffectAnchor(root, [composerShell, composerCard]);
+export function findEffectSurface(root: Document, ignoredInertRoots?: ReadonlySet<Element>) {
+  return resolveEffectSurface(root, ignoredInertRoots);
+}
+
+export function findBackdropSurface(root: Document): { element: Element | null; isHome: boolean } {
+  const { element, isHome } = resolveEffectSurface(root, 'backdrop');
+  return { element, isHome };
+}
+
+export function findEffectComposer(root: ParentNode, ignoredInertRoots?: ReadonlySet<Element>) {
+  return findComposerAnchor(root, ignoredInertRoots);
+}
+
+function findComposerAnchor(root: ParentNode, visibility?: EffectAnchorVisibility) {
+  const visible = (node: Element) => {
+    if (node.closest(effectSidebars)) return false;
+    const box = renderedEffectBox(node, node.ownerDocument ?? (root as Document));
+    return !box || (box.width > 0 && box.height > 0);
+  };
+  const input = firstEffectAnchor(root, [chat.composer], visible, visibility);
+  if (!input) return firstEffectAnchor(root, [composerShell, composerCard], visible, visibility);
   return (
-    firstEffectAnchor(input, [composerShell, composerCard]) ??
+    firstEffectAnchor(input, [composerShell, composerCard], visible, visibility) ??
     input.closest(`${composerShell}, ${composerCard}`) ??
     input.closest(
       "[data-testid='composer-card'], [data-testid='composer-container'], [data-testid='composer']",

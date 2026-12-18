@@ -20,6 +20,7 @@ import { resolvePaths } from '../core/paths.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
 import { createBranchService } from '../core/branch-service.ts';
+import { createWorkspaceActions } from '../core/workspace-actions.ts';
 import { DEFAULT_CONFIG, sanitizeConfig, type AetherConfig } from '../shared/config.ts';
 import { VERSION, type PushEvent, type RpcRequest } from '../shared/protocol.ts';
 import type { QuotaSnapshot, TelemetrySnapshot } from '../shared/telemetry.ts';
@@ -66,12 +67,14 @@ function readSidecarHash(path: string) {
 
 interface TranscriptSelection {
   conversationId: string | null;
+  activating?: boolean;
   current?: { snapshot: TelemetrySnapshot | null; fingerprint: string };
 }
 
 interface AttachedTarget {
   cdp: ReturnType<typeof createTargetFsm>;
   selection: TranscriptSelection;
+  replayTelemetry?: boolean;
 }
 
 const maintenanceFeedbackMs = 400;
@@ -192,6 +195,10 @@ export function startSidecar(
     const launcher = createMacosLauncher(paths);
     const transcript = createTranscriptParser(paths.brainDir, paths.conversationsDir);
     const branches = createBranchService(paths.brainDir, paths.conversationsDir);
+    const workspace = createWorkspaceActions({
+      brainDir: paths.brainDir,
+      conversationsDir: paths.conversationsDir,
+    });
     const quota = createQuotaClient({ ...quotaOptions, cacheFile: paths.quotaCache });
     const partitions = createPartitionsStore({
       path: paths.partitions,
@@ -208,13 +215,20 @@ export function startSidecar(
       return id ? transcript.read(id) : null;
     }
 
+    function reloadRenderer(target: AttachedTarget, force = false) {
+      // Replace the selection so reads started by the previous renderer cannot publish.
+      target.selection = { conversationId: target.selection.conversationId };
+      target.replayTelemetry = true;
+      void target.cdp.update(bundle, force);
+    }
+
     async function pollTelemetry() {
       if (stopped || telemetryPolling || !telemetryEnabled) return;
       telemetryPolling = true;
       try {
         await Promise.all(
           [...targets.values()].map(async (target) => {
-            if (target.cdp.state !== 'ACTIVE') return;
+            if (target.cdp.state !== 'ACTIVE' || target.selection.activating) return;
             const { selection } = target;
             const snapshot = await readTelemetry(selection).catch((error: unknown) => {
               report('Telemetry')(error);
@@ -224,10 +238,14 @@ export function startSidecar(
               snapshot !== undefined &&
               !stopped &&
               telemetryEnabled &&
-              selection === target.selection &&
-              noteTelemetry(selection, snapshot)
+              target.cdp.state === 'ACTIVE' &&
+              selection === target.selection
             ) {
-              void target.cdp.push({ event: 'telemetry:updated', data: snapshot });
+              const changed = noteTelemetry(selection, snapshot);
+              if (changed || target.replayTelemetry) {
+                target.replayTelemetry = false;
+                void target.cdp.push({ event: 'telemetry:updated', data: snapshot });
+              }
             }
           }),
         );
@@ -285,7 +303,7 @@ export function startSidecar(
           afterReply(() =>
             afterFeedback(() => {
               if (restarting) return;
-              for (const { cdp } of active) void cdp.update(bundle, true);
+              for (const target of active) reloadRenderer(target, true);
             }),
           );
           return { reloaded: active.length, bundleHash: bundle.bundleHash };
@@ -300,15 +318,29 @@ export function startSidecar(
           return telemetryEnabled ? readTelemetry(target.selection) : null;
         case 'telemetry:setActive': {
           const { conversationId } = request.params;
-          const selection: TranscriptSelection = { conversationId };
+          const selection: TranscriptSelection = { conversationId, activating: telemetryEnabled };
           target.selection = selection;
           if (!telemetryEnabled) return null;
-          const snapshot = await readTelemetry(selection);
-          if (!selection.current) noteTelemetry(selection, snapshot);
-          return snapshot;
+          try {
+            const snapshot = await readTelemetry(selection);
+            noteTelemetry(selection, snapshot);
+            afterReply(() => {
+              selection.activating = false;
+            });
+            return snapshot;
+          } catch (error) {
+            selection.activating = false;
+            throw error;
+          }
         }
         case 'branch:resolveStep':
           return branches.resolveStep(request.params.conversationId, request.params.turnNumber);
+        case 'workspace:detectEditors':
+          return workspace.detectEditors();
+        case 'workspace:openFile':
+          return workspace.openFile(request.params);
+        case 'conversation:exportMarkdown':
+          return workspace.exportMarkdown(request.params);
         case 'quota:get':
           return quota.get();
         case 'quota:refresh':
@@ -410,7 +442,7 @@ export function startSidecar(
           if (next.bundleHash === bundle.bundleHash) return;
           bundle = next;
           log('info', 'Injected bundle changed');
-          for (const { cdp } of targets.values()) void cdp.update(bundle);
+          for (const target of targets.values()) reloadRenderer(target);
         },
         report('Bundle'),
       ),

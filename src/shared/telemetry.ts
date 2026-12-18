@@ -283,7 +283,7 @@ export function resolveQuotaColorMap(
 
 export interface TurnToolCall {
   name: string;
-  status: 'done' | 'error' | 'running';
+  status: 'pending' | 'running' | 'done' | 'error';
   durationMs: number | null;
   summary: string | null;
 }
@@ -415,6 +415,22 @@ export function formatModelShortName(model: string | null | undefined): string |
 
 export function formatPercent(fraction: number) {
   return percentFormat.format(fraction);
+}
+
+export function formatTaskDuration(
+  status: TurnToolCall['status'],
+  durationMs: number | null,
+): string {
+  if (
+    status === 'pending' ||
+    durationMs === null ||
+    !Number.isFinite(durationMs) ||
+    durationMs < 0
+  ) {
+    return '--';
+  }
+  if (durationMs < 1_000) return '<1s';
+  return `${Number((durationMs / 1_000).toFixed(1))}s`;
 }
 
 export function formatDuration(ms: number | null) {

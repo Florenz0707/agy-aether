@@ -481,6 +481,7 @@ const labels = new Map(
     'No subagents': '暂无子智能体',
     'Stop All Subagents': '停止所有子智能体',
     'Cancel All Tasks': '取消所有任务',
+    'User cancelled agent execution': '用户已取消智能体执行',
     'Browser task still running…': '浏览器任务仍在运行…',
     'No browser steps recorded': '暂无浏览器步骤记录',
     'Loading Antigravity...': '正在加载 Antigravity…',

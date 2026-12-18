@@ -161,6 +161,7 @@ test('bundle falls back to RPC before hydration, retries via the host, and polls
   const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
   runInNewContext(readFileSync(new URL('../dist/injected/bundle.js', import.meta.url), 'utf8'), {
     window: host,
+    URLSearchParams,
     AbortController,
     setTimeout: (callback: () => void, delay: number) => schedule(callback, delay, false),
     setInterval: (callback: () => void, delay: number) => schedule(callback, delay, true),

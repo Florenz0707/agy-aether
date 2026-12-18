@@ -95,7 +95,7 @@ function attachStage(
   (doc.head ?? doc.documentElement).append(sheet);
 
   if (
-    win?.getComputedStyle(composer).position === 'static' ||
+    win?.getComputedStyle?.(composer)?.position === 'static' ||
     composer.matches('[data-aether-glow-anchor]')
   )
     composer.setAttribute(anchor, '');
