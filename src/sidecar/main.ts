@@ -363,7 +363,8 @@ export function startSidecar(
           flags.showContext ||
           flags.showSpeed ||
           flags.showCacheHit ||
-          flags.showTurnFooter);
+          flags.showTurnFooter ||
+          flags.showTurnTiming);
       if (!value.enabled) {
         setImmediate(() => {
           if (!config.get().enabled) void detach();

@@ -169,15 +169,31 @@ function decodeGeneration(index: number, message: Fields) {
   };
 }
 
-function decodeStep(stepType: number | null, metadata: Fields) {
+type StepColumns = Record<string, unknown>;
+
+function decodeStep(stepType: number | null, metadata: Fields, row: StepColumns) {
+  let tool: Fields;
+  try {
+    tool = nested(metadata, 4);
+  } catch {
+    tool = new Map();
+  }
+
   return {
     stepType,
-    createdMs: milliseconds(metadata, 1),
-    viewableMs: milliseconds(metadata, 6),
-    finishedMs: milliseconds(metadata, 7),
-    completedMs: milliseconds(metadata, 8),
-    startedMs: milliseconds(metadata, 32),
-    toolCallId: stringAt(nested(metadata, 4), 1),
+    createdMs: milliseconds(metadata, 1) ?? uint(row.createdMs),
+    viewableMs: milliseconds(metadata, 6) ?? uint(row.viewableMs),
+    finishedMs: milliseconds(metadata, 7) ?? uint(row.finishedMs),
+    completedMs: milliseconds(metadata, 8) ?? uint(row.completedMs),
+    startedMs: milliseconds(metadata, 32) ?? uint(row.startedMs),
+    toolCallId: stringAt(tool, 1),
+    toolName: stringAt(tool, 2),
+    toolArgs: stringAt(tool, 3),
+    status: typeof row.status === 'string' ? row.status : null,
+    failed:
+      row.is_error === 1 ||
+      row.error === 1 ||
+      (typeof row.error === 'string' && !!row.error.trim()),
   };
 }
 
@@ -213,19 +229,44 @@ function readTables(db: DatabaseSync): ConversationDb {
     .all()
     .map((col) => col.name);
   if (!columns.includes('idx')) return result;
-  const stepType = columns.includes('step_type') ? 'step_type' : 'NULL AS step_type';
-  const metadata = columns.includes('metadata') ? 'metadata' : 'NULL AS metadata';
-  for (const row of db
-    .prepare(`SELECT idx, ${stepType}, ${metadata} FROM steps ORDER BY idx`)
-    .iterate()) {
-    const index = uint(row.idx);
+  const optional = [
+    'step_type',
+    'metadata',
+    'status',
+    'step_status',
+    'error',
+    'is_error',
+    'createdMs',
+    'viewableMs',
+    'finishedMs',
+    'completedMs',
+    'startedMs',
+    'created_ms',
+    'viewable_ms',
+    'finished_ms',
+    'completed_ms',
+    'started_ms',
+  ].filter((name) => columns.includes(name));
+  const selection = ['idx', ...optional].map((name) => `"${name}"`).join(', ');
+  for (const raw of db.prepare(`SELECT ${selection} FROM steps ORDER BY idx`).iterate()) {
+    const row = {
+      ...raw,
+      status: raw.status ?? raw.step_status,
+      createdMs: raw.createdMs ?? raw.created_ms,
+      viewableMs: raw.viewableMs ?? raw.viewable_ms,
+      finishedMs: raw.finishedMs ?? raw.finished_ms,
+      completedMs: raw.completedMs ?? raw.completed_ms,
+      startedMs: raw.startedMs ?? raw.started_ms,
+    };
+
+    const index = uint(raw.idx);
     if (index === null) continue;
-    const type = uint(row.step_type);
+    const type = uint(raw.step_type);
     if (type === 23) result.checkpoints.push(index);
     try {
-      result.steps.set(index, decodeStep(type, fields(row.metadata)));
+      result.steps.set(index, decodeStep(type, fields(raw.metadata), row));
     } catch {
-      result.steps.set(index, decodeStep(type, new Map()));
+      result.steps.set(index, decodeStep(type, new Map(), row));
     }
   }
   return result;

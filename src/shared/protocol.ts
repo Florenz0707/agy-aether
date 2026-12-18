@@ -14,6 +14,7 @@ import { sanitizeConfig, type AetherConfig } from './config.ts';
 import {
   isConversationId,
   isSafePartitionKey,
+  normalizeHexColor,
   MAX_PRISM_JSON_BYTES,
   type ContextCategory,
   type PrismMigrationResult,
@@ -25,16 +26,15 @@ import {
   type QuotaSnapshot,
   type TelemetrySnapshot,
   type TurnMetrics,
+  type TurnToolCall,
 } from './telemetry.ts';
 
 export const VERSION = '0.2.0';
 export const BINDING = '__aetherBridge';
 
-export type ConfigPatch = {
-  [K in Exclude<keyof AetherConfig, 'configVersion'>]?: AetherConfig[K] extends object
-    ? Partial<AetherConfig[K]>
-    : AetherConfig[K];
-};
+type DeepPartial<T> = T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
+
+export type ConfigPatch = DeepPartial<Omit<AetherConfig, 'configVersion'>>;
 
 export interface Asset<T> {
   path: string;
@@ -320,14 +320,30 @@ const tokenFields = {
   cacheHitRate: fraction,
 };
 
-function isTurnMetrics(value: unknown): value is TurnMetrics {
-  return fields<TurnMetrics>(value, {
-    ...tokenFields,
-    stepIndex: count,
+function isTurnToolCall(value: unknown): value is TurnToolCall {
+  return fields<TurnToolCall>(value, {
+    name: (entry) => isString(entry) && entry.trim().length > 0,
+    status: (entry) => entry === 'done' || entry === 'error' || entry === 'running',
     durationMs: measurement,
-    toolCalls: count,
-    subagentTokens: count,
+    summary: (entry) => entry === null || (isString(entry) && entry.length <= 120),
   });
+}
+
+function isTurnMetrics(value: unknown): value is TurnMetrics {
+  if (!isRecord(value)) return false;
+  const { model, ttftMs, tools, ...base } = value;
+  return (
+    (!Object.hasOwn(value, 'model') || model === null || isString(model)) &&
+    (!Object.hasOwn(value, 'ttftMs') || measurement(ttftMs)) &&
+    (!Object.hasOwn(value, 'tools') || arrayOf(tools, isTurnToolCall)) &&
+    fields<Omit<TurnMetrics, 'model' | 'ttftMs' | 'tools'>>(base, {
+      ...tokenFields,
+      stepIndex: count,
+      durationMs: measurement,
+      toolCalls: count,
+      subagentTokens: count,
+    })
+  );
 }
 
 function isTelemetry(value: unknown): value is TelemetrySnapshot | null {
@@ -396,15 +412,18 @@ function isPrismMigrationResult(value: unknown): value is PrismMigrationResult {
   });
 }
 
-function matchesPatch(value: unknown, sanitized: Record<string, unknown>): boolean {
+function matchesPatch(value: unknown, sanitized: Record<string, unknown>, hex = false): boolean {
   return (
     isRecord(value) &&
     Object.entries(value).every(([key, entry]) => {
       if (key === 'configVersion' || !Object.hasOwn(sanitized, key)) return false;
       const field = sanitized[key];
-      if (isRecord(field)) return matchesPatch(entry, field);
+      if (isRecord(field)) return matchesPatch(entry, field, key === 'quotaColors');
       if (typeof field === 'number') return Number.isFinite(entry);
-      if (typeof entry === 'string') return entry.trim() === field;
+      if (typeof entry === 'string') {
+        if (hex) return entry.trim() === '' || normalizeHexColor(entry) !== '';
+        return entry.trim() === field;
+      }
       return entry === field;
     })
   );

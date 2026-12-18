@@ -332,6 +332,65 @@ test('formats metrics and quota countdowns without a renderer', () => {
   assert.equal(formatResetCountdown(200, 300), '已到重置时间');
   assert.equal(formatResetCountdown(62 * 60_000, 0), '1 小时 2 分钟');
 });
+
+test('accepts deep telemetry patches and case-insensitive HEX, while rejecting invalid values', () => {
+  const request = (params: unknown) =>
+    decodeRequest(JSON.stringify({ id: 1, method: 'config:patch', params }));
+  for (const healthy of ['#2582AB', '#2582ab', '']) {
+    const params = {
+      telemetry: {
+        turnFooterFields: { model: false },
+        quotaThresholds: { warning: 53 },
+        quotaColors: { healthy },
+        tokenUnit: 'zh',
+        indicatorTone: 'muted',
+      },
+    };
+    assert.deepEqual(request(params), { id: 1, method: 'config:patch', params });
+  }
+  for (const patch of [
+    { quotaThresholds: { critical: '7' } },
+    { quotaColors: { normal: '#123' } },
+    { quotaColors: { other: '#123456' } },
+    { turnFooterFields: { model: 1 } },
+    { turnFooterFields: { unknown: true } },
+    { tokenUnit: 'si' },
+    { indicatorTone: 'gray' },
+  ])
+    assert.equal(request({ telemetry: patch }), null);
+});
+
+test('strictly validates optional turn metrics and exact tool detail payloads', () => {
+  const [turn] = telemetry.turns;
+  const tool = { name: 'search', status: 'running', durationMs: null, summary: null };
+  const withTurn = (fields: object) => ({ ...telemetry, turns: [{ ...turn, ...fields }] });
+  for (const fields of [
+    {},
+    { model: null, ttftMs: null, tools: [] },
+    { model: 'Gemini', ttftMs: 1.25, tools: [tool] },
+  ]) {
+    const value = withTurn(fields);
+    assert.equal(isRpcResult('telemetry:get', value), true);
+    assert.deepEqual(decodePushEvent({ event: 'telemetry:updated', data: value }), {
+      event: 'telemetry:updated',
+      data: value,
+    });
+  }
+  for (const fields of [
+    { model: 42 },
+    { ttftMs: -1 },
+    { ttftMs: Infinity },
+    { tools: {} },
+    { extra: true },
+    { tools: [{ ...tool, name: '' }] },
+    { tools: [{ ...tool, status: 'stopped' }] },
+    { tools: [{ ...tool, durationMs: -1 }] },
+    { tools: [{ ...tool, summary: 2 }] },
+    { tools: [{ ...tool, summary: 'x'.repeat(121) }] },
+    { tools: [{ ...tool, id: 'private' }] },
+  ])
+    assert.equal(isRpcResult('telemetry:get', withTurn(fields)), false);
+});
 test('rejects malformed, unknown and unsafe RPC inputs', () => {
   for (const payload of [
     '{',

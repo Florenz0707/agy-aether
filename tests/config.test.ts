@@ -84,6 +84,7 @@ test('migrates old telemetry flags to the independent settings', () => {
     };
     const { telemetry } = sanitizeConfig({ telemetry: old });
     assert.deepEqual(telemetry, {
+      ...DEFAULT_CONFIG.telemetry,
       enabled: true,
       showQuota5h: enabled,
       showQuotaWeekly: enabled,
@@ -111,6 +112,7 @@ test('preserves independent current telemetry flags and fills missing flags from
     },
   });
   assert.deepEqual(config.telemetry, {
+    ...DEFAULT_CONFIG.telemetry,
     enabled: false,
     showQuota5h: true,
     showQuotaWeekly: false,
@@ -124,6 +126,42 @@ test('preserves independent current telemetry flags and fills missing flags from
     sanitizeConfig({ telemetry: { showQuotaRing: 'false', showContext: 0 } }).telemetry,
     DEFAULT_CONFIG.telemetry,
   );
+});
+
+test('sanitizes telemetry customizations without losing valid adjacent fields', () => {
+  const { telemetry } = sanitizeConfig({
+    telemetry: {
+      showTurnTiming: false,
+      turnFooterFields: { duration: false, cacheHit: 'false', unknown: true },
+      tokenUnit: 'zh',
+      indicatorTone: 'muted',
+      quotaThresholds: { healthy: 92.4, warning: 51, critical: -4 },
+      quotaColors: { healthy: ' #ABCDEF ', normal: '#12345', warning: 42, critical: '#123456' },
+    },
+  });
+  assert.equal(telemetry.showTurnTiming, false);
+  assert.deepEqual(telemetry.turnFooterFields, {
+    ...DEFAULT_CONFIG.telemetry.turnFooterFields,
+    duration: false,
+  });
+  assert.equal(telemetry.tokenUnit, 'zh');
+  assert.equal(telemetry.indicatorTone, 'muted');
+  assert.deepEqual(telemetry.quotaThresholds, { healthy: 92, warning: 51, critical: 0 });
+  assert.deepEqual(telemetry.quotaColors, {
+    healthy: '#abcdef',
+    normal: '',
+    warning: '',
+    critical: '#123456',
+  });
+  const invalid = sanitizeConfig({
+    telemetry: {
+      showTurnTiming: 0,
+      tokenUnit: 'si',
+      indicatorTone: 'bright',
+      quotaThresholds: { healthy: 2, warning: 70, critical: 100 },
+    },
+  });
+  assert.deepEqual(invalid.telemetry, DEFAULT_CONFIG.telemetry);
 });
 
 test('subagent configuration preserves legacy flags and validates the new defaults', () => {

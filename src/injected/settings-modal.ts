@@ -10,11 +10,16 @@ import {
   type RuntimeStatus,
 } from '../shared/protocol.ts';
 import {
+  DEFAULT_QUOTA_COLORS,
+  DEFAULT_QUOTA_THRESHOLDS,
   formatPercent,
   MAX_PRISM_JSON_BYTES,
+  normalizeHexColor,
   type PrismMigrationResult,
   type PrismMigrationStatus,
+  type QuotaColors,
   type QuotaSnapshot,
+  type QuotaThresholds,
 } from '../shared/telemetry.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import { drawMascotFrame } from './mascot-canvas.ts';
@@ -25,7 +30,9 @@ import {
   attachTooltip,
   createAetherCrestSvg,
   createButton,
+  createCheckbox,
   createCombobox,
+  createFieldError,
   createInput,
   createPopConfirm,
   createSegmented,
@@ -215,6 +222,10 @@ const dialogCss = `
 .aether-settings-actions > .aether-select { width: min(190px, 100%); }
 .aether-settings-actions > .aether-button { justify-self: start; }
 .aether-settings-row .aether-segmented { flex-wrap: wrap; }
+.aether-settings-quota-swatch {
+  inline-size: 16px; block-size: 16px; border-radius: 4px;
+  border: 1px solid var(--aether-ui-border); background: var(--aether-ui-card);
+}
 .aether-settings-status {
   min-height: 34px; padding: 8px 20px; border-top: 1px solid var(--aether-ui-border);
   background: color-mix(in srgb, var(--aether-ui-bg) 95%, var(--aether-ui-muted));
@@ -814,7 +825,18 @@ export function createSettingsModal(doc: Document): RendererModule {
     );
 
     const telemetryPanel = sections.get('telemetry')?.panel;
-    const telemetryToggle = (key: keyof AetherConfig['telemetry'], label: string) =>
+    const telemetryToggle = (
+      key:
+        | 'enabled'
+        | 'showTurnFooter'
+        | 'showTurnTiming'
+        | 'showQuota5h'
+        | 'showQuotaWeekly'
+        | 'showSpeed'
+        | 'showCacheHit'
+        | 'showContext',
+      label: string,
+    ) =>
       toggle(
         label,
         (config) => config.telemetry[key],
@@ -824,6 +846,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       group(
         telemetryToggle('enabled', '启用遥测'),
         telemetryToggle('showTurnFooter', '显示每轮回复指标'),
+        telemetryToggle('showTurnTiming', '回复顶部耗时与工具明细'),
       ),
       group(
         telemetryToggle('showQuota5h', '5 小时配额'),
@@ -832,7 +855,187 @@ export function createSettingsModal(doc: Document): RendererModule {
         telemetryToggle('showCacheHit', '缓存命中率'),
         telemetryToggle('showContext', '上下文窗口占用'),
       ),
+      group(
+        segmented(
+          'Token 计数单位',
+          (config) => config.telemetry.tokenUnit,
+          (tokenUnit) => ({ telemetry: { tokenUnit } }),
+          [
+            { value: 'compact', label: 'K / M / B' },
+            { value: 'zh', label: '万 / 亿' },
+          ],
+        ),
+        segmented(
+          '聊天栏指标配色',
+          (config) => config.telemetry.indicatorTone,
+          (indicatorTone) => ({ telemetry: { indicatorTone } }),
+          [
+            { value: 'semantic', label: '语义彩色' },
+            { value: 'muted', label: '静谧灰' },
+          ],
+        ),
+      ),
     );
+
+    const footerFields = element('div', '', 'aether-settings-details');
+    footerFields.setAttribute('data-aether-ui', 'telemetry-footer-options');
+    footerFields.append(element('h3', '每轮底栏展示字段'));
+    for (const [key, label] of [
+      ['tokens', 'Token 总量'],
+      ['cacheHit', '缓存命中率'],
+      ['duration', '耗时'],
+      ['model', '实际模型'],
+      ['subagent', '子智能体消耗'],
+    ] as const) {
+      footerFields.append(
+        setting(
+          label,
+          (config) => config.telemetry.turnFooterFields[key],
+          (value) => ({ telemetry: { turnFooterFields: { [key]: value } } }),
+          (options) => createCheckbox(doc, options),
+        ),
+      );
+    }
+    telemetryPanel?.append(footerFields, quotaAppearanceCard());
+
+    function quotaAppearanceCard() {
+      const card = element('div', '', 'aether-settings-details');
+      card.setAttribute('data-aether-ui', 'telemetry-quota-appearance');
+      const error = createFieldError(doc);
+      error.element.id = `${dialog.id}-quota-appearance-error`;
+      const heading = element('h3', '剩余额度阈值与色阶');
+      const actions = element('div', '', 'aether-settings-actions');
+      let rendered = state.config.telemetry;
+      let saving = false;
+      const thresholds = [
+        ['healthy', '健康'],
+        ['warning', '预警'],
+        ['critical', '告急'],
+      ] as const;
+      const colors = [
+        ['healthy', '健康'],
+        ['normal', '正常'],
+        ['warning', '预警'],
+        ['critical', '告急'],
+      ] as const;
+      const limits = thresholds.map(([key, label]) => {
+        const input = createInput(doc, {
+          ariaLabel: `${label}阈值（%）`,
+          value: String(rendered.quotaThresholds[key]),
+          signal,
+        });
+        input.element.setAttribute('inputmode', 'numeric');
+        input.element.setAttribute('aria-describedby', error.element.id);
+        card.append(row(`${label}阈值（%）`, input.element));
+        return { key, label, input };
+      });
+      const palette = colors.map(([key, label]) => {
+        const swatch = element('span', '', 'aether-settings-quota-swatch');
+        swatch.setAttribute('data-aether-ui', 'quota-color-preview');
+        swatch.setAttribute('aria-hidden', 'true');
+        const preview = (value: string) => {
+          swatch.style.background = normalizeHexColor(value);
+        };
+        const value = rendered.quotaColors[key];
+        const input = createInput(doc, {
+          ariaLabel: `${label}颜色`,
+          placeholder: '跟随主题',
+          value,
+          signal,
+          onChange: preview,
+        });
+        input.element.setAttribute('aria-describedby', error.element.id);
+        preview(value);
+        card.append(row(`${label}颜色`, input.element, { trailing: swatch }));
+        return { key, label, input, preview };
+      });
+      card.prepend(heading);
+
+      function sync(next: AetherConfig['telemetry'], force = false) {
+        for (const { key, input } of limits) {
+          if (force || input.getValue() === String(rendered.quotaThresholds[key]))
+            input.setValue(String(next.quotaThresholds[key]));
+        }
+        for (const { key, input, preview } of palette) {
+          if (force || input.getValue() === rendered.quotaColors[key]) {
+            input.setValue(next.quotaColors[key]);
+            preview(next.quotaColors[key]);
+          }
+        }
+        rendered = next;
+      }
+      updateConfig.push((config) => sync(config.telemetry));
+
+      async function save(patch: NonNullable<ConfigPatch['telemetry']>) {
+        if (saving) return;
+        saving = true;
+        const before = rendered;
+        error.setMessage();
+        apply.setLoading(true);
+        reset.setDisabled(true);
+        for (const { input } of [...limits, ...palette]) input.setDisabled(true);
+        try {
+          const config = await bridge.call('config:patch', { telemetry: patch });
+          if (!signal.aborted) sync(rendered === before ? config.telemetry : rendered, true);
+        } catch {
+          if (!signal.aborted) error.setMessage('无法保存配额阈值与色阶。');
+        } finally {
+          saving = false;
+          apply.setLoading(false);
+          reset.setDisabled(false);
+          for (const { input } of [...limits, ...palette]) input.setDisabled(false);
+        }
+      }
+
+      const apply = action(
+        '保存阈值与色阶',
+        () => {
+          const quotaThresholds: QuotaThresholds = { ...rendered.quotaThresholds };
+          const quotaColors: Partial<QuotaColors> = {};
+          for (const { key, label, input } of limits) {
+            const value = input.getValue().trim();
+            if (!/^\d{1,3}$/.test(value) || Number(value) > 100) {
+              error.setMessage(`${label}阈值须为 0 到 100 的整数。`);
+              input.element.focus();
+              return;
+            }
+            quotaThresholds[key] = Number(value);
+          }
+          const { critical, warning, healthy } = quotaThresholds;
+          if (!(critical < warning && warning < healthy)) {
+            error.setMessage('阈值必须满足告急 < 预警 < 健康。');
+            return;
+          }
+          for (const { key, label, input } of palette) {
+            const value = input.getValue().trim();
+            const color = normalizeHexColor(value);
+            if (value && !color) {
+              error.setMessage(`${label}颜色须填写 #RRGGBB，也可留空以跟随主题。`);
+              input.element.focus();
+              return;
+            }
+            if (color !== rendered.quotaColors[key]) quotaColors[key] = color;
+          }
+          void save({ quotaThresholds, quotaColors });
+        },
+        'primary',
+      );
+      const reset = action('恢复默认配色与阈值', () => {
+        confirmAction({
+          anchor: reset.element,
+          title: '恢复默认配额阈值与颜色？',
+          confirmLabel: '恢复默认',
+          onConfirm: () =>
+            save({
+              quotaThresholds: DEFAULT_QUOTA_THRESHOLDS,
+              quotaColors: DEFAULT_QUOTA_COLORS,
+            }),
+        });
+      });
+      actions.append(apply.element, reset.element);
+      card.append(error.element, actions);
+      return card;
+    }
 
     const quotaCard = element('div', '', 'aether-settings-details');
     const quotaStatus = element('p', '正在读取配额状态', 'aether-settings-meta');

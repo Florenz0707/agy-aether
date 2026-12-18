@@ -380,6 +380,11 @@ export const telemetryAnchorAttributes = [
   ...conversationAttributes,
   ...responseStepAttributes,
   ...responseTurnAttributes,
+  'data-streaming',
+  'data-status',
+  'aria-busy',
+  'hidden',
+  'aria-hidden',
 ];
 
 export function findComposerTelemetryPlacement(
@@ -415,9 +420,49 @@ export function findComposerTelemetryAnchor(root: Document): Element | null {
   return findComposerTelemetryPlacement(root)?.parent ?? null;
 }
 
+const thinkingContent = [
+  "[data-testid='thinking-block']",
+  "[data-testid='thinking-placeholder']",
+  "[data-testid='thinking-indicator']",
+  "[data-testid='reasoning-block']",
+  "[data-status='thinking']",
+  "[data-testid='status-loading-spinner']",
+  "[data-testid='streaming-indicator']",
+].join(', ');
+const streamingResponse = "[data-streaming='true'], [data-status='streaming'], [aria-busy='true']";
+
+function hasResponseContent(node: Element): boolean {
+  if (node.matches(`[data-aether-ui], [hidden], [aria-hidden='true'], ${thinkingContent}`))
+    return false;
+  if (node.childNodes.length === 0) {
+    return !!node.textContent?.trim() || node.matches('img, video, audio, canvas');
+  }
+  return Array.from(node.childNodes).some((child) =>
+    child.nodeType === 1
+      ? hasResponseContent(child as Element)
+      : child.nodeType === 3 && !!child.textContent?.trim(),
+  );
+}
+
+export function isStreamingOrThinkingPlaceholder(node: Element): boolean {
+  if (node.matches(thinkingContent)) return true;
+  return (
+    !hasResponseContent(node) &&
+    (node.matches(streamingResponse) ||
+      Array.from(node.querySelectorAll(`${streamingResponse}, ${thinkingContent}`)).some(
+        (marker) => !marker.closest('[data-aether-ui]'),
+      ))
+  );
+}
+
 export function findAssistantResponseAnchors(root: Document): Element[] {
   const conversation = root.querySelector(chat.conversation);
-  return Array.from((conversation ?? root).querySelectorAll(chat.response));
+  return Array.from((conversation ?? root).querySelectorAll(chat.response)).filter(
+    (node) =>
+      !node.closest("[data-aether-ui], [hidden], [aria-hidden='true']") &&
+      !node.parentElement?.closest(chat.response) &&
+      !isStreamingOrThinkingPlaceholder(node),
+  );
 }
 
 function indexAttribute(node: Element, names: string[]) {
@@ -689,6 +734,10 @@ export function getAssistantStepIndex(node: Element) {
     }
   }
   return sources.map(stepIndexProp).find((index) => index !== null) ?? null;
+}
+
+export function resolveAssistantResponseStepIndex(node: Element): number | null {
+  return getResponseStepIndex(node) ?? getAssistantStepIndex(node);
 }
 
 function userStepIndexFromFiber(node: Element) {

@@ -1,4 +1,14 @@
 import {
+  DEFAULT_QUOTA_COLORS,
+  DEFAULT_QUOTA_THRESHOLDS,
+  normalizeHexColor,
+  sanitizeQuotaThresholds,
+  type IndicatorTone,
+  type QuotaColors,
+  type QuotaThresholds,
+  type TokenUnit,
+} from './telemetry.ts';
+import {
   parseTarget,
   REASONING_EFFORTS,
   SUBAGENT_PERMISSIONS,
@@ -54,6 +64,18 @@ export interface AetherConfig {
     showCacheHit: boolean;
     showContext: boolean;
     showTurnFooter: boolean;
+    showTurnTiming: boolean;
+    turnFooterFields: {
+      tokens: boolean;
+      cacheHit: boolean;
+      duration: boolean;
+      model: boolean;
+      subagent: boolean;
+    };
+    tokenUnit: TokenUnit;
+    indicatorTone: IndicatorTone;
+    quotaThresholds: QuotaThresholds;
+    quotaColors: QuotaColors;
   };
   workflow: {
     projectPartitions: boolean;
@@ -117,6 +139,12 @@ export const DEFAULT_CONFIG: AetherConfig = {
     showCacheHit: true,
     showContext: true,
     showTurnFooter: true,
+    showTurnTiming: true,
+    turnFooterFields: { tokens: true, cacheHit: true, duration: true, model: true, subagent: true },
+    tokenUnit: 'compact',
+    indicatorTone: 'semantic',
+    quotaThresholds: { ...DEFAULT_QUOTA_THRESHOLDS },
+    quotaColors: { ...DEFAULT_QUOTA_COLORS },
   },
   workflow: {
     projectPartitions: true,
@@ -171,6 +199,12 @@ const COMPOSER_GLOW_STYLES: readonly ComposerGlowStyle[] = [
 ];
 const SIDEBAR_GLOW_STYLES: readonly SidebarGlowStyle[] = ['sweep', 'inner-pulse', 'outer-pulse'];
 
+function objectFields(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
 export function sanitizeConfig(raw: unknown): AetherConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const fonts =
@@ -183,6 +217,9 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     obj.telemetry && typeof obj.telemetry === 'object'
       ? (obj.telemetry as Record<string, unknown>)
       : {};
+  const footer = objectFields(telemetry.turnFooterFields);
+  const colors = objectFields(telemetry.quotaColors);
+  const defaults = DEFAULT_CONFIG.telemetry;
   const workflow =
     obj.workflow && typeof obj.workflow === 'object'
       ? (obj.workflow as Record<string, unknown>)
@@ -196,7 +233,7 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
 
   const defaultTarget = asString(subagents.defaultTarget, DEFAULT_CONFIG.subagents.defaultTarget);
   function telemetryFlag(
-    key: keyof AetherConfig['telemetry'],
+    key: 'showQuota5h' | 'showQuotaWeekly' | 'showSpeed' | 'showCacheHit' | 'showContext',
     legacyKey: 'showQuotaRing' | 'showContextRing' | 'showSpeedAndCache',
   ): boolean {
     return asBoolean(
@@ -270,7 +307,24 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       showSpeed: telemetryFlag('showSpeed', 'showSpeedAndCache'),
       showCacheHit: telemetryFlag('showCacheHit', 'showSpeedAndCache'),
       showContext: telemetryFlag('showContext', 'showContextRing'),
-      showTurnFooter: asBoolean(telemetry.showTurnFooter, DEFAULT_CONFIG.telemetry.showTurnFooter),
+      showTurnFooter: asBoolean(telemetry.showTurnFooter, defaults.showTurnFooter),
+      showTurnTiming: asBoolean(telemetry.showTurnTiming, defaults.showTurnTiming),
+      turnFooterFields: {
+        tokens: asBoolean(footer.tokens, defaults.turnFooterFields.tokens),
+        cacheHit: asBoolean(footer.cacheHit, defaults.turnFooterFields.cacheHit),
+        duration: asBoolean(footer.duration, defaults.turnFooterFields.duration),
+        model: asBoolean(footer.model, defaults.turnFooterFields.model),
+        subagent: asBoolean(footer.subagent, defaults.turnFooterFields.subagent),
+      },
+      tokenUnit: asEnum(telemetry.tokenUnit, ['compact', 'zh'], defaults.tokenUnit),
+      indicatorTone: asEnum(telemetry.indicatorTone, ['semantic', 'muted'], defaults.indicatorTone),
+      quotaThresholds: sanitizeQuotaThresholds(telemetry.quotaThresholds),
+      quotaColors: {
+        healthy: normalizeHexColor(colors.healthy),
+        normal: normalizeHexColor(colors.normal),
+        warning: normalizeHexColor(colors.warning),
+        critical: normalizeHexColor(colors.critical),
+      },
     },
     workflow: {
       projectPartitions: asBoolean(

@@ -217,6 +217,77 @@ export interface ContextCategory {
   tokens: number;
 }
 
+export type TokenUnit = 'compact' | 'zh';
+export type IndicatorTone = 'semantic' | 'muted';
+export type QuotaTone = 'healthy' | 'normal' | 'warning' | 'critical';
+export type QuotaThresholds = { healthy: number; warning: number; critical: number };
+export type QuotaColors = Record<QuotaTone, string>;
+
+export const DEFAULT_QUOTA_THRESHOLDS: Readonly<QuotaThresholds> = {
+  healthy: 75,
+  warning: 35,
+  critical: 15,
+};
+export const DEFAULT_QUOTA_COLORS: Readonly<QuotaColors> = {
+  healthy: '',
+  normal: '',
+  warning: '',
+  critical: '',
+};
+
+export function normalizeHexColor(value: unknown): string {
+  const color = typeof value === 'string' ? value.trim() : '';
+  return /^#[\da-f]{6}$/i.test(color) ? color.toLowerCase() : '';
+}
+
+export function sanitizeQuotaThresholds(
+  raw: unknown,
+  fallback = DEFAULT_QUOTA_THRESHOLDS,
+): QuotaThresholds {
+  function thresholds(value: unknown, defaults: QuotaThresholds) {
+    const values = quotaRecord(value) ? value : {};
+    function read(key: keyof QuotaThresholds) {
+      const number = values[key];
+      return typeof number === 'number' && Number.isFinite(number)
+        ? Math.min(100, Math.max(0, Math.round(number)))
+        : defaults[key];
+    }
+    const healthy = read('healthy');
+    const warning = read('warning');
+    const critical = read('critical');
+    return critical < warning && warning < healthy ? { healthy, warning, critical } : null;
+  }
+  const defaults = thresholds(fallback, DEFAULT_QUOTA_THRESHOLDS) ?? DEFAULT_QUOTA_THRESHOLDS;
+  return thresholds(raw, defaults) ?? { ...defaults };
+}
+
+export function resolveQuotaTone(
+  fraction: number,
+  thresholds = DEFAULT_QUOTA_THRESHOLDS,
+): QuotaTone {
+  if (fraction <= thresholds.critical / 100) return 'critical';
+  if (fraction < thresholds.warning / 100) return 'warning';
+  return fraction >= thresholds.healthy / 100 ? 'healthy' : 'normal';
+}
+
+export function resolveQuotaColorMap(
+  colors?: Partial<QuotaColors>,
+): Record<QuotaTone, string | null> {
+  return {
+    healthy: normalizeHexColor(colors?.healthy) || null,
+    normal: normalizeHexColor(colors?.normal) || null,
+    warning: normalizeHexColor(colors?.warning) || null,
+    critical: normalizeHexColor(colors?.critical) || null,
+  };
+}
+
+export interface TurnToolCall {
+  name: string;
+  status: 'done' | 'error' | 'running';
+  durationMs: number | null;
+  summary: string | null;
+}
+
 export interface TurnMetrics {
   stepIndex: number;
   inputTokens: number;
@@ -227,6 +298,9 @@ export interface TurnMetrics {
   cacheHitRate: number;
   toolCalls: number;
   subagentTokens: number;
+  model?: string | null;
+  ttftMs?: number | null;
+  tools?: TurnToolCall[];
 }
 
 export interface TelemetrySnapshot {
@@ -310,8 +384,33 @@ const percentFormat = new Intl.NumberFormat('zh-CN', {
   maximumFractionDigits: 1,
 });
 
-export function formatTokens(tokens: number) {
-  return numberFormat.format(tokens);
+export function formatTokens(tokens: number, unit?: TokenUnit) {
+  if (unit === undefined) return numberFormat.format(tokens);
+  const amount = Math.round(tokens);
+  const magnitude = Math.abs(amount);
+  const abbreviated = (divisor: number, suffix: string) =>
+    `${Number((amount / divisor).toFixed(1))}${suffix}`;
+  if (unit === 'compact') {
+    if (magnitude >= 1e9) return abbreviated(1e9, 'B');
+    if (magnitude >= 1e6) return abbreviated(1e6, 'M');
+    if (magnitude >= 1e3) return abbreviated(1e3, 'K');
+  }
+  if (unit === 'zh') {
+    if (magnitude >= 1e8) return abbreviated(1e8, '亿');
+    if (magnitude >= 1e4) return abbreviated(1e4, '万');
+  }
+  return numberFormat.format(amount);
+}
+
+export function formatModelShortName(model: string | null | undefined): string | null {
+  const name = model
+    ?.trim()
+    .split('/')
+    .at(-1)
+    ?.replace(/^MODEL_/i, '')
+    .replaceAll('_', ' ')
+    .trim();
+  return name || null;
 }
 
 export function formatPercent(fraction: number) {
