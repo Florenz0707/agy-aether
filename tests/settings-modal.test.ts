@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createActivitySignal } from '../src/injected/activity-signal.ts';
+import { createAmbientBackdrop } from '../src/injected/ambient-backdrop.ts';
 import { createBridge } from '../src/injected/bridge.ts';
-import type { RendererState } from '../src/injected/index.ts';
+import { collectUiDiagnostics } from '../src/injected/file-context-menu.ts';
+import type { RendererContext, RendererState } from '../src/injected/index.ts';
 import { createSettingsModal } from '../src/injected/settings-modal.ts';
+import { buildUserBubbleDeclaration, USER_BUBBLE_PRESETS } from '../src/injected/style-engine.ts';
 import { createToastManager } from '../src/injected/ui-kit.ts';
+import { GLOW_ANGLE_PROPERTY_CSS } from '../src/injected/working-glow.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import { COMPOSER_GLOW_THEMES } from '../src/shared/effects.ts';
 import {
   BINDING,
   decodeRequest,
@@ -136,6 +142,11 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     trigger,
     host,
     root,
+    preview(name: string) {
+      const node = root().querySelector(`[data-aether-ui="${name}"]`);
+      assert.ok(node, `Missing preview node: ${name}`);
+      return node;
+    },
     click,
     control,
     choices,
@@ -590,6 +601,144 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   assert.match(css.innerText, /文件过大 · 524289 字节/);
 });
 
+test('syncs bubble appearance and saves only valid custom colors', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('字体与排版');
+
+  const preset = '用户气泡配色';
+  const selected = () =>
+    f.choices(preset).find((option) => option.getAttribute('aria-selected') === 'true')
+      ?.textContent;
+  assert.deepEqual(
+    f.choices(preset).map(({ textContent }) => textContent),
+    ['主题强调色', '石板灰', '蔚蓝', '鼠尾草', '暖沙', '梅紫', '自定义颜色'],
+  );
+  assert.equal(selected(), '主题强调色');
+  const custom = f.root().querySelector('[data-aether-ui="bubble-custom-color"]');
+  const error = custom?.querySelector('.aether-field-error');
+  const swatch = custom?.querySelector('[data-aether-ui="bubble-color-preview"]');
+  const color = f.control('自定义气泡颜色', 'input');
+  assert.ok(custom?.hidden && color.disabled && error?.hidden && swatch);
+
+  f.choose(preset, '自定义颜色');
+  f.assertRequest('config:patch', { userBubblePreset: 'custom' });
+  const config = { ...state.config, userBubblePreset: 'custom' as const };
+  f.reply(config);
+  await flush();
+  assert.equal(custom.hidden, false);
+  assert.equal(color.disabled, false);
+  assert.equal(color.value, config.userBubbleColor);
+  assert.equal(swatch.style.background, config.userBubbleColor);
+  assert.equal(color.getAttribute('aria-describedby'), error.id);
+
+  const before = f.requests.length;
+  for (const value of ['', '#abc', 'rgba(1,2,3,0.5)', '#12345g']) {
+    color.value = value;
+    color.dispatchEvent(new Event('input'));
+    assert.equal(f.requests.length, before);
+    assert.equal(error.hidden, false);
+    assert.match(error.textContent, /#RRGGBB/);
+    assert.equal(color.getAttribute('aria-invalid'), 'true');
+    assert.equal(f.doc.querySelector('.aether-toast[data-tone="error"]'), null);
+  }
+  color.value = '#AB12CD';
+  color.dispatchEvent(new Event('input'));
+  f.assertRequest('config:patch', { userBubbleColor: '#ab12cd' });
+  assert.equal(swatch.style.background, '#ab12cd');
+  assert.equal(error.hidden, true);
+  assert.equal(color.getAttribute('aria-invalid'), null);
+  f.reply({ ...config, userBubbleColor: '#ab12cd' });
+  await flush();
+  assert.equal(color.value, '#ab12cd');
+
+  const strength = f.control('气泡着色强度');
+  assert.deepEqual(
+    [strength.min, strength.max, strength.step, strength.value],
+    ['10', '60', '1', '20'],
+  );
+  strength.value = '37';
+  strength.dispatchEvent(new Event('input'));
+  assert.equal(strength.getAttribute('aria-valuetext'), '37%');
+  strength.change();
+  f.assertRequest('config:patch', { userBubbleStrength: 37 });
+  f.reply({ ...config, userBubbleColor: '#ab12cd', userBubbleStrength: 37 });
+  await flush();
+
+  f.modal.update({
+    ...state,
+    config: {
+      ...config,
+      userBubblePreset: 'ocean',
+      userBubbleColor: '#123456',
+      userBubbleStrength: 60,
+    },
+  });
+  assert.equal(selected(), '蔚蓝');
+  assert.equal(custom.hidden, true);
+  assert.equal(color.disabled, true);
+  assert.equal(color.value, '#123456');
+  assert.equal(swatch.style.background, '#123456');
+  assert.equal(strength.getAttribute('aria-valuetext'), '60%');
+});
+
+test('compares native and tinted bubbles and updates presets, custom ink and strength immediately', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('字体与排版');
+  const surface = f.preview('bubble-preview');
+  const style = f.preview('settings-bubble-preview-style');
+  const status = f.preview('bubble-preview-status');
+  assert.equal(surface.hidden, false);
+  assert.equal(status.hidden, false);
+  assert.equal(style.textContent, '');
+
+  f.control('用户消息气泡着色').click();
+  assert.equal(status.hidden, true);
+  assert.ok(style.textContent.includes(buildUserBubbleDeclaration(state.config)));
+  const presets = Object.values(USER_BUBBLE_PRESETS);
+  for (const [index, label] of [
+    '主题强调色',
+    '石板灰',
+    '蔚蓝',
+    '鼠尾草',
+    '暖沙',
+    '梅紫',
+  ].entries()) {
+    f.choose('用户气泡配色', label);
+    assert.ok(style.textContent.includes(`oklch(from ${presets[index]} `));
+  }
+  f.choose('用户气泡配色', '自定义颜色');
+  const color = f.control('自定义气泡颜色', 'input');
+  color.value = '#123abc';
+  color.dispatchEvent(new Event('input'));
+  assert.match(style.textContent, /oklch\(from #123abc /);
+  const strength = f.control('气泡着色强度');
+  const requests = f.requests.length;
+  strength.value = '57';
+  strength.dispatchEvent(new Event('input'));
+  assert.match(style.textContent, /tint\) 57%/);
+  assert.equal(f.requests.length, requests);
+
+  f.choose('气泡预览', '原生态');
+  assert.equal(style.textContent, '');
+  assert.equal(status.hidden, true);
+  assert.equal(surface.hidden, false);
+  f.choose('气泡预览', '隐藏');
+  assert.equal(surface.hidden, true);
+  f.choose('气泡预览', '实时预览');
+  assert.equal(surface.hidden, false);
+  assert.match(style.textContent, /tint\) 57%/);
+  assert.equal(f.requests.length, requests);
+  f.control('用户消息气泡着色').click();
+  assert.equal(status.hidden, false);
+  assert.equal(style.textContent, '');
+});
+
 test('saves every telemetry toggle and displays manual refresh, push, and offline quota status', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -790,6 +939,59 @@ test('patches both session action toggles from the workflow page', async (t) => 
   await flush();
   assert.equal(checked(branch), false);
   assert.equal(checked(edit), false);
+});
+
+test('syncs the project conversation limit and new workflow switches', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('工作流与分组');
+  const limit = '项目默认展示会话数';
+  const selected = () =>
+    f.choices(limit).find((option) => option.getAttribute('aria-selected') === 'true')?.textContent;
+  assert.deepEqual(
+    f.choices(limit).map(({ textContent }) => textContent),
+    ['宿主默认', ...Array.from({ length: 10 }, (_, index) => `${index + 1} 条`), '全部展开'],
+  );
+  assert.equal(selected(), '宿主默认');
+  const workflow = { ...state.config.workflow };
+  for (const [label, value] of [
+    ['7 条', 7],
+    ['全部展开', -1],
+    ['宿主默认', 0],
+  ] as const) {
+    f.choose(limit, label);
+    f.assertRequest('config:patch', { workflow: { sidebarProjectLimit: value } });
+    workflow.sidebarProjectLimit = value;
+    f.reply({ ...state.config, workflow: { ...workflow } });
+    await flush();
+    assert.equal(selected(), label);
+  }
+  const toggles = [
+    ['左侧常驻轮次目录', 'turnOutline'],
+    ['窗口标题未读数提醒', 'taskbarUnreadBadge'],
+    ['文件右键菜单与导出 Markdown', 'fileContextMenu'],
+  ] as const;
+  for (const [label, key] of toggles) {
+    const control = f.control(label);
+    assert.equal(checked(control), true);
+    control.click();
+    f.assertRequest('config:patch', { workflow: { [key]: false } });
+    workflow[key] = false;
+    f.reply({ ...state.config, workflow: { ...workflow } });
+    await flush();
+    assert.equal(checked(control), false);
+  }
+  f.modal.update({
+    ...state,
+    config: { ...state.config, workflow: { ...workflow, sidebarProjectLimit: 10 } },
+  });
+  assert.equal(selected(), '10 条');
+  for (const [label] of toggles) assert.equal(checked(f.control(label)), false);
+  f.modal.update(state);
+  assert.equal(selected(), '宿主默认');
+  for (const [label] of toggles) assert.equal(checked(f.control(label)), true);
 });
 
 test('checks Prism availability and imports partitions through the workflow page', async (t) => {
@@ -1151,6 +1353,44 @@ test('settings shares the document toast above its scrim and restores background
   assert.deepEqual(stack.children, [sessionToast]);
 });
 
+test('opening settings preserves the ambient glow and its diagnostic while the chat becomes inert', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  f.window.history.replaceState({}, '', '/c/current');
+  const app = f.doc.createElement('div');
+  app.id = 'root';
+  const conversation = f.doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  app.append(conversation);
+  f.doc.body.append(app);
+  const activity = createActivitySignal(f.document);
+  const backdrop = createAmbientBackdrop(f.document, activity);
+  t.after(() => {
+    backdrop.unmount();
+    activity.dispose();
+  });
+  backdrop.mount(state, { document: f.document } as RendererContext);
+  const glow = f.doc.querySelector('[data-aether-ui="ambient-glow"]');
+  const ripple = f.doc.querySelector('[data-aether-ui="ambient-ripple"]');
+  assert.ok(glow);
+  assert.ok(ripple);
+  f.mount();
+  f.trigger()?.click();
+  assert.ok(f.host());
+  assert.ok(app.hasAttribute('inert'));
+  assert.equal(glow.hasAttribute('inert'), false);
+  assert.equal(ripple.hasAttribute('inert'), false);
+
+  f.mutation({ type: 'attributes', target: app, attributeName: 'inert' });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(activity.getSnapshot().surface, null);
+  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-glow"]'), glow);
+  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-ripple"]'), null);
+  assert.equal(collectUiDiagnostics(f.document, state.config).ambientGlow.mounted, true);
+});
+
 test('external subagent settings discover targets and manage credentials without pre-filling the key', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -1373,7 +1613,7 @@ test('external subagent settings discover targets and manage credentials without
   assert.equal(password.value, '');
 });
 
-test('edits visual effects and previews both slider values before saving', async (t) => {
+test('syncs visual effects and previews slider values before saving', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.mount();
@@ -1385,39 +1625,58 @@ test('edits visual effects and previews both slider values before saving', async
 
   const intensity = f.control('背景微光强度');
   const speed = f.control('流光速度');
+  const thickness = f.control('流光边框粗细');
+  const sidebarSpeed = f.control('侧栏流光速度');
+  assert.deepEqual(
+    [thickness.min, thickness.max, thickness.step, thickness.value],
+    ['1', '3', '0.5', '1.5'],
+  );
+  assert.deepEqual(
+    [sidebarSpeed.min, sidebarSpeed.max, sidebarSpeed.step, sidebarSpeed.value],
+    ['0.25', '2', '0.05', '1'],
+  );
   assert.deepEqual(
     [intensity.min, intensity.max, intensity.step, intensity.value],
     ['0', '100', '1', '70'],
   );
   assert.deepEqual([speed.min, speed.max, speed.step, speed.value], ['0.25', '2', '0.05', '1']);
+  const effectsPage = f.root().querySelector('#aether-settings-effects');
+  assert.ok(effectsPage);
   const readouts = () =>
-    f
-      .root()
-      .querySelectorAll('.aether-slider-value')
-      .map(({ textContent }) => textContent);
-  assert.deepEqual(readouts(), ['70', '1.00x']);
+    effectsPage.querySelectorAll('.aether-slider-value').map(({ textContent }) => textContent);
+  assert.deepEqual(readouts(), ['70', '1.00x', '1.5 px', '1.00x']);
   intensity.value = '100';
   intensity.dispatchEvent(new Event('input'));
   speed.value = '0.25';
   speed.dispatchEvent(new Event('input'));
-  assert.deepEqual(readouts(), ['100', '0.25x']);
+  thickness.value = '2.5';
+  thickness.dispatchEvent(new Event('input'));
+  sidebarSpeed.value = '1.35';
+  sidebarSpeed.dispatchEvent(new Event('input'));
+  assert.deepEqual(readouts(), ['100', '0.25x', '2.5 px', '1.35x']);
   assert.equal(f.requests.length, requests);
   intensity.change();
   f.assertRequest('config:patch', { effects: { ambientIntensity: 100 } });
   speed.change();
   f.assertRequest('config:patch', { effects: { composerGlowSpeed: 0.25 } });
+  thickness.change();
+  f.assertRequest('config:patch', { effects: { composerGlowThickness: 2.5 } });
+  sidebarSpeed.change();
+  f.assertRequest('config:patch', { effects: { sidebarGlowSpeed: 1.35 } });
 
   for (const [label, key] of [
     ['主页背景微光', 'homeGlow'],
     ['主页字符波纹', 'homeRipple'],
     ['工作输入框流光', 'composerGlow'],
     ['侧栏进行中流光', 'sidebarGlow'],
+    ['流光时隐藏宿主原生转圈', 'sidebarHideNativeSpinner'],
   ]) {
     assert.ok(label && key);
     const control = f.control(label);
     assert.equal(checked(control), true);
     control.click();
     f.assertRequest('config:patch', { effects: { [key]: false } });
+    f.reply({ ...state.config, effects: { ...state.config.effects, [key]: false } });
   }
   for (const [label, key, value, selected, labels] of [
     ['波纹触发模式', 'rippleTrigger', 'click-only', '仅点击显示', ['仅点击显示', '点击和移动显示']],
@@ -1428,6 +1687,13 @@ test('edits visual effects and previews both slider values before saving', async
       'mono',
       '单色',
       ['极光', '钴蓝', '翡翠', '琥珀', '玫瑰', '单色'],
+    ],
+    [
+      '侧栏流光配色',
+      'sidebarGlowColor',
+      'rose',
+      '玫瑰',
+      ['跟随输入框流光', '极光', '钴蓝', '翡翠', '琥珀', '玫瑰', '单色'],
     ],
     [
       '侧栏流光样式',
@@ -1452,6 +1718,7 @@ test('edits visual effects and previews both slider values before saving', async
   assert.equal(checked(move), true);
   f.assertRequest('config:patch', { effects: { rippleTrigger: 'click-and-move' } });
   assert.match(f.root().innerText, /32 px.*180 ms/);
+  await flush();
   f.modal.update({
     ...state,
     config: {
@@ -1460,13 +1727,206 @@ test('edits visual effects and previews both slider values before saving', async
         ...state.config.effects,
         ambientIntensity: 0,
         composerGlowSpeed: 2,
+        composerGlowThickness: 3,
+        sidebarGlowSpeed: 0.5,
+        sidebarGlowColor: 'cobalt',
+        sidebarHideNativeSpinner: true,
         rippleTrigger: 'click-only',
       },
     },
   });
   await flush();
-  assert.deepEqual(readouts(), ['0', '2.00x']);
+  assert.deepEqual(readouts(), ['0', '2.00x', '3.0 px', '0.50x']);
+  assert.equal(
+    f.choices('侧栏流光配色').find((option) => option.getAttribute('aria-selected') === 'true')
+      ?.textContent,
+    '钴蓝',
+  );
+  assert.equal(checked(f.control('流光时隐藏宿主原生转圈')), true);
   assert.equal(checked(click), true);
+});
+
+test('renders all effect samples with shared palettes, playback modes, and local slider drafts', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('光影与波纹');
+  const ambient = f.preview('ambient-preview');
+  const aurora = f.preview('ambient-glow');
+  const composer = f.preview('preview-composer');
+  const sidebar = f.preview('preview-conversation');
+  const glowCss = f.preview('settings-glow-preview-style');
+  const ambientCss = f.preview('settings-ambient-preview-style');
+  const property = f.doc.querySelector('[data-aether-ui="settings-glow-property"]');
+  assert.equal(property?.textContent, GLOW_ANGLE_PROPERTY_CSS);
+  assert.equal(f.root().querySelector('[data-aether-ui="settings-glow-property"]'), null);
+
+  assert.deepEqual(
+    aurora.children.map((orb) => orb.getAttribute('data-orb')),
+    ['indigo', 'cyan', 'lavender'],
+  );
+  assert.match(ambientCss.textContent, /opacity: 0.7/);
+  const homeGlow = f.control('主页背景微光');
+  const convGlow = f.control('对话页背景微光');
+  assert.equal(checked(convGlow), true);
+  homeGlow.click();
+  assert.match(ambientCss.textContent, /opacity: 0.7/);
+  assert.equal(aurora.hasAttribute('data-drifting'), true);
+  convGlow.click();
+  f.assertRequest('config:patch', { effects: { convGlow: false } });
+  assert.match(ambientCss.textContent, /opacity: 0;/);
+  assert.equal(aurora.hasAttribute('data-drifting'), false);
+  homeGlow.click();
+  assert.match(ambientCss.textContent, /opacity: 0.7/);
+  f.choose('背景预览', '关闭');
+  assert.equal(ambient.hidden, true);
+  f.choose('背景预览', '微光与波纹');
+  assert.equal(ambient.hidden, false);
+
+  const requests = f.requests.length;
+  for (const [label, value] of [
+    ['背景微光强度', '42'],
+    ['流光速度', '2'],
+    ['流光边框粗细', '3'],
+    ['侧栏流光速度', '2'],
+  ]) {
+    assert.ok(label && value);
+    const slider = f.control(label);
+    slider.value = value;
+    slider.dispatchEvent(new Event('input'));
+  }
+  assert.equal(f.requests.length, requests);
+  assert.match(ambientCss.textContent, /opacity: 0.42/);
+  assert.match(glowCss.textContent, /inset:-3px;[\s\S]*padding:3px/);
+  assert.match(glowCss.textContent, /aether-composer-flow 1.8s linear/);
+  assert.match(glowCss.textContent, /aether-sidebar-sweep 1.2s/);
+
+  function assertSidebarAccent(theme: keyof typeof COMPOSER_GLOW_THEMES) {
+    const [light, dark] = COMPOSER_GLOW_THEMES[theme];
+    assert.ok(
+      glowCss.textContent.includes(
+        `[data-aether-sidebar-glow] { --aether-glow-accent:light-dark(${light.split(' ')[0]}, ${dark.split(' ')[0]}); }`,
+      ),
+    );
+  }
+  f.choose('流光配色', '翡翠');
+  assert.equal(composer.getAttribute('data-aether-composer-glow'), 'emerald');
+  assertSidebarAccent('emerald');
+  f.choose('侧栏流光配色', '玫瑰');
+  f.choose('流光配色', '单色');
+  assertSidebarAccent('rose');
+  f.choose('侧栏流光配色', '跟随输入框流光');
+  assertSidebarAccent('mono');
+  f.choose('侧栏流光样式', '外光晕脉冲');
+  assert.equal(sidebar.getAttribute('data-aether-sidebar-style'), 'outer-pulse');
+  assert.match(glowCss.textContent, /aether-glow-breathe 1.05s/);
+
+  const suppression = /sidebar-glow="running"[^\n]+animate-spin[^\n]+\{\s*display:none !important/;
+  assert.ok(sidebar.querySelector('.animate-spin'));
+  assert.match(glowCss.textContent, suppression);
+  f.control('流光时隐藏宿主原生转圈').click();
+  assert.doesNotMatch(glowCss.textContent, suppression);
+  f.control('流光时隐藏宿主原生转圈').click();
+
+  for (const [label, sample, target, attribute] of [
+    ['输入框预览', f.preview('composer-glow-preview'), composer, 'data-aether-glow-state'],
+    ['侧栏预览', f.preview('sidebar-glow-preview'), sidebar, 'data-aether-sidebar-glow'],
+  ] as const) {
+    assert.equal(target.getAttribute(attribute), 'running');
+    f.choose(label, '等待审批');
+    assert.equal(target.getAttribute(attribute), 'approval');
+    assert.equal(sample.hidden, false);
+    assert.match(glowCss.textContent, /light-dark\(#b46b09, #ffc164\)/);
+    f.choose(label, '关闭');
+    assert.equal(sample.hidden, true);
+    assert.equal(sample.hasAttribute('data-paused'), true);
+    f.choose(label, '运行中');
+    assert.equal(sample.hidden, false);
+    assert.equal(target.getAttribute(attribute), 'running');
+  }
+});
+
+test('cancels preview motion on suspension, respects pointer mode, and cleans up on close and unmount', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  const ambient = f.preview('ambient-preview');
+  const aurora = f.preview('ambient-glow');
+  const canvas = f.preview('ambient-preview-ripple');
+  const propertySelector = '[data-aether-ui="settings-glow-property"]';
+  const samples = [ambient, f.preview('composer-glow-preview'), f.preview('sidebar-glow-preview')];
+  const press = () => f.pointer(ambient, 'pointerdown', 80, 40);
+  const assertPaused = () => {
+    for (const sample of samples) assert.equal(sample.hasAttribute('data-paused'), true);
+    assert.equal(aurora.hasAttribute('data-drifting'), false);
+    assert.equal(f.frames.size, 0);
+    press();
+    assert.equal(f.frames.size, 0);
+  };
+
+  assertPaused();
+  const showEffects = () => f.click('光影与波纹');
+  showEffects();
+  f.choose('波纹触发模式', '仅点击显示');
+  f.pointer(ambient, 'pointermove', 80, 40);
+  assert.equal(f.frames.size, 0);
+  press();
+  f.flushFrame(80);
+  assert.ok(canvas.canvasContext.glyphs.length > 0);
+  f.flushFrame(1600);
+  assert.equal(f.frames.size, 0);
+  f.choose('波纹触发模式', '点击和移动显示');
+  f.pointer(ambient, 'pointermove', 80, 40);
+  assert.equal(f.frames.size, 1);
+  f.flushFrame(3200);
+  assert.equal(f.frames.size, 0);
+  f.pointer(ambient, 'pointermove', 100, 40);
+  assert.equal(f.frames.size, 0);
+  f.pointer(ambient, 'pointermove', 112, 40);
+  assert.equal(f.frames.size, 1);
+  f.choose('背景预览', '关闭');
+  assert.equal(f.frames.size, 0);
+  f.choose('背景预览', '微光与波纹');
+
+  for (const [suspend, resume] of [
+    [() => f.click('常规与汉化'), showEffects],
+    [() => f.setFocus(false), () => f.setFocus(true)],
+    [() => f.setHidden(true), () => f.setHidden(false)],
+    [() => f.setReducedMotion(true), () => f.setReducedMotion(false)],
+  ] as const) {
+    for (const sample of samples) assert.equal(sample.hasAttribute('data-paused'), false);
+    assert.equal(aurora.hasAttribute('data-drifting'), true);
+    press();
+    assert.equal(f.frames.size, 1);
+    suspend();
+    assertPaused();
+    resume();
+    assert.equal(f.frames.size, 0);
+  }
+  f.control('主页字符波纹').click();
+  press();
+  assert.equal(f.frames.size, 0);
+  f.control('主页字符波纹').click();
+  press();
+  assert.equal(f.frames.size, 1);
+  f.click('关闭设置');
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.doc.querySelector(propertySelector), null);
+  assert.equal(f.host(), null);
+  press();
+  assert.equal(f.frames.size, 0);
+
+  f.trigger()?.click();
+  showEffects();
+  assert.equal(f.doc.querySelectorAll(propertySelector).length, 1);
+  f.pointer(f.preview('ambient-preview'), 'pointerdown', 80, 40);
+  assert.equal(f.frames.size, 1);
+  f.modal.unmount();
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.doc.querySelector(propertySelector), null);
+  assert.equal(f.host(), null);
 });
 
 test('edits pixel mascot settings and previews active mascots', async (t) => {
@@ -1540,4 +2000,72 @@ test('edits pixel mascot settings and previews active mascots', async (t) => {
   assert.equal(resets, 1);
   assert.equal(storage.get('unrelated'), 'keep');
   assert.equal(f.requests.length, requests);
+});
+
+test('copies a structural UI snapshot and reports clipboard results inline', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const conversation = f.doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  conversation.setAttribute('data-conversation-id', 'private-chat-id');
+  conversation.textContent = 'private chat text /Users/private/file.ts';
+  const glow = f.doc.createElement('div');
+  glow.setAttribute('data-aether-ui', 'ambient-glow');
+  glow.setAttribute('data-theme', 'light');
+  glow.style.opacity = '0.6';
+  glow.rect = { left: 180, top: 20, right: 400, bottom: 320, width: 220, height: 300 };
+  f.doc.body.append(conversation, glow);
+  const copies: string[] = [];
+  Object.assign(f.window.navigator, {
+    clipboard: { writeText: async (value: string) => void copies.push(value) },
+  });
+  f.mount();
+  f.trigger()?.click();
+  f.click('系统与启动');
+  const copy = f.click('复制界面诊断');
+  assert.equal(copy.getAttribute('data-aether-ui'), 'runtime-maintenance');
+  assert.equal(loading(copy), 'true');
+  await flush();
+  assert.equal(loading(copy), null);
+  const payload = copies[0];
+  assert.ok(payload);
+  assert.doesNotMatch(payload, /private|file\.ts|custom\.css/);
+  const summary = JSON.parse(payload) as {
+    flags: { convGlow: boolean; fileContextMenu: boolean };
+    effectSurface: unknown;
+    ambientGlow: unknown;
+    recentContextEvents: unknown[];
+  };
+  assert.equal(summary.flags.convGlow, true);
+  assert.equal(summary.flags.fileContextMenu, state.config.workflow.fileContextMenu);
+  assert.deepEqual(summary.effectSurface, {
+    found: true,
+    isHome: false,
+    hasConversationId: true,
+    tag: 'main',
+    testid: 'conversation-view',
+    rect: { w: 400, h: 300 },
+  });
+  assert.deepEqual(summary.ambientGlow, {
+    mounted: true,
+    theme: 'light',
+    opacity: 0.6,
+    rect: { l: 180, t: 20, w: 220, h: 300 },
+  });
+  assert.deepEqual(summary.recentContextEvents, []);
+  const status = f.root().querySelector('.aether-settings-status');
+  assert.equal(status?.textContent, '已复制界面诊断摘要（不含聊天内容与路径）。');
+  assert.equal(status?.getAttribute('data-tone'), 'success');
+
+  Object.assign(f.window.navigator, {
+    clipboard: {
+      writeText: async () => {
+        throw new Error('private clipboard failure');
+      },
+    },
+  });
+  copy.click();
+  await flush();
+  f.assertNotice('无法复制界面诊断摘要。', 'error');
+  assert.equal(loading(copy), null);
 });

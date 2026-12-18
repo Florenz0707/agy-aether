@@ -10,6 +10,14 @@
 
 ### 新增
 
+- 新增默认启用的对话页背景微光开关，与主页共用强度和设置预览。「热重载与维护」可复制仅含界面结构与近期右键判定的诊断摘要。
+- 汉化词典新增 `"User cancelled agent execution"` 译文（`用户已取消智能体执行`）。
+
+- 完成 **M5.3** 侧栏与聊天工作流增强及外观微调：
+  - 扩展 `src/shared/config.ts`、`src/shared/protocol.ts` 与 `src/sidecar/main.ts`：新增用户气泡配色预设/自定义色/强度、`workflow.sidebarProjectLimit`/`turnOutline`/`taskbarUnreadBadge`/`fileContextMenu` 与 `effects.convGlow`/`composerGlowThickness`/`sidebarGlowColor`/`sidebarGlowSpeed`/`sidebarHideNativeSpinner` 配置契约，并接入 `workspace:detectEditors`、`workspace:openFile` 与 `conversation:exportMarkdown` 三个 Sidecar RPC；
+  - 新增 `src/core/workspace-actions.ts`：实现 macOS 本机编辑器探测（VS Code / Cursor / Zed / Antigravity / 系统默认）、严格防命令注入的 `execFile` 安全文件打开（含行列号跳转与 Finder 定位）与会话 Markdown 原子导出；
+  - 新增 3 个渲染端工作流模块并注册至 `src/injected/index.ts`：`sidebar-enhancements.ts`（项目默认展示会话数 `0 / 1..10 / -1` 与后台完成窗口标题 `(N)` 未读提醒，卸载无痕还原）、`turn-outline.ts`（多轮对话左侧常驻圆点目录与摘要 Tooltip 跳转，窄窗自动避让）与 `file-context-menu.ts`（支持 Shadow DOM `composedPath()` 与同源 `iframe`、聊天正文/已更改文件/工具卡片/文件树与标签页右键菜单，区分 macOS 右键自动选词与用户预选文本、兼容多子元素变更行/多行工具卡片/行号范围/深层 React Fiber 与工作区根目录反推，提供复制绝对/相对路径、在 Finder 中显示、「打开方式 ▸」二级菜单与聊天区导出 Markdown）；
+  - 升级 `src/injected/style-engine.ts`（6 套明暗对比度安全气泡预设 + 自定义 HEX + 10%–60% 混合强度）、`src/injected/working-glow.ts`（输入框流光边框粗细、侧栏流光独立配色与速度、运行态隐藏宿主原生转圈且保留审批/错误图标）、`src/injected/ambient-backdrop.ts` / `selectors.ts`（主页与对话页独立背景微光开关、支持宿主设置页及弹窗打开时持续显示微光、避让侧栏并校准明暗可见度）及 `src/injected/settings-modal.ts` / `settings-previews.ts`（对应设置控件、四组同源实时预览与隐私安全界面诊断摘要复制）。
 - 完成 **M5.2** 单次聊天遥测三位一体展示与配额/指标深度自定义：
   - 扩展 `src/shared/telemetry.ts`、`src/shared/config.ts`、`src/shared/protocol.ts` 与 `src/core/config-store.ts`：新增 `TurnToolCall`、`TurnMetrics` 可选 `model`/`ttftMs`/`tools` 字段、`formatTokens(value, 'compact' | 'zh')`（`K/M/B` 与 `万/亿` 单位）、`resolveQuotaTone` / `resolveQuotaColorMap` / `sanitizeQuotaThresholds` 纯函数、递归深层 `ConfigPatch` 局部合并，以及 `telemetry.showTurnTiming`、`turnFooterFields`、`tokenUnit`、`indicatorTone`、`quotaThresholds`、`quotaColors` 配置契约（旧版 `config.json` 严格向后兼容）；
   - 渲染端 `src/injected/telemetry-ui.ts` 落地回复顶部单行耗时徽标与可展开工具调用明细（记忆展开态、保护原生思考块与代码块）、可逐项开关字段的每轮底栏与完整四项明细 `Tooltip`、全局统一 `compact`/`zh` 计数单位、`semantic`/`muted` 指标风格、自定义配额阈值与对比度安全自定义色阶，并在仪表盘「速率与会话用量」卡片补齐会话各轮汇总与实际模型标注；
@@ -21,6 +29,11 @@
   - `src/mcp/server.ts` 新增自身入口产物哈希变更监听，空闲时自动优雅退出供宿主按需拉起新版，有活跃 Worker / Ask 任务时自动延迟至任务完成后退出，单元测试扩展至 364 项。
 
 ### 修复
+
+- 修复文件右键菜单将页内焦点切换误判为窗口失焦而立即关闭的问题。
+- 修复宿主设置页及 Aether 或宿主弹窗打开时背景微光消失的问题。微光继续避让侧栏，字符波纹仅在可交互的主页或对话页启用。
+
+- 对话右键菜单兼容缺少标准会话标记的桌面布局、同源 iframe、带行号范围和状态徽标的文件行与工具卡片。右键按下时跳过字符波纹。
 
 - 修复单次聊天/单轮遥测数据丢失与 DOM 锚点匹配缺陷（M5.2）：
   - 重构 `src/core/conversation-db.ts` 与 `src/core/transcript-parser.ts` 的 `fuseDatabase()`：修复 `transcript.jsonl` 存在但每轮 Token 为 0 时直接丢弃 `.pb` 会话库真实单轮统计的 Bug，改为按 `stepIndex` 区间与轮次序深度融合 `.pb` 权威 Token、缓存命中率、实际返回模型、TTFT 与脱敏工具调用明细，并兼容多 generation 单轮聚合与纯 `.pb` / 纯 JSONL 降级；

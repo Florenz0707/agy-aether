@@ -27,6 +27,8 @@ type ToolDetails = Omit<TurnToolCall, 'name' | 'status'> & {
 
 type Turn = Tokens & {
   stepIndex: number | null;
+  latestStep: number | null;
+  userStep?: number;
   startedAt: number | null;
   endedAt: number | null;
   explicitDuration: number | null;
@@ -40,7 +42,7 @@ type Turn = Tokens & {
   toolTokens: number;
 };
 
-const transcriptTools = new WeakMap<TelemetrySnapshot, Map<number | null, ToolDetails[]>>();
+const transcriptTurns = new WeakMap<TelemetrySnapshot, Turn[]>();
 
 const zeroTokens = { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
 
@@ -150,7 +152,8 @@ function toolStatus(value: unknown, error: unknown): ToolDetails['status'] {
     .replace(/^(?:tool_call_|step_)?status_/, '');
   if (/^(?:done|completed?|success|succeeded|finished)$/.test(status)) return 'done';
   if (/^(?:error|failed|failure|cancelled|canceled|timed_out)$/.test(status)) return 'error';
-  if (/^(?:running|pending|in_progress|started|queued)$/.test(status)) return 'running';
+  if (/^(?:pending|queued|waiting|not_started|todo|unstarted)$/.test(status)) return 'pending';
+  if (/^(?:running|in_progress|started|executing)$/.test(status)) return 'running';
   return null;
 }
 
@@ -204,6 +207,13 @@ function mergeTool(primary: ToolDetails, other: ToolDetails): ToolDetails {
   };
 }
 
+const toolStatusRank: Record<TurnToolCall['status'], number> = {
+  pending: 0,
+  running: 1,
+  done: 2,
+  error: 2,
+};
+
 function addTool(turn: Turn, tool: ToolDetails) {
   const index = tool.id ? turn.toolPositions.get(tool.id) : undefined;
   const previous = index === undefined ? undefined : turn.tools[index];
@@ -211,7 +221,9 @@ function addTool(turn: Turn, tool: ToolDetails) {
     const latest = {
       ...tool,
       status:
-        tool.status === 'running' && previous.status && previous.status !== 'running'
+        tool.status &&
+        previous.status &&
+        toolStatusRank[tool.status] < toolStatusRank[previous.status]
           ? previous.status
           : tool.status,
     };
@@ -288,6 +300,7 @@ function createTurn(startedAt: number | null, currentTokens = 0): Turn {
   return {
     ...zeroTokens,
     stepIndex: null,
+    latestStep: null,
     startedAt,
     endedAt: null,
     explicitDuration: null,
@@ -303,11 +316,16 @@ function createTurn(startedAt: number | null, currentTokens = 0): Turn {
 }
 
 function turnMetrics(turn: Turn | undefined): TurnMetrics | null {
-  if (!turn || turn.stepIndex === null) return null;
+  if (!turn) return null;
+  const stepIndex = turn.stepIndex ?? (turn.tools.length ? turn.latestStep : null);
+  if (stepIndex === null) return null;
   return {
     ...stats(turn),
-    stepIndex: turn.stepIndex,
-    durationMs: elapsed(turn.startedAt, turn.endedAt) ?? turn.explicitDuration,
+    stepIndex,
+    durationMs:
+      turn.stepIndex === null
+        ? null
+        : (elapsed(turn.startedAt, turn.endedAt) ?? turn.explicitDuration),
     toolCalls: Math.max(turn.toolCalls, turn.tools.length),
     subagentTokens: turn.subagentTokens,
     model: turn.model,
@@ -337,11 +355,12 @@ function aggregate(conversationId: string) {
       const type = row.type.replace(/^(?:CORTEX_)?STEP_TYPE_/, '');
       const at = timestamp(row.created_at);
       if (type === 'USER_INPUT') {
-        if (turn && turn.stepIndex !== null) turns.push(turn);
+        if (turn && (turn.stepIndex !== null || turn.tools.length)) turns.push(turn);
         turn = createTurn(
           at,
           tokenCount(row.current_tokens) ?? estimateText(row.user_input ?? row.content ?? row.text),
         );
+        turn.userStep = step;
         previousPlannerAt = null;
         return true;
       }
@@ -354,6 +373,7 @@ function aggregate(conversationId: string) {
 
       const tools = toolUsage(row);
       turn ??= createTurn(null);
+      turn.latestStep = Math.max(turn.latestStep ?? step, step);
       turn.toolCalls += tools.toolCalls;
       for (const tool of tools.tools) addTool(turn, tool);
       turn.subagentTokens += tools.subagentTokens;
@@ -404,7 +424,8 @@ function aggregate(conversationId: string) {
       return true;
     },
     snapshot(): TelemetrySnapshot {
-      const recordedTurns = turn?.stepIndex != null ? [...turns, turn] : turns;
+      const recordedTurns =
+        turn && (turn.stepIndex !== null || turn.tools.length) ? [...turns, turn] : turns;
       const metrics = recordedTurns.map(turnMetrics).filter((entry) => entry !== null);
       const snapshot: TelemetrySnapshot = {
         ...stats(total),
@@ -419,9 +440,12 @@ function aggregate(conversationId: string) {
         latestTtftMs,
         turns: metrics,
       };
-      transcriptTools.set(
+      transcriptTurns.set(
         snapshot,
-        new Map(recordedTurns.map(({ stepIndex, tools }) => [stepIndex, tools.slice()])),
+        recordedTurns.map((entry) => ({
+          ...entry,
+          tools: entry.tools.slice(),
+        })),
       );
       return snapshot;
     },
@@ -669,11 +693,13 @@ function addDatabaseStep(turn: Turn, step: DatabaseStep) {
 function databaseTurns({ generations, steps }: ConversationDb) {
   const userSteps = [...steps]
     .filter(([, step]) => step.stepType === USER_INPUT)
-    .map(([index]) => index);
+    .map(([index]) => index)
+    .sort((a, b) => a - b);
   const groups = new Map<
     number,
     { turn: Turn; linked: Set<number>; userStep: number | undefined }
   >();
+  const userAt = (index: number) => userSteps[firstStepAtOrAfter(userSteps, index + 1) - 1];
   const total = { ...zeroTokens };
   const unlinked = { ...zeroTokens };
   for (const generation of generations) {
@@ -689,7 +715,7 @@ function databaseTurns({ generations, steps }: ConversationDb) {
       accumulate(unlinked, generation);
       continue;
     }
-    const userStep = userSteps[firstStepAtOrAfter(userSteps, anchor + 1) - 1];
+    const userStep = userAt(anchor);
     const key = userStep ?? anchor;
     const group = groups.get(key) ?? {
       turn: createTurn(null),
@@ -704,19 +730,30 @@ function databaseTurns({ generations, steps }: ConversationDb) {
     const { ttftMs, streamingMs } = generation;
     if (ttftMs !== null || streamingMs !== null)
       turn.explicitDuration = (turn.explicitDuration ?? 0) + (ttftMs ?? 0) + (streamingMs ?? 0);
-    for (const index of generation.stepIndices) linked.add(index);
+    for (const index of generation.stepIndices) {
+      if (userAt(index) === userStep) linked.add(index);
+    }
     groups.set(key, group);
   }
 
-  // Tools and user/completion timestamps may be present on steps absent from generation metadata.
-  const turns = [...groups.values()].sort(
-    (a, b) => (a.turn.stepIndex ?? -1) - (b.turn.stepIndex ?? -1),
-  );
-  const anchors = turns.map(({ turn }) => turn.stepIndex ?? -1);
+  // A persisted user/tool sequence can precede its generation metadata.
+  for (const [index, step] of steps) {
+    const userStep = userAt(index);
+    if (userStep === undefined || (!step.toolCallId && !step.toolName)) continue;
+    if (!groups.has(userStep)) {
+      groups.set(userStep, { turn: createTurn(null), linked: new Set(), userStep });
+    }
+    const { turn } = groups.get(userStep)!;
+    turn.latestStep = Math.max(turn.latestStep ?? index, index);
+  }
+
+  const stepIndex = (turn: Turn) => turn.stepIndex ?? turn.latestStep ?? -1;
+  const turns = [...groups.values()].sort((a, b) => stepIndex(a.turn) - stepIndex(b.turn));
+  const anchors = turns.map(({ turn }) => stepIndex(turn));
   const linkedSteps = new Set(turns.flatMap(({ linked }) => [...linked]));
   for (const [index, step] of steps) {
     if (linkedSteps.has(index)) continue;
-    const user = userSteps[firstStepAtOrAfter(userSteps, index + 1) - 1];
+    const user = userAt(index);
     if (user !== undefined) groups.get(user)?.linked.add(index);
     else if (step.toolCallId || step.toolName)
       turns[firstStepAtOrAfter(anchors, index)]?.linked.add(index);
@@ -780,11 +817,16 @@ function fuseDatabase(
   transcript: TelemetrySnapshot | null,
 ): TelemetrySnapshot | null {
   const { generations, checkpoints } = database;
-  if (!generations.length && !checkpoints.length) return transcript;
 
   const logged = transcript?.turns ?? [];
   const endpoints = logged.map(({ stepIndex }) => stepIndex);
   const { turns: databaseGroups, total: databaseTotal, unlinked } = databaseTurns(database);
+  if (!databaseGroups.length && !generations.length && !checkpoints.length) return transcript;
+  const loggedDetails = transcript ? transcriptTurns.get(transcript) : undefined;
+  const loggedByUser = new Map<number, number>();
+  for (const [index, { userStep }] of (loggedDetails ?? []).entries()) {
+    if (userStep !== undefined) loggedByUser.set(userStep, index);
+  }
   const dbFirst = databaseGroups[0]?.turn.stepIndex;
   const dbLast = databaseGroups.at(-1)?.turn.stepIndex;
   const first = endpoints[0];
@@ -799,36 +841,63 @@ function fuseDatabase(
     dbLast != null &&
     (dbLast < first ||
       (dbFirst > last && databaseGroups.every(({ userStep }) => userStep === undefined)));
-  const aligned = new Map<number, Turn>();
+  const aligned = new Map<number, { turn: Turn; userStep: number | undefined; score: number }>();
   const extra: TurnMetrics[] = [];
   for (const [ordinal, { turn, userStep }] of databaseGroups.entries()) {
-    if (turn.stepIndex === null) continue;
-    const position = ordinalMatch ? ordinal : firstStepAtOrAfter(endpoints, turn.stepIndex);
+    const metrics = turnMetrics(turn);
+    if (!metrics) continue;
+    const userMatch = userStep === undefined ? undefined : loggedByUser.get(userStep);
+    const position = firstStepAtOrAfter(endpoints, metrics.stepIndex);
     const earlier = endpoints[position - 1];
-    const index =
+    const fallsInEarlierTurn =
       userStep !== undefined &&
       earlier !== undefined &&
       userStep <= earlier &&
-      endpoints[position] !== turn.stepIndex
-        ? position - 1
-        : position;
-    if (!logged[index]) {
-      const metrics = turnMetrics(turn);
-      if (metrics) extra.push(metrics);
+      endpoints[position] !== metrics.stepIndex;
+    const index =
+      userMatch !== undefined
+        ? userMatch
+        : ordinalMatch
+          ? ordinal
+          : fallsInEarlierTurn
+            ? position - 1
+            : position;
+    const loggedUser = loggedDetails?.[index]?.userStep;
+    if (
+      !logged[index] ||
+      (!ordinalMatch &&
+        loggedUser !== undefined &&
+        userStep !== undefined &&
+        loggedUser !== userStep)
+    ) {
+      extra.push(metrics);
       continue;
     }
-    const target = aligned.get(index) ?? createTurn(null);
-    mergeDatabaseTurn(target, turn);
-    aligned.set(index, target);
+
+    const score = userMatch !== undefined ? 2 : endpoints[index] === metrics.stepIndex ? 1 : 0;
+    const previous = aligned.get(index);
+    // Without user anchors, preserve the existing interval grouping for generation fragments.
+    if (previous && userStep === undefined && previous.userStep === undefined) {
+      mergeDatabaseTurn(previous.turn, turn);
+    } else if (previous && previous.score > score) {
+      extra.push(metrics);
+    } else {
+      const displaced = previous && turnMetrics(previous.turn);
+      if (displaced) extra.push(displaced);
+      aligned.set(index, {
+        turn: { ...turn, tools: turn.tools.slice(), toolPositions: new Map(turn.toolPositions) },
+        userStep,
+        score,
+      });
+    }
   }
 
-  const details = transcript && transcriptTools.get(transcript);
   const turns = logged
     .map((turn, index): TurnMetrics => {
-      const db = aligned.get(index);
+      const db = aligned.get(index)?.turn;
       if (!db) return turn;
       const dbStats = stats(db);
-      const tools = fuseTools(db.tools, details ? (details.get(turn.stepIndex) ?? []) : []);
+      const tools = fuseTools(db.tools, loggedDetails?.[index]?.tools ?? []);
       return {
         ...turn,
         ...(dbStats.totalTokens ? dbStats : {}),
@@ -839,7 +908,8 @@ function fuseDatabase(
         toolCalls: Math.max(turn.toolCalls, db.tools.length, tools.length),
       };
     })
-    .concat(extra);
+    .concat(extra)
+    .sort((a, b) => a.stepIndex - b.stepIndex);
 
   let total = stats(databaseTotal);
   if (transcript && (!databaseGroups.length || !logged.length)) {

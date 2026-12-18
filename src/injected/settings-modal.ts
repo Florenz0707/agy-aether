@@ -24,6 +24,8 @@ import {
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import { drawMascotFrame } from './mascot-canvas.ts';
 import { resetMascotPositions } from './mascot-position.ts';
+import { collectUiDiagnostics } from './file-context-menu.ts';
+import { createSettingsPreviews } from './settings-previews.ts';
 import { findTitlebar, findTitlebarActions, visibleTitlebarButtons } from './selectors.ts';
 
 import {
@@ -222,7 +224,7 @@ const dialogCss = `
 .aether-settings-actions > .aether-select { width: min(190px, 100%); }
 .aether-settings-actions > .aether-button { justify-self: start; }
 .aether-settings-row .aether-segmented { flex-wrap: wrap; }
-.aether-settings-quota-swatch {
+.aether-settings-color-swatch {
   inline-size: 16px; block-size: 16px; border-radius: 4px;
   border: 1px solid var(--aether-ui-border); background: var(--aether-ui-card);
 }
@@ -362,6 +364,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     const shadow = host.attachShadow?.({ mode: 'open' });
     const root = shadow ?? host;
     ensureUiKitStyle(doc, shadow);
+    const previews = createSettingsPreviews(doc, root, state.config, signal);
     const style = element('style', dialogCss);
     style.setAttribute('data-aether-ui', 'settings-dialog-style');
     const dialog = element('dialog', '', 'aether-ui aether-settings-dialog');
@@ -474,6 +477,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         if (name === page) tab.setAttribute('aria-current', 'true');
         else tab.removeAttribute('aria-current');
       }
+      previews.setEffectsVisible(page === 'effects');
       if (page === 'fonts' && !fontsLoaded) {
         fontsLoaded = true;
         void listFonts()
@@ -577,12 +581,16 @@ export function createSettingsModal(doc: Document): RendererModule {
     ) {
       let rendered = readConfig(state.config);
       let request = 0;
-      writeInput(rendered);
+      function render(value: T) {
+        writeInput(value);
+        previews.update(patch(value));
+      }
+      render(rendered);
       updateConfig.push((config) => {
         const value = readConfig(config);
         if (rendered !== value) {
           rendered = value;
-          writeInput(value);
+          render(value);
         }
       });
 
@@ -590,8 +598,10 @@ export function createSettingsModal(doc: Document): RendererModule {
         const id = ++request;
         const before = state.config;
         report('');
+        const change = patch(value);
+        previews.update(change);
         void bridge
-          .call('config:patch', patch(value))
+          .call('config:patch', change)
           .then((config) => {
             if (
               !signal.aborted &&
@@ -600,12 +610,12 @@ export function createSettingsModal(doc: Document): RendererModule {
               readInput() === value
             ) {
               rendered = readConfig(config);
-              writeInput(rendered);
+              render(rendered);
             }
           })
           .catch(() => {
             if (!signal.aborted && id === request) {
-              if (readInput() === value) writeInput(readConfig(state.config));
+              if (readInput() === value) render(readConfig(state.config));
               report('无法保存设置。', 'error');
             }
           });
@@ -673,6 +683,38 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
     }
 
+    function range(
+      label: string,
+      read: (config: AetherConfig) => number,
+      patch: (value: number) => ConfigPatch,
+      min: number,
+      max: number,
+      step: number,
+      format: (value: number) => string,
+      onInput?: (value: number) => void,
+    ) {
+      const control = createSlider(doc, {
+        min,
+        max,
+        step,
+        formatValue: format,
+        ...(onInput ? { onChange: onInput } : {}),
+        ariaLabel: label,
+        signal,
+      });
+      const save = bind(read, control.getValue, control.setValue, patch);
+      const input = control.element.querySelector('input');
+      input?.addEventListener(
+        'change',
+        () => {
+          control.setValue(Number(input.value));
+          save(control.getValue());
+        },
+        { signal },
+      );
+      return row(label, control.element);
+    }
+
     function fileDetails(name: string, target: 'customCss' | 'customI18n') {
       const group = element('div', '', 'aether-settings-details');
       const detail = element('p', '', 'aether-settings-meta');
@@ -735,6 +777,85 @@ export function createSettingsModal(doc: Document): RendererModule {
       ),
       dictionary.group,
     );
+
+    function bubbleColorRows() {
+      const label = '自定义气泡颜色';
+      const error = createFieldError(doc);
+      error.element.id = `${dialog.id}-bubble-color-error`;
+      error.element.setAttribute('data-aether-ui', 'bubble-color-error');
+      const swatch = element('span', '', 'aether-settings-color-swatch');
+      swatch.setAttribute('data-aether-ui', 'bubble-color-preview');
+      swatch.setAttribute('aria-hidden', 'true');
+      const input = createInput(doc, {
+        ariaLabel: label,
+        placeholder: '#RRGGBB',
+        signal,
+        onChange(value) {
+          const color = normalizeHexColor(value);
+          swatch.style.background = color;
+          showError(!color);
+          if (color) saveColor(color);
+        },
+      });
+      input.element.setAttribute('aria-describedby', error.element.id);
+
+      function showError(invalid: boolean) {
+        error.setMessage(invalid ? '请输入 #RRGGBB 格式的颜色。' : '');
+        if (invalid) input.element.setAttribute('aria-invalid', 'true');
+        else input.element.removeAttribute('aria-invalid');
+      }
+
+      const saveColor = bind(
+        (config) => config.userBubbleColor,
+        () => normalizeHexColor(input.getValue()),
+        (color) => {
+          input.setValue(color);
+          swatch.style.background = color;
+          showError(false);
+        },
+        (userBubbleColor) => ({ userBubbleColor }),
+      );
+      const custom = row(label, input.element, { trailing: swatch });
+      custom.firstElementChild?.append(error.element);
+      custom.setAttribute('data-aether-ui', 'bubble-custom-color');
+
+      function showCustom(preset: AetherConfig['userBubblePreset']) {
+        custom.hidden = preset !== 'custom';
+        input.setDisabled(custom.hidden);
+      }
+
+      const preset = setting(
+        '用户气泡配色',
+        (config) => config.userBubblePreset,
+        (userBubblePreset) => ({ userBubblePreset }),
+        (options) => {
+          const control = createSelect(doc, {
+            ...options,
+            options: [
+              { value: 'accent', label: '主题强调色' },
+              { value: 'slate', label: '石板灰' },
+              { value: 'ocean', label: '蔚蓝' },
+              { value: 'sage', label: '鼠尾草' },
+              { value: 'sand', label: '暖沙' },
+              { value: 'plum', label: '梅紫' },
+              { value: 'custom', label: '自定义颜色' },
+            ],
+            onChange(value) {
+              showCustom(value);
+              options.onChange(value);
+            },
+          });
+          return {
+            ...control,
+            setValue(value) {
+              control.setValue(value);
+              showCustom(value);
+            },
+          };
+        },
+      );
+      return [preset, custom];
+    }
 
     const fontPanel = sections.get('fonts')?.panel;
     const fontRows = [
@@ -809,6 +930,18 @@ export function createSettingsModal(doc: Document): RendererModule {
           (config) => config.userBubbleTint,
           (userBubbleTint) => ({ userBubbleTint }),
         ),
+        ...bubbleColorRows(),
+        range(
+          '气泡着色强度',
+          (config) => config.userBubbleStrength,
+          (userBubbleStrength) => ({ userBubbleStrength }),
+          10,
+          60,
+          1,
+          (value) => `${value}%`,
+          (userBubbleStrength) => previews.update({ userBubbleStrength }),
+        ),
+        previews.bubble,
       ),
     );
 
@@ -930,7 +1063,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         return { key, label, input };
       });
       const palette = colors.map(([key, label]) => {
-        const swatch = element('span', '', 'aether-settings-quota-swatch');
+        const swatch = element('span', '', 'aether-settings-color-swatch');
         swatch.setAttribute('data-aether-ui', 'quota-color-preview');
         swatch.setAttribute('aria-hidden', 'true');
         const preview = (value: string) => {
@@ -1191,6 +1324,32 @@ export function createSettingsModal(doc: Document): RendererModule {
           (config) => config.workflow.messageEdit,
           (messageEdit) => ({ workflow: { messageEdit } }),
         ),
+        select(
+          '项目默认展示会话数',
+          (config) => String(config.workflow.sidebarProjectLimit),
+          (value) => ({ workflow: { sidebarProjectLimit: Number(value) } }),
+          [
+            { value: '0', label: '宿主默认' },
+            ...Array.from({ length: 10 }, (_, index) => ({
+              value: String(index + 1),
+              label: `${index + 1} 条`,
+            })),
+            { value: '-1', label: '全部展开' },
+          ],
+        ),
+        ...(
+          [
+            ['turnOutline', '左侧常驻轮次目录'],
+            ['taskbarUnreadBadge', '窗口标题未读数提醒'],
+            ['fileContextMenu', '文件右键菜单与导出 Markdown'],
+          ] as const
+        ).map(([key, label]) =>
+          toggle(
+            label,
+            (config) => config.workflow[key],
+            (value) => ({ workflow: { [key]: value } }),
+          ),
+        ),
       ),
       prismCard,
     );
@@ -1255,7 +1414,24 @@ export function createSettingsModal(doc: Document): RendererModule {
     });
     reload.setAttribute('data-aether-ui', 'runtime-maintenance');
     restart.setAttribute('data-aether-ui', 'runtime-maintenance');
-    maintenanceActions.append(reload, restart);
+    const copyDiagnostics = asyncAction(
+      '复制界面诊断',
+      async () => {
+        report('');
+        try {
+          const clipboard = doc.defaultView?.navigator.clipboard;
+          if (!clipboard) throw new Error('剪贴板不可用');
+          const summary = collectUiDiagnostics(doc, state.config, inertSiblings);
+          await clipboard.writeText(JSON.stringify(summary, null, 2));
+          report('已复制界面诊断摘要（不含聊天内容与路径）。', 'success');
+        } catch {
+          report('无法复制界面诊断摘要。', 'error');
+        }
+      },
+      'ghost',
+    );
+    copyDiagnostics.setAttribute('data-aether-ui', 'runtime-maintenance');
+    maintenanceActions.append(reload, restart, copyDiagnostics);
     maintenance.append(maintenanceTitle, maintenanceText, maintenanceActions);
     const launcher = element('div', '', 'aether-settings-details');
     const launcherText = element('p', '正在读取启动器状态', 'aether-settings-meta');
@@ -1411,7 +1587,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
 
     function effectToggle(
-      key: 'homeGlow' | 'homeRipple' | 'composerGlow' | 'sidebarGlow',
+      key: 'homeGlow' | 'convGlow' | 'homeRipple' | 'composerGlow' | 'sidebarGlow',
       label: string,
     ) {
       return toggle(
@@ -1422,42 +1598,38 @@ export function createSettingsModal(doc: Document): RendererModule {
     }
 
     function effectRange(
-      key: 'ambientIntensity' | 'composerGlowSpeed',
+      key: 'ambientIntensity' | 'composerGlowSpeed' | 'composerGlowThickness' | 'sidebarGlowSpeed',
       label: string,
       min: number,
       max: number,
       step: number,
       format: (value: number) => string,
     ) {
-      const control = createSlider(doc, {
+      return range(
+        label,
+        (config) => config.effects[key],
+        (value) => ({ effects: { [key]: value } }),
         min,
         max,
         step,
-        formatValue: format,
-        ariaLabel: label,
-        signal,
-      });
-      const save = bind(
-        (config) => config.effects[key],
-        control.getValue,
-        control.setValue,
-        (value) => ({ effects: { [key]: value } }),
+        format,
+        (value) => previews.update({ effects: { [key]: value } }),
       );
-      const input = control.element.querySelector('input');
-      input?.addEventListener(
-        'change',
-        () => {
-          control.setValue(Number(input.value));
-          save(control.getValue());
-        },
-        { signal },
-      );
-      return row(label, control.element);
     }
+
+    const glowColors: readonly UiOption<AetherConfig['effects']['composerGlowStyle']>[] = [
+      { value: 'aurora', label: '极光' },
+      { value: 'cobalt', label: '钴蓝' },
+      { value: 'emerald', label: '翡翠' },
+      { value: 'amber', label: '琥珀' },
+      { value: 'rose', label: '玫瑰' },
+      { value: 'mono', label: '单色' },
+    ];
 
     sections.get('effects')?.panel.append(
       group(
         effectToggle('homeGlow', '主页背景微光'),
+        effectToggle('convGlow', '对话页背景微光'),
         effectRange('ambientIntensity', '背景微光强度', 0, 100, 1, (value) => String(value)),
         effectToggle('homeRipple', '主页字符波纹'),
         segmented(
@@ -1480,6 +1652,7 @@ export function createSettingsModal(doc: Document): RendererModule {
             { value: 'medium', label: '适中' },
           ],
         ),
+        previews.ambient,
       ),
       group(
         effectToggle('composerGlow', '工作输入框流光'),
@@ -1487,14 +1660,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           '流光配色',
           (config) => config.effects.composerGlowStyle,
           (composerGlowStyle) => ({ effects: { composerGlowStyle } }),
-          [
-            { value: 'aurora', label: '极光' },
-            { value: 'cobalt', label: '钴蓝' },
-            { value: 'emerald', label: '翡翠' },
-            { value: 'amber', label: '琥珀' },
-            { value: 'rose', label: '玫瑰' },
-            { value: 'mono', label: '单色' },
-          ],
+          glowColors,
         ),
         effectRange(
           'composerGlowSpeed',
@@ -1504,6 +1670,15 @@ export function createSettingsModal(doc: Document): RendererModule {
           0.05,
           (value) => `${value.toFixed(2)}x`,
         ),
+        effectRange(
+          'composerGlowThickness',
+          '流光边框粗细',
+          1,
+          3,
+          0.5,
+          (value) => `${value.toFixed(1)} px`,
+        ),
+        previews.composer,
       ),
       group(
         effectToggle('sidebarGlow', '侧栏进行中流光'),
@@ -1517,6 +1692,26 @@ export function createSettingsModal(doc: Document): RendererModule {
             { value: 'outer-pulse', label: '外光晕脉冲' },
           ],
         ),
+        select(
+          '侧栏流光配色',
+          (config) => config.effects.sidebarGlowColor,
+          (sidebarGlowColor) => ({ effects: { sidebarGlowColor } }),
+          [{ value: 'sync', label: '跟随输入框流光' }, ...glowColors],
+        ),
+        effectRange(
+          'sidebarGlowSpeed',
+          '侧栏流光速度',
+          0.25,
+          2,
+          0.05,
+          (value) => `${value.toFixed(2)}x`,
+        ),
+        toggle(
+          '流光时隐藏宿主原生转圈',
+          (config) => config.effects.sidebarHideNativeSpinner,
+          (sidebarHideNativeSpinner) => ({ effects: { sidebarHideNativeSpinner } }),
+        ),
+        previews.sidebar,
       ),
     );
 
@@ -1641,7 +1836,9 @@ export function createSettingsModal(doc: Document): RendererModule {
       for (const sibling of hostParent.children) {
         if (
           sibling === host ||
-          sibling.matches('[data-aether-ui="toast-stack"]') ||
+          sibling.matches(
+            '[data-aether-ui="toast-stack"], [data-aether-ui="ambient-glow"], [data-aether-ui="ambient-ripple"]',
+          ) ||
           sibling.hasAttribute('inert')
         )
           continue;

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   findActiveConversationId,
+  findBackdropSurface,
   findComposerTelemetryAnchor,
   findComposerTelemetryPlacement,
+  findEffectSurface,
   i18nSidebarAction,
   isI18nConversationTitle,
   isI18nLabelInScope,
@@ -181,4 +183,171 @@ test('recognizes floating menu and row controls while protecting conversation an
       assert.equal(isI18nLabelInScope(element, text), true, `${attribute}: ${text}`);
     }
   }
+});
+
+test('detects desktop entry routes and empty conversation shells without treating active turns as Home', () => {
+  const { document, doc, window } = rendererDom();
+  const main = doc.createElement('main');
+  const view = doc.createElement('div');
+  view.setAttribute('data-testid', 'conversation-view');
+  main.append(view);
+  doc.body.append(main);
+  for (const url of [
+    'file:///Applications/Antigravity.app/Contents/Resources/index.html',
+    'vscode-file://vscode-app/Applications/Antigravity.app/workbench.html',
+    'app://antigravity/index.html',
+    'antigravity://app/',
+    'https://app.local/',
+    '/home',
+    '/new',
+    '/start',
+    '/welcome',
+    '/launchpad',
+    '/local-shell',
+  ]) {
+    window.history.replaceState(null, '', url);
+    assert.deepEqual(
+      findEffectSurface(document),
+      { element: main, isHome: true, conversationId: null },
+      url,
+    );
+  }
+  view.remove();
+  window.history.replaceState(null, '', 'antigravity://app/desktop');
+  assert.equal(findEffectSurface(document).element, main);
+  assert.equal(findEffectSurface(document).isHome, true);
+  main.append(view);
+  for (const url of ['/settings', '/projects/abc']) {
+    window.history.replaceState(null, '', url);
+    assert.equal(findEffectSurface(document).isHome, false, url);
+  }
+  for (const url of [
+    `/c/${uuid}`,
+    `/new?conversationId=${uuid}`,
+    `/index.html#/home?cascadeId=${uuid}`,
+  ]) {
+    window.history.replaceState(null, '', url);
+    assert.deepEqual(findEffectSurface(document), {
+      element: view,
+      isHome: false,
+      conversationId: uuid,
+    });
+  }
+  window.history.replaceState(null, '', '/new');
+  const home = doc.createElement('div');
+  home.className = 'surface-home';
+  main.append(home);
+  view.setAttribute('data-conversation-id', uuid);
+  assert.equal(findEffectSurface(document).isHome, false);
+  view.removeAttribute('data-conversation-id');
+  const turn = doc.createElement('div');
+  turn.setAttribute('data-testid', 'user-input-step');
+  view.append(turn);
+  assert.deepEqual(findEffectSurface(document), {
+    element: view,
+    isHome: false,
+    conversationId: null,
+  });
+  turn.remove();
+  assert.equal(findEffectSurface(document).element, home);
+  assert.equal(findEffectSurface(document).isHome, true);
+});
+
+test('finds a plain composer workspace beside a collapsed overview and ignores recent cards', () => {
+  const { document, doc, window } = rendererDom();
+  window.history.replaceState(null, '', '/new');
+  const app = doc.createElement('div');
+  const sidebar = doc.createElement('aside');
+  const collapsed = doc.createElement('div');
+  collapsed.setAttribute('data-testid', 'overview-panel-host');
+  collapsed.rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  const workspace = doc.createElement('div');
+  const wrapper = doc.createElement('div');
+  const composer = doc.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-box');
+  const recent = doc.createElement('div');
+  recent.setAttribute('data-conversation-id', uuid);
+  wrapper.append(composer);
+  workspace.append(wrapper, recent);
+  app.append(sidebar, collapsed, workspace);
+  doc.body.append(app);
+  assert.deepEqual(findEffectSurface(document), {
+    element: workspace,
+    isHome: true,
+    conversationId: null,
+  });
+
+  workspace.setAttribute('data-testid', 'home-view');
+  assert.equal(findEffectSurface(document).isHome, true);
+  const turn = doc.createElement('div');
+  turn.setAttribute('data-testid', 'user-input-step');
+  const conversation = doc.createElement('div');
+  conversation.setAttribute('data-conversation-id', uuid);
+  conversation.append(turn);
+  workspace.append(conversation);
+  assert.equal(findEffectSurface(document).isHome, false);
+  assert.equal(findEffectSurface(document).conversationId, uuid);
+});
+
+test('uses a visible composer to distinguish project entry from project lists and settings', () => {
+  const { document, doc, window } = rendererDom();
+  const app = doc.createElement('div');
+  app.id = 'root';
+  const composer = doc.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-box');
+  doc.body.append(app);
+  for (const url of ['/projects/abc', '/p/abc']) {
+    window.history.replaceState(null, '', url);
+    assert.equal(findEffectSurface(document).isHome, false);
+    app.append(composer);
+    assert.deepEqual(findEffectSurface(document), {
+      element: app,
+      isHome: true,
+      conversationId: null,
+    });
+    composer.remove();
+  }
+  app.append(composer);
+  window.history.replaceState(null, '', '/projects/abc');
+  composer.rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  assert.equal(findEffectSurface(document).isHome, false);
+  window.history.replaceState(null, '', '/settings');
+  composer.rect = app.rect;
+  assert.equal(findEffectSurface(document).isHome, false);
+});
+
+test('finds a passive backdrop on settings and behind modal-blocked host views', () => {
+  const { document, doc, window } = rendererDom();
+  const app = doc.createElement('div');
+  app.id = 'root';
+  const home = doc.createElement('main');
+  home.setAttribute('data-testid', 'home-view');
+  app.append(home);
+  doc.body.append(app);
+  window.history.replaceState(null, '', '/home');
+  app.setAttribute('inert', '');
+  assert.equal(findEffectSurface(document).element, null);
+  assert.deepEqual(findBackdropSurface(document), { element: home, isHome: true });
+
+  app.removeAttribute('inert');
+  app.setAttribute('aria-hidden', 'true');
+  home.setAttribute('data-testid', 'conversation-view');
+  const turn = doc.createElement('div');
+  turn.setAttribute('data-testid', 'user-input-step');
+  home.append(turn);
+  assert.equal(findEffectSurface(document).element, null);
+  assert.deepEqual(findBackdropSurface(document), { element: home, isHome: false });
+
+  window.history.replaceState(null, '', '#/settings/appearance');
+  assert.deepEqual(findBackdropSurface(document), { element: home, isHome: false });
+  home.className = 'hidden';
+  assert.deepEqual(findBackdropSurface(document), { element: app, isHome: false });
+  home.className = '';
+  home.setAttribute('data-aether-ui', 'preview');
+  assert.deepEqual(findBackdropSurface(document), { element: app, isHome: false });
+  home.removeAttribute('data-aether-ui');
+  home.rect = { ...home.rect, width: 79 };
+  assert.deepEqual(findBackdropSurface(document), { element: app, isHome: false });
+  app.setAttribute('hidden', '');
+  assert.deepEqual(findBackdropSurface(document), { element: doc.body, isHome: false });
 });

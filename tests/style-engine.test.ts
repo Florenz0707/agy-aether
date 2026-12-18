@@ -142,12 +142,14 @@ test('scopes important user bubble tint to the root toggle and cleans it up', ()
     css,
     /html\[data-aether-user-bubble\] \[data-testid='user-input-step'\] \[data-testid='user-message-bubble'\],\s+html\[data-aether-user-bubble\] \[data-testid='user-message-bubble'\] \{/,
   );
+  assert.match(css, /--aether-user-bubble-tint: light-dark\(oklch\(from var\(--primary, #6482f6\)/);
   assert.ok(
     css.includes(
-      'background: color-mix(in srgb, var(--primary, #2f6fb8) 20%, var(--card, var(--background, Canvas))) !important;',
+      'background: color-mix(in srgb, var(--aether-user-bubble-tint) 20%, var(--card, var(--background, Canvas))) !important;',
     ),
   );
-  const border = 'color-mix(in srgb, var(--primary, #2f6fb8) 36%, var(--border, currentColor))';
+  const border =
+    'color-mix(in srgb, var(--aether-user-bubble-tint) 34%, var(--border, currentColor))';
   assert.ok(css.includes(`border-color: ${border} !important;`));
   assert.ok(css.includes(`box-shadow: inset 0 0 0 1px ${border} !important;`));
   assert.equal(nodes.at(-1)?.textContent, assets.customCss.content);
@@ -287,6 +289,7 @@ function renderer() {
   } as Pick<Window, 'document' | 'crypto' | typeof BINDING | '__aether'>;
   const sandbox = {
     window: host,
+    URLSearchParams,
     AbortController,
     setTimeout,
     clearTimeout,
@@ -405,4 +408,63 @@ test('config pushes beat initial replies and hot reinjection owns a single set o
   host.__aether?.teardown();
   assert.deepEqual(slots(), []);
   assert.equal(doc.documentElement.getAttribute(bubbleAttribute), null);
+});
+
+test('hot updates bubble presets, custom colors and tint strength on one scoped stylesheet', () => {
+  const { doc, nodes } = documentStub();
+  const style = createStyleEngine(doc);
+  const assets = {};
+  style.mount({ config: allEnabled, assets });
+  const bubble = nodes.find((node) => node.slot === 'user-bubble');
+  assert.ok(bubble);
+
+  for (const [preset, color] of [
+    ['slate', '#78869c'],
+    ['ocean', '#4e9bc2'],
+    ['sage', '#729a7a'],
+    ['sand', '#b8905c'],
+    ['plum', '#a47cac'],
+    ['custom', '#000000'],
+  ] as const) {
+    style.update({
+      config: {
+        ...allEnabled,
+        userBubblePreset: preset,
+        userBubbleColor: '#000000',
+        userBubbleStrength: 60,
+      },
+      assets,
+    });
+    assert.equal(
+      nodes.find((node) => node.slot === 'user-bubble'),
+      bubble,
+    );
+    const css = bubble.textContent;
+    assert.ok(css?.includes(`light-dark(oklch(from ${color} clamp(0.76, l, 0.92)`));
+    assert.ok(css?.includes(`oklch(from ${color} clamp(0.30, l, 0.48)`));
+    assert.match(css ?? '', /background: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 60%/);
+    assert.match(
+      css ?? '',
+      /border-color: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 72%/,
+    );
+  }
+
+  style.update({
+    config: {
+      ...allEnabled,
+      userBubblePreset: 'custom',
+      userBubbleColor: '#ffffff',
+      userBubbleStrength: 10,
+    },
+    assets,
+  });
+  assert.match(bubble.textContent ?? '', /oklch\(from #ffffff/);
+  assert.match(
+    bubble.textContent ?? '',
+    /background: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 10%/,
+  );
+  assert.match(
+    bubble.textContent ?? '',
+    /border-color: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 24%/,
+  );
 });

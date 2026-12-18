@@ -6,19 +6,22 @@ import {
 } from '../shared/effects.ts';
 import type { ActivitySignal } from './activity-signal.ts';
 import type { RendererModule, RendererState } from './index.ts';
+import { findBackdropSurface } from './selectors.ts';
 
 const layerStyle = 'position:fixed;pointer-events:none;display:block;margin:0;';
-const surfaceAttr = 'data-aether-ambient-surface';
+const pointerOptions = { capture: true, passive: true };
+const excludedPointerTargets = '[data-aether-ui], .xterm, .monaco-editor';
 type LayerBounds = Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
 const maxRipples = 8;
 const rippleGlyphs = ['·', '∙', '∘', '+', '×', '✦'] as const;
 
-const glowCss = `
-[${surfaceAttr}] { isolation: isolate; }
+export const AMBIENT_GLOW_CSS = `
 [data-aether-ui="ambient-glow"] {
   overflow: hidden;
   contain: strict;
 }
+[data-aether-ui="ambient-glow"][data-theme="light"] { mix-blend-mode: multiply; }
+[data-aether-ui="ambient-glow"][data-theme="dark"] { mix-blend-mode: screen; }
 [data-aether-ui="ambient-glow"][data-drifting] { transition: opacity 240ms ease-out; }
 .aether-aurora-orb {
   position: absolute; inline-size: 72%; block-size: 79%; border-radius: 50%;
@@ -73,85 +76,35 @@ function ripplePalette(dark: boolean) {
 const darkInk = ripplePalette(true);
 const lightInk = ripplePalette(false);
 
-export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): RendererModule {
-  const win = doc.defaultView;
-  let effects: RendererState['config']['effects'] | undefined;
-  let unsubscribe: (() => void) | undefined;
-  let surface: Element | null = null;
-  let observer: ResizeObserver | undefined;
-  let style: HTMLStyleElement | undefined;
-  let glow: HTMLDivElement | undefined;
-  let canvas: HTMLCanvasElement | undefined;
-  let ink: CanvasRenderingContext2D | null = null;
+export function appendAuroraOrbs(doc: Document, glow: HTMLElement) {
+  for (const color of ['indigo', 'cyan', 'lavender']) {
+    const orb = doc.createElement('div');
+    orb.className = 'aether-aurora-orb';
+    orb.setAttribute('data-aether-ui', 'aurora-orb');
+    orb.setAttribute('data-orb', color);
+    glow.append(orb);
+  }
+}
+
+export function createCharacterRipple(win: Window, canvas: HTMLCanvasElement) {
+  const context = canvas.getContext('2d');
+  if (!context || !win.requestAnimationFrame) return undefined;
+  const ink = context;
   let bounds: LayerBounds | undefined;
-  let ratio = 1;
-  let strength = 0;
   let frame: number | undefined;
-  let moveListening = false;
+  let ratio = 1;
+  let strength = 0.56;
   let palette = lightInk;
   let ripples: RippleImpulse[] = [];
   let lastMove: { x: number; y: number; time: number } | undefined;
 
-  function clearFrame() {
-    if (frame !== undefined) win?.cancelAnimationFrame(frame);
-    frame = undefined;
-    ripples = [];
-  }
-
-  function removeCanvas() {
-    clearFrame();
-    if (!canvas) return;
-    surface?.removeEventListener('pointermove', pointer);
-    moveListening = false;
-    surface?.removeEventListener('pointerdown', pointer);
-    canvas.remove();
-    canvas = undefined;
-    ink = null;
-    lastMove = undefined;
-  }
-
-  function resetSurface() {
-    removeCanvas();
-    glow?.remove();
-    glow = undefined;
-    observer?.disconnect();
-    observer = undefined;
-    win?.removeEventListener('resize', layout);
-    win?.removeEventListener('scroll', layout, true);
-    surface?.removeAttribute(surfaceAttr);
-    surface = null;
-    bounds = undefined;
-    style?.remove();
-    style = undefined;
-  }
-
-  function place(layer: HTMLElement, rect: LayerBounds) {
-    layer.style.left = `${rect.left}px`;
-    layer.style.top = `${rect.top}px`;
-    layer.style.width = `${rect.width}px`;
-    layer.style.height = `${rect.height}px`;
-  }
-
-  function layout() {
-    if (!surface || !win) return;
-    const rect = surface.getBoundingClientRect();
-    const left = Math.max(0, rect.left);
-    const top = Math.max(0, rect.top);
-    bounds = {
-      left,
-      top,
-      width: Math.max(0, Math.min(rect.right, win.innerWidth) - left),
-      height: Math.max(0, Math.min(rect.bottom, win.innerHeight) - top),
-    };
-    if (glow) place(glow, bounds);
-    if (!canvas) return;
-    place(canvas, bounds);
+  function layout(rect: LayerBounds) {
+    bounds = rect;
     ratio = Math.max(1, Math.min(2, win.devicePixelRatio || 1));
-    const width = Math.ceil(bounds.width * ratio);
-    const height = Math.ceil(bounds.height * ratio);
+    const width = Math.ceil(rect.width * ratio);
+    const height = Math.ceil(rect.height * ratio);
     if (width !== canvas.width) canvas.width = width;
     if (height !== canvas.height) canvas.height = height;
-    if (!ink) return;
     ink.setTransform(ratio, 0, 0, ratio, 0, 0);
     ink.font = '500 11px ui-monospace, SFMono-Regular, Menlo, monospace';
     ink.textAlign = 'center';
@@ -160,7 +113,7 @@ export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): 
 
   function render(now: number) {
     frame = undefined;
-    if (!win || !ink || !bounds) return;
+    if (!bounds) return;
     const { width, height } = bounds;
     ink.clearRect(0, 0, width, height);
     ripples = stepRipples(ripples, now);
@@ -205,11 +158,11 @@ export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): 
   }
 
   function pointer(event: Event) {
-    if (!ink || !bounds || !canvas || !win || event.defaultPrevented) return;
-    const target = event.target as Element | null;
-    if (target?.closest?.('[data-aether-ui], .xterm, .monaco-editor')) return;
+    if (!bounds || event.defaultPrevented) return;
     const now = win.performance.now();
     const press = event.type === 'pointerdown';
+    const button = (event as PointerEvent).button;
+    if (press && typeof button === 'number' && button !== 0) return;
     const { clientX, clientY } = event as PointerEvent;
     const x = clientX - bounds.left;
     const y = clientY - bounds.top;
@@ -238,27 +191,167 @@ export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): 
       },
     ];
     if (frame === undefined) {
-      const theme = win.getComputedStyle(canvas).color;
+      const theme = win.getComputedStyle?.(canvas).color;
       palette = theme === 'rgb(255, 255, 255)' ? darkInk : lightInk;
       frame = win.requestAnimationFrame(render);
     }
+  }
+
+  return {
+    layout,
+    pointer,
+    setStrength(value: number) {
+      strength = value;
+    },
+    resetMove() {
+      lastMove = undefined;
+    },
+    stop() {
+      if (frame !== undefined) win.cancelAnimationFrame(frame);
+      frame = undefined;
+      if (ripples.length && bounds) ink.clearRect(0, 0, bounds.width, bounds.height);
+      ripples = [];
+      lastMove = undefined;
+    },
+  };
+}
+
+export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): RendererModule {
+  const win = doc.defaultView;
+  let effects: RendererState['config']['effects'] | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let surface: Element | null = null;
+  let observer: ResizeObserver | undefined;
+  let themeObserver: MutationObserver | undefined;
+  const themePreference = win?.matchMedia?.('(prefers-color-scheme: dark)');
+  let style: HTMLStyleElement | undefined;
+  let glow: HTMLDivElement | undefined;
+  let canvas: HTMLCanvasElement | undefined;
+  let ripple: ReturnType<typeof createCharacterRipple>;
+  let moveListening = false;
+  let sleeping = false;
+  let wasHome = false;
+
+  function removeCanvas() {
+    ripple?.stop();
+    if (!canvas) return;
+    if (moveListening) doc.removeEventListener('pointermove', pointer, pointerOptions);
+    moveListening = false;
+    doc.removeEventListener('pointerdown', pointer, pointerOptions);
+    canvas.remove();
+    canvas = undefined;
+    ripple = undefined;
+  }
+
+  function resetSurface() {
+    removeCanvas();
+    glow?.remove();
+    glow = undefined;
+    observer?.disconnect();
+    observer = undefined;
+    win?.removeEventListener('resize', layout);
+    win?.removeEventListener('scroll', layout, true);
+    themeObserver?.disconnect();
+    themeObserver = undefined;
+    themePreference?.removeEventListener('change', syncTheme);
+    surface = null;
+    style?.remove();
+    style = undefined;
+  }
+
+  function place(layer: HTMLElement, rect: LayerBounds) {
+    layer.style.left = `${rect.left}px`;
+    layer.style.top = `${rect.top}px`;
+    layer.style.width = `${rect.width}px`;
+    layer.style.height = `${rect.height}px`;
+  }
+
+  function layout() {
+    if (!surface || !win) return;
+    const rect = surface.getBoundingClientRect();
+    let left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(rect.bottom, win.innerHeight);
+    for (const sidebar of doc.querySelectorAll("[data-testid='sidebar'], aside")) {
+      if (
+        sidebar.closest('[hidden], .hidden, [data-aether-ui]') ||
+        sidebar.getAttribute('aria-hidden') === 'true'
+      )
+        continue;
+      const sidebarStyle = win.getComputedStyle?.(sidebar);
+      if (sidebarStyle?.display === 'none' || sidebarStyle?.visibility === 'hidden') continue;
+      const box = sidebar.getBoundingClientRect();
+      if (
+        box.left <= 24 &&
+        box.width >= 120 &&
+        box.width < win.innerWidth * 0.6 &&
+        box.right > left &&
+        box.bottom > Math.max(top, box.top) &&
+        box.top < bottom &&
+        box.left < rect.right
+      ) {
+        left = box.right;
+      }
+    }
+    const bounds = {
+      left,
+      top,
+      width: Math.max(0, Math.min(rect.right, win.innerWidth) - left),
+      height: Math.max(0, bottom - top),
+    };
+    if (glow) place(glow, bounds);
+    if (!canvas) return;
+    place(canvas, bounds);
+    ripple?.layout(bounds);
+  }
+
+  function syncTheme() {
+    if (!glow || !surface || !win || !effects) return;
+    const scheme = win.getComputedStyle?.(surface).colorScheme;
+    const explicit = scheme?.match(/^(?:only )?(light|dark)$/)?.[1];
+    if (glow.style.colorScheme !== (explicit ?? '')) glow.style.colorScheme = explicit ?? '';
+    const dark = explicit
+      ? explicit === 'dark'
+      : win.getComputedStyle?.(glow).color === 'rgb(255, 255, 255)';
+    const theme = dark ? 'dark' : 'light';
+    if (glow.getAttribute('data-theme') !== theme) glow.setAttribute('data-theme', theme);
+    const opacity = String((effects.ambientIntensity / 100) * (dark ? 0.72 : 0.85));
+    if (glow.style.opacity !== opacity) glow.style.opacity = opacity;
+  }
+
+  function pointer(event: Event) {
+    const target = event.target as Element | null;
+    if (
+      target?.closest?.(excludedPointerTargets) ||
+      event.composedPath().some((node) => (node as Element).matches?.(excludedPointerTargets))
+    )
+      return;
+    ripple?.pointer(event);
   }
 
   function layer<K extends 'div' | 'canvas'>(tag: K, name: string) {
     const node = doc.createElement(tag);
     node.setAttribute('data-aether-ui', name);
     node.setAttribute('aria-hidden', 'true');
-    node.style.cssText = `${layerStyle}z-index:${tag === 'canvas' ? -1 : -2};`;
-    surface?.prepend(node);
+    node.style.cssText = `${layerStyle}z-index:${tag === 'canvas' ? 36 : 9990};`;
+    (doc.body ?? doc.documentElement).append(node);
     return node;
   }
 
   function sync() {
-    const { surface: next, isHome, isRenderActive, reducedMotion } = activity.getSnapshot();
-    const intensity = isHome && effects?.homeGlow ? effects.ambientIntensity / 100 : 0;
+    const snapshot = activity.getSnapshot();
+    const { phase, isRenderActive, reducedMotion } = snapshot;
+    const { element: next, isHome } = snapshot.surface
+      ? { element: snapshot.surface, isHome: snapshot.isHome }
+      : findBackdropSurface(doc);
+    const glowEnabled = isHome ? effects?.homeGlow : effects?.convGlow;
+    const intensity = glowEnabled ? (effects?.ambientIntensity ?? 0) / 100 : 0;
     const level = isHome ? (effects?.homeRipple ? 'medium' : 'off') : effects?.convRipple;
     const motion = isRenderActive && !reducedMotion;
-    const animate = !!level && level !== 'off' && motion;
+    const animate = !!snapshot.surface && !!level && level !== 'off' && motion;
+    if ((!sleeping && phase === 'sleeping') || wasHome !== isHome) ripple?.stop();
+    sleeping = phase === 'sleeping';
+    wasHome = isHome;
     if (!win || !next || (!intensity && !animate)) {
       resetSurface();
       return;
@@ -266,12 +359,20 @@ export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): 
     if (next !== surface) {
       resetSurface();
       surface = next;
-      // Keep the negative-z layers above this surface's background and underneath its content.
       style = doc.createElement('style');
       style.setAttribute('data-aether-ui', 'ambient-backdrop');
-      style.textContent = glowCss;
+      style.textContent = AMBIENT_GLOW_CSS;
       (doc.head ?? doc.documentElement).append(style);
-      surface.setAttribute(surfaceAttr, '');
+      if (win.MutationObserver) {
+        themeObserver = new win.MutationObserver(syncTheme);
+        for (let node: Element | null = surface; node; node = node.parentElement) {
+          themeObserver.observe(node, {
+            attributes: true,
+            attributeFilter: ['class', 'style', 'data-theme'],
+          });
+        }
+      }
+      themePreference?.addEventListener('change', syncTheme);
       if (win.ResizeObserver) {
         observer = new win.ResizeObserver(layout);
         observer.observe(surface);
@@ -283,40 +384,36 @@ export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): 
     if (intensity) {
       if (!glow) {
         glow = layer('div', 'ambient-glow');
-        for (const color of ['indigo', 'cyan', 'lavender']) {
-          const orb = doc.createElement('div');
-          orb.className = 'aether-aurora-orb';
-          orb.setAttribute('data-orb', color);
-          glow.append(orb);
-        }
+        glow.style.color = 'light-dark(black, white)';
+        appendAuroraOrbs(doc, glow);
       }
-      glow.style.opacity = String(intensity);
-      if (motion) glow.setAttribute('data-drifting', '');
+      syncTheme();
+      if (motion && !sleeping) glow.setAttribute('data-drifting', '');
       else glow.removeAttribute('data-drifting');
     } else {
       glow?.remove();
       glow = undefined;
     }
 
-    strength = level === 'medium' ? 0.56 : 0.34;
     if (!animate) removeCanvas();
     else if (!canvas) {
       canvas = layer('canvas', 'ambient-ripple');
       // Read the host's effective scheme through the resolved light-dark() branch.
       canvas.style.color = 'light-dark(black, white)';
-      ink = canvas.getContext('2d');
-      if (ink) {
-        surface.addEventListener('pointerdown', pointer, { passive: true });
+      ripple = createCharacterRipple(win, canvas);
+      if (ripple) {
+        doc.addEventListener('pointerdown', pointer, pointerOptions);
       } else {
         removeCanvas();
         if (!glow) resetSurface();
       }
     }
-    const listenForMove = !!ink && effects?.rippleTrigger === 'click-and-move';
+    ripple?.setStrength(level === 'medium' ? 0.56 : 0.34);
+    const listenForMove = !!ripple && effects?.rippleTrigger === 'click-and-move';
     if (listenForMove !== moveListening) {
       moveListening = listenForMove;
-      if (listenForMove) surface?.addEventListener('pointermove', pointer, { passive: true });
-      else surface?.removeEventListener('pointermove', pointer);
+      if (listenForMove) doc.addEventListener('pointermove', pointer, pointerOptions);
+      else doc.removeEventListener('pointermove', pointer, pointerOptions);
     }
     layout();
   }
@@ -329,7 +426,7 @@ export function createAmbientBackdrop(doc: Document, activity: ActivitySignal): 
     },
     update(state) {
       if (effects === state.config.effects) return;
-      if (effects?.rippleTrigger !== state.config.effects.rippleTrigger) lastMove = undefined;
+      if (effects?.rippleTrigger !== state.config.effects.rippleTrigger) ripple?.resetMove();
       effects = state.config.effects;
       sync();
     },

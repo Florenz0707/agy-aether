@@ -81,6 +81,14 @@ class DomNode extends EventTarget {
     return this.document;
   }
 
+  get localName() {
+    return this.tag;
+  }
+
+  get tagName() {
+    return this.tag.toUpperCase();
+  }
+
   get parentElement(): DomNode | null {
     return this.parentNode?.nodeType === 1 ? this.parentNode : null;
   }
@@ -177,7 +185,10 @@ class DomNode extends EventTarget {
   }
 
   focus() {
-    if (this.document && this.isConnected) this.document.activeElement = this;
+    if (!this.document || !this.isConnected || this.document.activeElement === this) return;
+    const previous = this.document.activeElement;
+    this.document.activeElement = this;
+    if (previous?.isConnected) this.document.forwardElementBlur?.(previous);
   }
 
   contains(other: DomNode | null): boolean {
@@ -274,6 +285,7 @@ class DomDocument extends EventTarget {
   activeElement: DomNode | null = this.body;
   hidden = false;
   focused = true;
+  forwardElementBlur?: (target: DomNode) => void;
 
   hasFocus() {
     return this.focused;
@@ -362,6 +374,7 @@ export function rendererDom({
   shadow = true,
   nativeDialog = true,
   platform = 'MacIntel',
+  captureElementBlur = false,
 } = {}) {
   const doc = new DomDocument(shadow, nativeDialog);
   const queue = new Map<number, FrameRequestCallback>();
@@ -455,6 +468,32 @@ export function rendererDom({
   });
   Object.defineProperty(window, 'location', { get: () => location });
   Object.assign(doc, { defaultView: window });
+  if (captureElementBlur) {
+    // Node's EventTarget has no DOM ancestry. Relay non-bubbling element blur to window capture.
+    const capture = new EventTarget();
+    const add = window.addEventListener.bind(window);
+    Object.assign(window, {
+      addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ) {
+        add(type, listener, options);
+        if (type === 'blur' && (options === true || (options && options.capture))) {
+          capture.addEventListener(type, listener, options);
+        }
+      },
+    });
+    doc.forwardElementBlur = (target) => {
+      const event = new Event('blur');
+      Object.defineProperties(event, {
+        target: { value: target },
+        currentTarget: { value: window },
+        eventPhase: { value: Event.CAPTURING_PHASE },
+      });
+      capture.dispatchEvent(event);
+    };
+  }
 
   return {
     document: doc as unknown as Document,

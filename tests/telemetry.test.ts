@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   DEFAULT_QUOTA_THRESHOLDS,
   formatModelShortName,
+  formatTaskDuration,
   formatTokens,
   normalizeHexColor,
   resolveQuotaColorMap,
@@ -67,4 +68,22 @@ test('normalizes quota colors and shortens provider model IDs', () => {
   assert.equal(formatModelShortName('Gemini 3.1 Pro (High)'), 'Gemini 3.1 Pro (High)');
   for (const input of [null, undefined, '', 'MODEL_'])
     assert.equal(formatModelShortName(input), null);
+});
+
+test('formats task durations in seconds and handles unavailable measurements', () => {
+  assert.equal(formatTaskDuration('pending', 2_000), '--');
+  for (const ms of [null, NaN, Infinity, -1]) {
+    assert.equal(formatTaskDuration('running', ms), '--');
+  }
+  for (const [ms, expected] of [
+    [0, '<1s'],
+    [999, '<1s'],
+    [1_000, '1s'],
+    [1_250, '1.3s'],
+    [1_500, '1.5s'],
+    [12_400, '12.4s'],
+    [65_000, '65s'],
+  ] as const) {
+    assert.equal(formatTaskDuration('done', ms), expected);
+  }
 });

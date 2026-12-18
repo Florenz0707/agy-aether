@@ -11,14 +11,18 @@ import { createAmbientBackdrop } from './ambient-backdrop.ts';
 import { createMascotRig } from './mascot-rig.ts';
 import { createWorkingGlow } from './working-glow.ts';
 import { createBridge } from './bridge.ts';
+import { createFileContextMenu } from './file-context-menu.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
 import { createPartitionsUi } from './partitions-ui.ts';
 import { createSessionActions } from './session-actions.ts';
+import { findActiveConversationId } from './selectors.ts';
 import { createSettingsModal } from './settings-modal.ts';
+import { createSidebarEnhancements } from './sidebar-enhancements.ts';
 import { createStyleEngine } from './style-engine.ts';
 import { createTelemetryUi } from './telemetry-ui.ts';
+import { createTurnOutline } from './turn-outline.ts';
 import { createToastManager } from './ui-kit.ts';
 
 const QUOTA_REFRESH_MS = 60_000;
@@ -76,12 +80,16 @@ function startRenderer(host: Window) {
     createStyleEngine(context.document),
     createI18nEngine(context.document),
     createSettingsModal(context.document),
-    createTelemetryUi(context.document),
+    createTelemetryUi(context.document, { managedActivation: true }),
     createPartitionsUi(context.document),
     sessionActions,
   ];
+  if (context.document) {
+    modules.push(createTurnOutline(context.document), createFileContextMenu(context.document));
+  }
 
   let activity: ActivitySignal | undefined;
+  let telemetrySelection: { conversationId: string | null; pending: boolean } | undefined;
   let effectsModules: RendererModule[] = [];
   let config: AetherConfig | undefined;
   let assets: Partial<Assets> = {};
@@ -96,15 +104,16 @@ function startRenderer(host: Window) {
   let notices: ReturnType<typeof createToastManager> | undefined;
 
   function unmount() {
+    resetTelemetry();
     stopQuotaPolling();
     quotaRequest?.controller.abort();
     if (!mounted) return;
     mounted = false;
-    for (const module of effectsModules) module.unmount();
+    for (const module of effectsModules.slice().reverse()) module.unmount();
     effectsModules = [];
     activity?.dispose();
     activity = undefined;
-    for (const module of modules) module.unmount();
+    for (const module of modules.slice().reverse()) module.unmount();
   }
 
   function render() {
@@ -113,15 +122,20 @@ function startRenderer(host: Window) {
       unmount();
       return;
     }
-    const state = { config, assets, ...m2 };
     if (!activity) {
       activity = createActivitySignal(context.document);
+      activity.subscribe(() => {
+        if (syncTelemetry()) render();
+      });
       effectsModules = [
         createAmbientBackdrop(context.document, activity),
         createWorkingGlow(context.document, activity),
         createMascotRig(context.document, activity),
+        createSidebarEnhancements(context.document, activity),
       ];
     }
+    syncTelemetry();
+    const state = { config, assets, ...m2 };
     if (state.telemetryRevision !== undefined) {
       activity.notifyTelemetry(state.telemetry ?? null, state.telemetryRevision);
     }
@@ -148,6 +162,62 @@ function startRenderer(host: Window) {
           partitionsRequested = false;
         });
     }
+  }
+
+  function telemetryEnabled() {
+    const flags = config?.telemetry;
+    return Boolean(
+      config?.enabled &&
+      flags?.enabled &&
+      (flags.showQuota5h ||
+        flags.showQuotaWeekly ||
+        flags.showContext ||
+        flags.showSpeed ||
+        flags.showCacheHit ||
+        flags.showTurnFooter ||
+        flags.showTurnTiming),
+    );
+  }
+
+  function setTelemetry(snapshot: TelemetrySnapshot | null) {
+    m2.telemetry = snapshot;
+    m2.telemetryRevision = (m2.telemetryRevision ?? 0) + 1;
+  }
+
+  function resetTelemetry() {
+    telemetrySelection = undefined;
+    if (m2.telemetry) setTelemetry(null);
+  }
+
+  function activeConversation() {
+    return activity?.getSnapshot().isHome ? null : findActiveConversationId(context.document);
+  }
+
+  function syncTelemetry() {
+    if (disposed || !telemetryEnabled()) {
+      resetTelemetry();
+      return;
+    }
+    const conversationId = activeConversation();
+    if (telemetrySelection?.conversationId === conversationId) return;
+    const selection = { conversationId, pending: true };
+    telemetrySelection = selection;
+    setTelemetry(null);
+    const revision = m2.telemetryRevision;
+    void bridge
+      .call('telemetry:setActive', { conversationId })
+      .then((snapshot) => {
+        if (disposed || selection !== telemetrySelection) return;
+        selection.pending = false;
+        if (conversationId !== activeConversation() || revision !== m2.telemetryRevision) return;
+        if (snapshot && conversationId && snapshot.conversationId !== conversationId) return;
+        setTelemetry(snapshot);
+        render();
+      })
+      .catch(() => {
+        if (selection === telemetrySelection) selection.pending = false;
+      });
+    return true;
   }
 
   function refreshQuota(force = false): Promise<QuotaSnapshot> {
@@ -278,10 +348,20 @@ function startRenderer(host: Window) {
       case 'assets:i18nUpdated':
         assets = { ...assets, customI18n: message.data };
         break;
-      case 'telemetry:updated':
-        m2.telemetry = message.data;
-        m2.telemetryRevision = (m2.telemetryRevision ?? 0) + 1;
+      case 'telemetry:updated': {
+        const selection = telemetrySelection;
+        if (!telemetryEnabled() || !selection || selection.conversationId !== activeConversation())
+          return;
+        if (selection.pending && (!selection.conversationId || !message.data)) return;
+        if (
+          selection.conversationId &&
+          message.data &&
+          message.data.conversationId !== selection.conversationId
+        )
+          return;
+        setTelemetry(message.data);
         break;
+      }
       case 'quota:updated':
         m2.quota = message.data;
         break;

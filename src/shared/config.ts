@@ -22,6 +22,8 @@ export type ConvRippleLevel = 'off' | 'subtle' | 'medium';
 export type RippleTriggerMode = 'click-only' | 'click-and-move';
 export type ComposerGlowStyle = 'aurora' | 'cobalt' | 'emerald' | 'amber' | 'rose' | 'mono';
 export type SidebarGlowStyle = 'sweep' | 'inner-pulse' | 'outer-pulse';
+export type UserBubblePreset = 'accent' | 'slate' | 'ocean' | 'sage' | 'sand' | 'plum' | 'custom';
+export type SidebarGlowColor = 'sync' | ComposerGlowStyle;
 
 export interface AetherConfig {
   configVersion: number;
@@ -31,6 +33,9 @@ export interface AetherConfig {
   compactChat: boolean;
   compactSidebar: boolean;
   userBubbleTint: boolean;
+  userBubblePreset: UserBubblePreset;
+  userBubbleColor: string;
+  userBubbleStrength: number;
   customCssEnabled: boolean;
   fonts: {
     latin: string;
@@ -40,6 +45,7 @@ export interface AetherConfig {
   };
   effects: {
     homeGlow: boolean;
+    convGlow: boolean;
     ambientIntensity: number;
     homeRipple: boolean;
     rippleTrigger: RippleTriggerMode;
@@ -47,8 +53,12 @@ export interface AetherConfig {
     composerGlow: boolean;
     composerGlowStyle: ComposerGlowStyle;
     composerGlowSpeed: number;
+    composerGlowThickness: number;
     sidebarGlow: boolean;
     sidebarGlowStyle: SidebarGlowStyle;
+    sidebarGlowColor: SidebarGlowColor;
+    sidebarGlowSpeed: number;
+    sidebarHideNativeSpinner: boolean;
   };
   mascot: {
     mode: MascotMode;
@@ -81,6 +91,10 @@ export interface AetherConfig {
     projectPartitions: boolean;
     branchSession: boolean;
     messageEdit: boolean;
+    sidebarProjectLimit: number;
+    turnOutline: boolean;
+    taskbarUnreadBadge: boolean;
+    fileContextMenu: boolean;
   };
   subagents: {
     enabled: boolean;
@@ -106,6 +120,9 @@ export const DEFAULT_CONFIG: AetherConfig = {
   compactChat: true,
   compactSidebar: false,
   userBubbleTint: false,
+  userBubblePreset: 'accent',
+  userBubbleColor: '#6482f6',
+  userBubbleStrength: 20,
   customCssEnabled: false,
   fonts: {
     latin: '',
@@ -115,6 +132,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
   },
   effects: {
     homeGlow: true,
+    convGlow: true,
     ambientIntensity: 70,
     homeRipple: true,
     rippleTrigger: 'click-and-move',
@@ -122,8 +140,12 @@ export const DEFAULT_CONFIG: AetherConfig = {
     composerGlow: true,
     composerGlowStyle: 'aurora',
     composerGlowSpeed: 1,
+    composerGlowThickness: 1.5,
     sidebarGlow: true,
     sidebarGlowStyle: 'sweep',
+    sidebarGlowColor: 'sync',
+    sidebarGlowSpeed: 1,
+    sidebarHideNativeSpinner: true,
   },
   mascot: {
     mode: 'single',
@@ -150,6 +172,10 @@ export const DEFAULT_CONFIG: AetherConfig = {
     projectPartitions: true,
     branchSession: true,
     messageEdit: true,
+    sidebarProjectLimit: 0,
+    turnOutline: true,
+    taskbarUnreadBadge: true,
+    fileContextMenu: true,
   },
   subagents: {
     enabled: true,
@@ -198,6 +224,16 @@ const COMPOSER_GLOW_STYLES: readonly ComposerGlowStyle[] = [
   'mono',
 ];
 const SIDEBAR_GLOW_STYLES: readonly SidebarGlowStyle[] = ['sweep', 'inner-pulse', 'outer-pulse'];
+const SIDEBAR_GLOW_COLORS: readonly SidebarGlowColor[] = ['sync', ...COMPOSER_GLOW_STYLES];
+const USER_BUBBLE_PRESETS: readonly UserBubblePreset[] = [
+  'accent',
+  'slate',
+  'ocean',
+  'sage',
+  'sand',
+  'plum',
+  'custom',
+];
 
 function objectFields(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -253,6 +289,15 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     compactChat: asBoolean(obj.compactChat, DEFAULT_CONFIG.compactChat),
     compactSidebar: asBoolean(obj.compactSidebar, DEFAULT_CONFIG.compactSidebar),
     userBubbleTint: asBoolean(obj.userBubbleTint, DEFAULT_CONFIG.userBubbleTint),
+    userBubblePreset: asEnum(
+      obj.userBubblePreset,
+      USER_BUBBLE_PRESETS,
+      DEFAULT_CONFIG.userBubblePreset,
+    ),
+    userBubbleColor: normalizeHexColor(obj.userBubbleColor) || DEFAULT_CONFIG.userBubbleColor,
+    userBubbleStrength: Math.round(
+      clampNumber(obj.userBubbleStrength, 10, 60, DEFAULT_CONFIG.userBubbleStrength),
+    ),
     customCssEnabled: asBoolean(obj.customCssEnabled, DEFAULT_CONFIG.customCssEnabled),
     fonts: {
       latin: asString(fonts.latin, DEFAULT_CONFIG.fonts.latin),
@@ -262,6 +307,7 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     },
     effects: {
       homeGlow: asBoolean(effects.homeGlow, DEFAULT_CONFIG.effects.homeGlow),
+      convGlow: asBoolean(effects.convGlow, DEFAULT_CONFIG.effects.convGlow),
       ambientIntensity: clampNumber(
         effects.ambientIntensity,
         0,
@@ -287,11 +333,35 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
         2,
         DEFAULT_CONFIG.effects.composerGlowSpeed,
       ),
+      composerGlowThickness:
+        Math.round(
+          clampNumber(
+            effects.composerGlowThickness,
+            1,
+            3,
+            DEFAULT_CONFIG.effects.composerGlowThickness,
+          ) * 2,
+        ) / 2,
       sidebarGlow: asBoolean(effects.sidebarGlow, DEFAULT_CONFIG.effects.sidebarGlow),
       sidebarGlowStyle: asEnum(
         effects.sidebarGlowStyle,
         SIDEBAR_GLOW_STYLES,
         DEFAULT_CONFIG.effects.sidebarGlowStyle,
+      ),
+      sidebarGlowColor: asEnum(
+        effects.sidebarGlowColor,
+        SIDEBAR_GLOW_COLORS,
+        DEFAULT_CONFIG.effects.sidebarGlowColor,
+      ),
+      sidebarGlowSpeed: clampNumber(
+        effects.sidebarGlowSpeed,
+        0.25,
+        2,
+        DEFAULT_CONFIG.effects.sidebarGlowSpeed,
+      ),
+      sidebarHideNativeSpinner: asBoolean(
+        effects.sidebarHideNativeSpinner,
+        DEFAULT_CONFIG.effects.sidebarHideNativeSpinner,
       ),
     },
     mascot: {
@@ -333,6 +403,20 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       ),
       branchSession: asBoolean(workflow.branchSession, DEFAULT_CONFIG.workflow.branchSession),
       messageEdit: asBoolean(workflow.messageEdit, DEFAULT_CONFIG.workflow.messageEdit),
+      sidebarProjectLimit: Math.round(
+        clampNumber(
+          workflow.sidebarProjectLimit,
+          -1,
+          10,
+          DEFAULT_CONFIG.workflow.sidebarProjectLimit,
+        ),
+      ),
+      turnOutline: asBoolean(workflow.turnOutline, DEFAULT_CONFIG.workflow.turnOutline),
+      taskbarUnreadBadge: asBoolean(
+        workflow.taskbarUnreadBadge,
+        DEFAULT_CONFIG.workflow.taskbarUnreadBadge,
+      ),
+      fileContextMenu: asBoolean(workflow.fileContextMenu, DEFAULT_CONFIG.workflow.fileContextMenu),
     },
     subagents: {
       enabled: asBoolean(subagents.enabled, DEFAULT_CONFIG.subagents.enabled),

@@ -56,7 +56,12 @@ const quotaColors = {
   warning: 'var(--aether-telemetry-amber)',
   critical: 'var(--aether-ui-danger)',
 } satisfies Record<QuotaTone, string>;
-const toolStatusLabels = { done: '已完成', error: '出错', running: '运行中' } as const;
+const toolStatusLabels = {
+  pending: '未执行',
+  done: '已完成',
+  error: '出错',
+  running: '运行中',
+} as const;
 
 const css = `
 .aether-telemetry {
@@ -170,6 +175,7 @@ ${Object.entries(quotaColors)
 }
 .aether-telemetry-tool { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .aether-telemetry-tool strong { color: var(--aether-ui-fg); overflow-wrap: anywhere; }
+.aether-telemetry-tool [data-status="pending"] { color: var(--aether-ui-muted); }
 .aether-telemetry-tool [data-status="error"] { color: var(--aether-ui-danger); }
 .aether-telemetry-tool [data-status="running"] { color: var(--aether-ui-warning); }
 
@@ -254,7 +260,10 @@ function summary(turn: TurnMetrics, { turnFooterFields: fields, tokenUnit }: Tel
     .join(' · ');
 }
 
-export function createTelemetryUi(doc: Document): RendererModule {
+export function createTelemetryUi(
+  doc: Document,
+  { managedActivation = false } = {},
+): RendererModule {
   let context: RendererContext;
   let state: RendererState;
   let events: AbortController | undefined;
@@ -736,7 +745,11 @@ export function createTelemetryUi(doc: Document): RendererModule {
   function setActive(conversationId: string | null) {
     if (activeId !== conversationId) expandedSteps.clear();
     activeId = conversationId;
-    snapshot = stateTelemetry?.conversationId === conversationId ? stateTelemetry : null;
+    snapshot =
+      (managedActivation && !conversationId) || stateTelemetry?.conversationId === conversationId
+        ? (stateTelemetry ?? null)
+        : null;
+    if (managedActivation) return;
     const initial = snapshot;
     const request = ++activeRequest;
     activationPending = true;
@@ -759,7 +772,7 @@ export function createTelemetryUi(doc: Document): RendererModule {
   }
 
   function retryActivation() {
-    if (snapshot !== null || activationPending) return;
+    if (managedActivation || snapshot !== null || activationPending) return;
     const conversationId = activeId ?? findActiveConversationId(doc);
     if (conversationId) setActive(conversationId);
   }
@@ -1021,7 +1034,7 @@ export function createTelemetryUi(doc: Document): RendererModule {
   }
 
   function stop() {
-    if (events && activeId !== undefined && activeId !== null) {
+    if (!managedActivation && events && activeId !== undefined && activeId !== null) {
       void context.bridge.call('telemetry:setActive', { conversationId: null }).catch(() => {});
     }
     activeRequest++;

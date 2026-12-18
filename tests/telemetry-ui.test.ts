@@ -1,5 +1,8 @@
+import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate as flush } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 import { createBridge } from '../src/injected/bridge.ts';
 import type { RendererState } from '../src/injected/index.ts';
 import { createTelemetryUi } from '../src/injected/telemetry-ui.ts';
@@ -946,4 +949,117 @@ test('accepts the matching activation reply when telemetry:updated arrives in fl
   assert.match(response.querySelector(footer)?.innerText ?? '', /984 Token/);
   f.push(null);
   assert.equal(response.querySelector(footer), null);
+});
+
+test('renderer reactivation restores shared telemetry from RPC across reload and conversation switch', async (t) => {
+  const { outputFiles } = await build({
+    entryPoints: ['src/injected/index.ts'],
+    bundle: true,
+    write: false,
+    format: 'iife',
+  });
+  const code = outputFiles[0]?.text;
+  assert.ok(code);
+  const dom = rendererDom();
+  const conversation = dom.doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  conversation.setAttribute('data-conversation-id', 'chat-a');
+  const response = dom.doc.createElement('div');
+  response.setAttribute('data-testid', 'agent-response');
+  response.setAttribute('data-step-index', '7');
+  const content = dom.doc.createElement('p');
+  content.textContent = 'reply';
+  response.append(content);
+  conversation.append(response);
+  const composer = dom.doc.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-toolbar');
+  dom.doc.body.append(conversation, composer);
+  const config = structuredClone(DEFAULT_CONFIG);
+  config.telemetry.enabled = true;
+  config.telemetry.showQuota5h = false;
+  config.telemetry.showQuotaWeekly = false;
+  const requests: RpcRequest[] = [];
+  const host = Object.assign(dom.window, {
+    document: dom.document,
+    crypto,
+    [BINDING](payload: string) {
+      const request = decodeRequest(payload);
+      assert.ok(request);
+      requests.push(request);
+      if (request.method === 'config:get') reply(request, config);
+    },
+  }) as unknown as Window;
+  t.after(() => host.__aether?.teardown());
+  function reply(request: RpcRequest, result: unknown) {
+    host.__aether?.dispatch({ id: request.id, ok: true, result });
+  }
+  const activations = () => requests.filter(({ method }) => method === 'telemetry:setActive');
+  const footer = () => dom.doc.querySelector('[data-aether-ui="turn-metrics"]');
+  const start = () =>
+    runInNewContext(code, {
+      window: host,
+      document: dom.document,
+      URL,
+      URLSearchParams,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    });
+  const snapshot = telemetry();
+  const last = snapshot.turns.at(-1);
+  assert.ok(last);
+  last.tools = [{ name: 'persisted tool', status: 'done', durationMs: 2000, summary: null }];
+
+  start();
+  await flush();
+  const initial = activations()[0];
+  assert.deepEqual(initial?.params, { conversationId: 'chat-a' });
+  assert.equal(footer(), null);
+  reply(initial!, snapshot);
+  await flush();
+  assert.ok(footer());
+
+  start();
+  await flush();
+  assert.equal(footer(), null);
+  assert.equal(activations().length, 2);
+  const reloaded = activations()[1];
+  assert.deepEqual(reloaded?.params, { conversationId: 'chat-a' });
+  reply(reloaded!, snapshot);
+  await flush();
+  assert.ok(footer());
+
+  conversation.setAttribute('data-conversation-id', 'chat-b');
+  dom.window.dispatchEvent(new Event('hashchange'));
+  assert.equal(footer(), null);
+  const switched = activations()[2];
+  assert.deepEqual(switched?.params, { conversationId: 'chat-b' });
+  host.__aether?.dispatch({ event: 'telemetry:updated', data: snapshot });
+  host.__aether?.dispatch({
+    event: 'telemetry:updated',
+    data: { ...snapshot, conversationId: 'chat-b', turns: [] },
+  });
+  reply(switched!, { ...snapshot, conversationId: 'chat-b' });
+  await flush();
+  assert.equal(footer(), null);
+
+  conversation.removeAttribute('data-conversation-id');
+  const user = dom.doc.createElement('div');
+  user.setAttribute('data-testid', 'user-input-step');
+  conversation.append(user);
+  dom.window.dispatchEvent(new Event('hashchange'));
+  assert.equal(activations().length, 4);
+  const unknown = activations()[3];
+  assert.deepEqual(unknown?.params, { conversationId: null });
+  reply(unknown!, snapshot);
+  await flush();
+  assert.equal(footer(), null);
+  assert.match(
+    dom.doc
+      .querySelector('[data-aether-ui="telemetry"]')
+      ?.querySelector('.aether-telemetry-metrics')?.innerText ?? '',
+    /上下文 0\.5%/,
+  );
 });
