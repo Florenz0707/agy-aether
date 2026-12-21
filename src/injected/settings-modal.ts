@@ -1339,6 +1339,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         ),
         ...(
           [
+            ['modelPickerEnhanced', '增强模型选择器（2D 分组卡片 + 思考强度滑块）'],
             ['turnOutline', '左侧常驻轮次目录'],
             ['taskbarUnreadBadge', '窗口标题未读数提醒'],
             ['fileContextMenu', '文件右键菜单与导出 Markdown'],

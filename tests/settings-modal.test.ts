@@ -969,6 +969,7 @@ test('syncs the project conversation limit and new workflow switches', async (t)
     assert.equal(selected(), label);
   }
   const toggles = [
+    ['增强模型选择器（2D 分组卡片 + 思考强度滑块）', 'modelPickerEnhanced'],
     ['左侧常驻轮次目录', 'turnOutline'],
     ['窗口标题未读数提醒', 'taskbarUnreadBadge'],
     ['文件右键菜单与导出 Markdown', 'fileContextMenu'],

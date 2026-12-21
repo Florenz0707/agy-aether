@@ -213,6 +213,7 @@ test('Wave 1 options default correctly for existing config files', () => {
     sidebarHideNativeSpinner: true,
   });
   assert.deepEqual(config.workflow, {
+    modelPickerEnhanced: true,
     projectPartitions: true,
     branchSession: true,
     messageEdit: false,
@@ -233,7 +234,7 @@ test('sanitizes Wave 1 appearance and workflow settings', () => {
       turnOutline: false,
       taskbarUnreadBadge: false,
       fileContextMenu: false,
-      modelPickerEnhanced: true,
+      modelPickerEnhanced: false,
     },
     effects: {
       composerGlowThickness: 1.75,
@@ -249,8 +250,14 @@ test('sanitizes Wave 1 appearance and workflow settings', () => {
   assert.equal(valid.effects.sidebarGlowColor, 'rose');
   assert.equal(valid.effects.sidebarGlowSpeed, 0.6);
   assert.equal(valid.effects.sidebarHideNativeSpinner, false);
+  assert.equal(DEFAULT_CONFIG.workflow.modelPickerEnhanced, true);
+  assert.equal(
+    sanitizeConfig({ workflow: { modelPickerEnhanced: 0 } }).workflow.modelPickerEnhanced,
+    true,
+  );
   assert.deepEqual(valid.workflow, {
     ...DEFAULT_CONFIG.workflow,
+    modelPickerEnhanced: false,
     sidebarProjectLimit: -1,
     turnOutline: false,
     taskbarUnreadBadge: false,
