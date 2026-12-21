@@ -6,6 +6,7 @@ import { connectCdp } from '../cdp/cdp-client.ts';
 import { createMacosLauncher } from '../cdp/macos-launcher.ts';
 import { discoverTargets } from '../cdp/port-discovery.ts';
 import { createTargetFsm, type Handler } from '../cdp/target-fsm.ts';
+import { createMascotsStore } from '../core/mascots-store.ts';
 import { createAssetsStore } from '../core/assets-store.ts';
 import { acquirePidLock, watchFile } from '../core/atomic-fs.ts';
 import { createConfigStore } from '../core/config-store.ts';
@@ -192,6 +193,8 @@ export function startSidecar(
     });
     stops.push(config.close);
     const assets = createAssetsStore(paths.dataDir);
+    const mascots = createMascotsStore(paths.mascotsDir);
+    stops.push(mascots.close);
     const launcher = createMacosLauncher(paths);
     const transcript = createTranscriptParser(paths.brainDir, paths.conversationsDir);
     const branches = createBranchService(paths.brainDir, paths.conversationsDir);
@@ -276,6 +279,8 @@ export function startSidecar(
           return config.patch(request.params);
         case 'config:reset':
           return config.reset();
+        case 'mascots:get':
+          return mascots.get();
         case 'assets:get':
           return assets.get();
         case 'assets:open':
@@ -418,6 +423,11 @@ export function startSidecar(
       partitions.watch((state) => {
         if (!stopped && config.get().enabled) push({ event: 'partitions:updated', data: state });
       }, report('Partitions')),
+    );
+    stops.push(
+      mascots.watch((data) => {
+        if (!stopped && config.get().enabled) push({ event: 'assets:mascotsUpdated', data });
+      }),
     );
     stops.push(
       assets.watch((event) => {

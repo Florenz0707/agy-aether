@@ -1,4 +1,4 @@
-import type { MascotId } from './config.ts';
+import type { BuiltinMascotId } from './config.ts';
 import type { ActivityPhase } from './effects.ts';
 
 export const MASCOT_LABELS = {
@@ -6,18 +6,15 @@ export const MASCOT_LABELS = {
   cat: '小猫',
   whale: '小鲸鱼',
   dragon: '白龙',
-} as const satisfies Record<MascotId, string>;
-
-export const MASCOT_STATUS = {
-  idle: '待命中',
-  thinking: '思考中…',
-  tool_running: '工具执行中',
-  waiting_approval: '等你确认～',
-  streaming: '回复中…',
-  completed: '搞定！',
-  error: '遇到点小问题',
-  sleeping: '打盹中…',
-} as const satisfies Record<ActivityPhase, string>;
+  dog: '柴犬',
+  fox: '赤狐',
+  duck: '橡皮鸭',
+  cockatiel: '鸡尾鹦鹉',
+  slime: '绿史莱姆',
+  bot: '像素机器人',
+  turtle: '小乌龟',
+  bunny: '垂耳兔',
+} as const satisfies Record<BuiltinMascotId, string>;
 
 type Frame = readonly string[];
 
@@ -27,13 +24,15 @@ interface MascotAnimation {
 }
 
 export interface MascotSprite {
+  readonly facing: 1 | -1;
   readonly width: number;
   readonly height: number;
   readonly palette: Readonly<Record<string, string>>;
-  readonly animations: Readonly<Record<ActivityPhase, MascotAnimation>>;
+  readonly animations: Readonly<Record<ActivityPhase | 'walk', MascotAnimation>>;
 }
 
 interface CharacterArt {
+  facing: 1 | -1;
   width: number;
   palette: Readonly<Record<string, string>>;
   standing: Frame;
@@ -42,8 +41,9 @@ interface CharacterArt {
 }
 
 // Original character drawings. Each glyph is one source pixel; dots remain transparent.
-const art: Record<MascotId, CharacterArt> = {
+const art: Record<BuiltinMascotId, CharacterArt> = {
   crab: {
+    facing: 1,
     width: 20,
     palette: { b: '#ce354d', m: '#fa695c', h: '#ffae88', w: '#fff4cb' },
     standing: [
@@ -78,6 +78,7 @@ const art: Record<MascotId, CharacterArt> = {
     },
   },
   cat: {
+    facing: -1,
     width: 16,
     palette: { b: '#7956b9', m: '#af86ed', h: '#ffc1c9', w: '#fff1e5' },
     standing: [
@@ -113,6 +114,7 @@ const art: Record<MascotId, CharacterArt> = {
     },
   },
   whale: {
+    facing: -1,
     width: 18,
     palette: { b: '#266aab', m: '#40ace1', h: '#74e4f4', w: '#cceff7', r: '#ff9ea5' },
     standing: [
@@ -149,6 +151,7 @@ const art: Record<MascotId, CharacterArt> = {
     },
   },
   dragon: {
+    facing: -1,
     width: 20,
     palette: { b: '#695fb0', m: '#c5c3ed', h: '#61d5cc', w: '#fff5dc' },
     standing: [
@@ -182,9 +185,211 @@ const art: Record<MascotId, CharacterArt> = {
       9: '.#mmmwww##bb##......',
     },
   },
+  dog: {
+    facing: -1,
+    width: 17,
+    palette: { b: '#ac633c', m: '#e9a052', h: '#fbbb65', w: '#fff0cc' },
+    standing: [
+      '.................',
+      '.................',
+      '.................',
+      '.................',
+      '...#....#........',
+      '..#h#..#h#.......',
+      '..#wm##mw#....##.',
+      '..#mmmmmm#...#h#.',
+      '.#hm#mm#m#..#hm#.',
+      '.#hmwwwww###mm#..',
+      '..#ww#ww#bbm##...',
+      '...##wwmmbbb#....',
+      '....#wmmmmmb#....',
+      '....#w##mbmb#....',
+      '....##..##.##....',
+      '.................',
+    ],
+    blink: { 8: '.#hmmmmmm#..#hm#.', 10: '..#wwmww#bbm##...' },
+    work: { 14: '.....##..##.##...' },
+  },
+  fox: {
+    facing: -1,
+    width: 19,
+    palette: { b: '#a9443f', m: '#dc663a', h: '#ffac54', w: '#ffe9cb' },
+    standing: [
+      '...................',
+      '...................',
+      '...................',
+      '..#......#.........',
+      '..##....##.........',
+      '..#w#..#w#.........',
+      '..#hm##mh#....###..',
+      '..#mmmmmm#...#www#.',
+      '.#w#mmmm#w#.#wwhm#.',
+      '..#wwmmww#.#mhmmb#.',
+      '...##w###.#hmmmb#..',
+      '....#wwb###mmb##...',
+      '....#wmmbmm##......',
+      '...#b###b#.........',
+      '....#...##.........',
+      '...................',
+    ],
+    blink: { 8: '.#wmmmmmmw#.#wwhm#.' },
+    work: { 14: '.....#...##........' },
+  },
+  duck: {
+    facing: -1,
+    width: 17,
+    palette: { b: '#ed9d32', m: '#ffd252', h: '#fff187', w: '#ec763d' },
+    standing: [
+      '.................',
+      '.................',
+      '.................',
+      '.....####........',
+      '....#hhmm#.......',
+      '...#hmm#mm#......',
+      '..##mmmmmm#......',
+      '.#ww#mmmmm#......',
+      '..###mmmmm#...#..',
+      '....#mmmmmm###m#.',
+      '....#mmmmmmmmmh#.',
+      '...#mh###mmmmmb#.',
+      '...#mhmmm#mmmb#..',
+      '....#bbbbbbb##...',
+      '.....#######.....',
+      '.................',
+    ],
+    blink: { 5: '...#hmmmmm#......', 7: '.#wwmmmmmm#......' },
+    work: { 14: '......#######....' },
+  },
+  cockatiel: {
+    facing: -1,
+    width: 16,
+    palette: { b: '#748099', m: '#acb7cb', h: '#ffe289', w: '#ff875c' },
+    standing: [
+      '................',
+      '........#.......',
+      '.......#h#......',
+      '....#.#h#.......',
+      '.....####.......',
+      '....#hhhm#......',
+      '...#hh#hhm#.....',
+      '....#hwhmh#.....',
+      '....##hhhm#.....',
+      '.....#mmmmm#....',
+      '....#mbwwwb#....',
+      '....#mbmmbb##...',
+      '.....#bbmmbmb#..',
+      '......####bbb#..',
+      '......#h#..##...',
+      '................',
+    ],
+    blink: { 6: '...#hhmhhm#.....' },
+    work: { 14: '.......#h#..##..' },
+  },
+  slime: {
+    facing: 1,
+    width: 17,
+    palette: { b: '#4caa82', m: '#73d295', h: '#c7f5af', w: '#ffe7b1' },
+    standing: [
+      '.................',
+      '.................',
+      '.................',
+      '.................',
+      '.................',
+      '.................',
+      '.....######......',
+      '...##hhhhhm##....',
+      '..#hmmmmmmmmm#...',
+      '..#h#mmmmm#mm#...',
+      '.#hmmmmmwmmmm#...',
+      '.#mm#wmmmw#mmm#..',
+      '.#mmmmmmmmmmmm#..',
+      '..#bmmmmbmmbb#...',
+      '...##########....',
+      '.................',
+    ],
+    blink: { 9: '..#hmmmmmmmmm#...' },
+    work: { 14: '....##########...' },
+  },
+  bot: {
+    facing: 1,
+    width: 16,
+    palette: { b: '#566490', m: '#91a7cc', h: '#cbd8f1', w: '#6ce5d9' },
+    standing: [
+      '........##......',
+      '.......#ww#.....',
+      '........##......',
+      '........#.......',
+      '....########....',
+      '...#hhhhmmmb#...',
+      '..##b######b##..',
+      '..#m#ww#ww#m#...',
+      '..##b######b##..',
+      '...#mmmhmmmb#...',
+      '....########....',
+      '......#bb#......',
+      '....##wwww##....',
+      '...#mm####bm#...',
+      '....##....##....',
+      '................',
+    ],
+    blink: { 7: '..#mmwwmwwmm#...' },
+    work: { 14: '.....##....##...' },
+  },
+  turtle: {
+    facing: 1,
+    width: 20,
+    palette: { b: '#557f70', m: '#9aba69', h: '#d5d98d', w: '#7bb7a1' },
+    standing: [
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '......#####.........',
+      '....##hmbmh##.......',
+      '...#hmbmhmbmm#......',
+      '..#hmhmmbhmbmb#..##.',
+      '..#mbmhmbmmmbb#.#ww#',
+      '.#bmmmmmbmmbbb##w#w#',
+      '..###########mmwww#.',
+      '...#w##wwww######...',
+      '...#w#..#w#.........',
+      '....#....#..........',
+      '....................',
+    ],
+    blink: { 10: '.#bmmmmmbmmbbb##wmw#' },
+    work: { 14: '.....#....#.........' },
+  },
+  bunny: {
+    facing: 1,
+    width: 16,
+    palette: { b: '#937089', m: '#d1aabc', h: '#f2cede', w: '#fff1dd' },
+    standing: [
+      '................',
+      '................',
+      '......####......',
+      '...###hhhh##....',
+      '..#mm#hhhhhb#...',
+      '.#mb#hhhhhh#b#..',
+      '.#mb#h#hh#h#bb#.',
+      '.#bb#hhhhhh#mb#.',
+      '..##hwwmwwh#b#..',
+      '...##wwwww##....',
+      '....#hmmmhm#....',
+      '...#hmmmmmm#....',
+      '..#ww#mmmmm#....',
+      '..##ww#bmm#.....',
+      '....#######.....',
+      '................',
+    ],
+    blink: { 4: '..#mmmhhhhhb#...', 6: '.#mb#hmhhmh#bb#.', 7: '.#bb#hhhhhhmmb#.' },
+    work: { 14: '.....#######....' },
+  },
 };
 
 const badges = {
+  typing: ['.gg.', 'g..g', '.gg.', 'g...'],
+  typingBeat: ['.gg.', 'gggg', '.gg.', 'g...'],
   thought: ['.#.', '#g#', '.#.'],
   thoughtMore: ['...#.', '.##g#', '#g##.', '.#...'],
   tool: ['.#.', '#^#', '.#.'],
@@ -196,8 +401,7 @@ const badges = {
   confettiMore: ['#...^', '...#.', '.^..#'],
   error: ['.##.', '#pp#', '.##.', '.#..', '....'],
   errorMore: ['..#.', '.#p#', '#p#.', '.#..', '#...'],
-  sleepy: ['ssss', '..s.', '.s..', 'ssss'],
-  sleepyMore: ['sssss', '...s.', '..s..', '.s...', 'sssss'],
+  sleepy: ['....ssss', '......s.', 'sss..s..', '.s..ssss', 'sss.....'],
 } satisfies Record<string, Frame>;
 
 type Pose = {
@@ -247,11 +451,20 @@ function sprite(character: CharacterArt): MascotSprite {
   }
 
   return {
+    facing: character.facing,
     width: character.width,
     height,
     palette: { ...badgePalette, ...character.palette },
     animations: {
+      walk: animation(145, [{}, { body: 'work', y: -1 }, {}, { body: 'work', x: -1 }]),
       idle: animation(700, [{}, { y: 1 }, {}, { body: 'blink' }]),
+      typing: animation(320, [
+        { badge: 'typing' },
+        { y: 1, badge: 'typingBeat' },
+        { badge: 'typing' },
+        { body: 'blink', badge: 'typing' },
+      ]),
+      resting: animation(720, [{ body: 'work', y: -1 }, { x: -1 }, { body: 'blink', y: 1 }, {}]),
       thinking: animation(360, [{ badge: 'thought' }, { badge: 'thoughtMore', body: 'blink' }]),
       tool_running: animation(240, [
         { body: 'work', badge: 'tool' },
@@ -275,19 +488,27 @@ function sprite(character: CharacterArt): MascotSprite {
       ]),
       sleeping: animation(1_200, [
         { body: 'blink', y: 1, badge: 'sleepy' },
-        { body: 'blink', y: 1, badge: 'sleepyMore' },
+        { body: 'blink', x: -1, y: 1, badge: 'sleepy' },
       ]),
     },
   };
 }
 
-const sprites = {
+const sprites: Record<BuiltinMascotId, MascotSprite> = {
   crab: sprite(art.crab),
   cat: sprite(art.cat),
   whale: sprite(art.whale),
   dragon: sprite(art.dragon),
+  dog: sprite(art.dog),
+  fox: sprite(art.fox),
+  duck: sprite(art.duck),
+  cockatiel: sprite(art.cockatiel),
+  slime: sprite(art.slime),
+  bot: sprite(art.bot),
+  turtle: sprite(art.turtle),
+  bunny: sprite(art.bunny),
 };
 
-export function getMascotSprite(id: MascotId): MascotSprite {
-  return sprites[id];
+export function getMascotSprite(id: string): MascotSprite {
+  return Object.hasOwn(sprites, id) ? sprites[id as BuiltinMascotId] : sprites.crab;
 }

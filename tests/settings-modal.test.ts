@@ -11,6 +11,8 @@ import { createToastManager } from '../src/injected/ui-kit.ts';
 import { GLOW_ANGLE_PROPERTY_CSS } from '../src/injected/working-glow.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { COMPOSER_GLOW_THEMES } from '../src/shared/effects.ts';
+import { validateMascotManifest, type MascotPacksSnapshot } from '../src/shared/mascot-pack.ts';
+import { MASCOT_LABELS } from '../src/shared/mascot-sprites.ts';
 import {
   BINDING,
   decodeRequest,
@@ -1957,14 +1959,15 @@ test('edits pixel mascot settings and previews active mascots', async (t) => {
   const labels = (label: string) => f.choices(label).map(({ textContent }) => textContent);
   assert.deepEqual(labels('桌宠显示模式'), ['关闭', '单宠', '双宠']);
   for (const picker of ['主桌宠', '副桌宠']) {
-    assert.deepEqual(labels(picker), ['螃蟹', '小猫', '小鲸鱼', '白龙']);
+    assert.equal(labels(picker).length, 12);
+    assert.deepEqual(labels(picker), Object.values(MASCOT_LABELS));
   }
   const preview = () =>
     panel?.querySelectorAll('canvas').map((canvas) => {
       assert.ok(canvas.canvasContext.marks > 0);
       assert.equal(canvas.height, 16);
       assert.ok(canvas.width >= 16 && canvas.width <= 20);
-      return canvas.getAttribute('aria-label');
+      return canvas.parentNode?.getAttribute('aria-label');
     });
   assert.equal(f.choices('桌宠显示模式').find(checked)?.textContent, '单宠');
   assert.equal(secondary.disabled, true);
@@ -1993,6 +1996,24 @@ test('edits pixel mascot settings and previews active mascots', async (t) => {
   await flush();
   assert.equal(checked(interactive), false);
 
+  assert.deepEqual(labels('桌宠尺寸'), ['自动', '紧凑', '标准']);
+  assert.equal(f.choices('桌宠尺寸').find(checked)?.textContent, '自动');
+  f.choose('桌宠尺寸', '紧凑');
+  f.assertRequest('config:patch', { mascot: { scale: 'compact' } });
+  mascot = { ...mascot, scale: 'compact' };
+  f.reply({ ...state.config, mascot });
+  await flush();
+  assert.equal(f.choices('桌宠尺寸').find(checked)?.textContent, '紧凑');
+
+  const patrol = f.control('自主巡逻漫步');
+  assert.equal(checked(patrol), true);
+  patrol.click();
+  f.assertRequest('config:patch', { mascot: { patrol: false } });
+  mascot = { ...mascot, patrol: false };
+  f.reply({ ...state.config, mascot });
+  await flush();
+  assert.equal(checked(patrol), false);
+
   f.modal.update({ ...state, config: { ...state.config, mascot: { ...mascot, mode: 'dual' } } });
   assert.equal(secondary.disabled, false);
   assert.deepEqual(preview(), ['小鲸鱼', '白龙']);
@@ -2001,6 +2022,109 @@ test('edits pixel mascot settings and previews active mascots', async (t) => {
   assert.equal(resets, 1);
   assert.equal(storage.get('unrelated'), 'keep');
   assert.equal(f.requests.length, requests);
+});
+
+test('refreshes local mascot pack choices, availability, previews, and status', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('像素桌宠');
+  const picker = f.control('主桌宠');
+  const status = f.preview('mascot-pack-status');
+  const errors = f.preview('mascot-pack-errors');
+  const format = f.preview('mascot-pack-format');
+  const pack: MascotPacksSnapshot['packs'][number] = {
+    id: 'cloud',
+    manifest: { name: '云朵', kind: 'gif', states: { idle: 'idle.gif' } },
+    assets: { 'idle.gif': 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' },
+  };
+  assert.equal(format.localName, 'details');
+  const examples = format.querySelectorAll('pre');
+  assert.deepEqual(
+    examples.map((example) => validateMascotManifest(JSON.parse(example.textContent))?.kind),
+    ['spritesheet', 'gif'],
+  );
+  const mascots = { dir: '/data/mascots', packs: [pack], errors: ['damaged: manifest.json 无效'] };
+  const config: RendererState['config'] = {
+    ...state.config,
+    mascot: { ...state.config.mascot, primary: 'custom:cloud' },
+  };
+  const labels = (label: string) => f.choices(label).map(({ textContent }) => textContent);
+  f.modal.update({ ...state, mascots });
+  assert.equal(status.textContent, '已加载 1 个自定义精灵包');
+  assert.deepEqual(
+    errors.querySelectorAll('li').map(({ textContent }) => textContent),
+    mascots.errors,
+  );
+  assert.equal(labels('主桌宠').at(-1), '自定义 · 云朵');
+  assert.equal(labels('副桌宠').at(-1), '自定义 · 云朵');
+
+  f.choose('主桌宠', '自定义 · 云朵');
+  f.assertRequest('config:patch', { mascot: { primary: 'custom:cloud' } });
+  f.reply(config);
+  f.modal.update({ ...state, mascots, config });
+  await flush();
+  assert.equal(f.preview('mascot-visual').getAttribute('aria-label'), '云朵');
+  assert.ok(f.preview('mascot-visual').querySelector('img'));
+
+  const renamed = {
+    ...mascots,
+    packs: [{ ...pack, manifest: { ...pack.manifest, name: '雨云' } }],
+  };
+  f.modal.update({ ...state, mascots: renamed, config });
+  assert.equal(picker.innerText, '自定义 · 雨云');
+  assert.equal(f.preview('mascot-visual').getAttribute('aria-label'), '雨云');
+  f.modal.update({ ...state, mascots: { ...mascots, packs: [], errors: [] }, config });
+  assert.equal(status.textContent, '已加载 0 个自定义精灵包');
+  assert.equal(errors.hidden, true);
+  assert.equal(picker.innerText, '自定义 · cloud（未加载）');
+  assert.equal(labels('副桌宠').length, 12);
+  assert.equal(f.preview('mascot-visual').getAttribute('aria-label'), '螃蟹');
+  f.modal.update({ ...state, mascots, config });
+  assert.equal(picker.innerText, '自定义 · 云朵');
+
+  const open = f.click('打开桌宠目录');
+  f.assertRequest('assets:open', { target: 'mascotsDir', action: 'open' });
+  assert.equal(loading(open), 'true');
+  f.reply(null);
+  await flush();
+  assert.notEqual(loading(open), 'true');
+});
+
+test('animates mascot previews only on the active settings page', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  assert.equal(f.frames.size, 0);
+  f.click('像素桌宠');
+  assert.equal(f.frames.size, 1);
+  const canvas = f.preview('mascot-canvas');
+  const initial = canvas.canvasContext.marks;
+  f.flushFrame(20);
+  f.flushFrame(1000);
+  assert.ok(canvas.canvasContext.marks > initial);
+  assert.equal(f.frames.size, 1);
+  for (const [stop, resume] of [
+    [() => f.setFocus(false), () => f.setFocus(true)],
+    [() => f.setHidden(true), () => f.setHidden(false)],
+    [() => f.setReducedMotion(true), () => f.setReducedMotion(false)],
+  ] as const) {
+    stop();
+    assert.equal(f.frames.size, 0);
+    assert.ok(f.preview('mascot-canvas').canvasContext.marks > 0);
+    resume();
+    assert.equal(f.frames.size, 1);
+  }
+  f.click('常规与汉化');
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.preview('mascot-preview').children.length, 0);
+  f.click('像素桌宠');
+  assert.equal(f.frames.size, 1);
+  f.click('关闭设置');
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.host(), null);
 });
 
 test('copies a structural UI snapshot and reports clipboard results inline', async (t) => {

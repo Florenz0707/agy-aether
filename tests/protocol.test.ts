@@ -615,3 +615,59 @@ test('workspace and export RPC parameters and results are validated at the wire 
   ])
     assert.equal(isRpcResult(exp, invalid), false);
 });
+
+test('mascot pack RPC and push validate manifests, IDs, and local image data', () => {
+  const request = { id: 1, method: 'mascots:get' };
+  assert.deepEqual(decodeRequest(JSON.stringify(request)), request);
+  assert.equal(decodeRequest(JSON.stringify({ ...request, params: {} })), null);
+
+  const open = { id: 2, method: 'assets:open', params: { target: 'mascotsDir', action: 'open' } };
+  assert.deepEqual(decodeRequest(JSON.stringify(open)), open);
+
+  const configPatch = {
+    id: 3,
+    method: 'config:patch',
+    params: {
+      mascot: { primary: 'custom:local', secondary: 'bunny', patrol: false, scale: 'compact' },
+    },
+  };
+  assert.deepEqual(decodeRequest(JSON.stringify(configPatch)), configPatch);
+  for (const fields of [{ primary: 'custom:../local' }, { patrol: 1 }, { scale: 'big' }])
+    assert.equal(
+      decodeRequest(JSON.stringify({ ...configPatch, params: { mascot: fields } })),
+      null,
+    );
+
+  const pack = {
+    id: 'local',
+    manifest: {
+      kind: 'gif',
+      name: 'Local',
+      states: { idle: 'idle.gif', typing: 'idle.gif', resting: 'idle.gif' },
+    },
+    assets: { 'idle.gif': 'data:image/gif;base64,R0lGODlh' },
+  };
+  const snapshot = { dir: '/tmp/mascots', packs: [pack], errors: ['bad: missing manifest'] };
+  const event = { event: 'assets:mascotsUpdated', data: snapshot };
+  assert.equal(isRpcResult('mascots:get', snapshot), true);
+  assert.deepEqual(decodePushEvent(event), event);
+  for (const packs of [
+    [{ ...pack, id: '..' }],
+    [{ ...pack, manifest: { ...pack.manifest, id: 'other' } }],
+    [{ ...pack, manifest: { ...pack.manifest, states: { walk: 'idle.gif' } } }],
+    [
+      {
+        ...pack,
+        manifest: { ...pack.manifest, states: { ...pack.manifest.states, typing: '../idle.gif' } },
+      },
+    ],
+    [{ ...pack, assets: { 'idle.gif': 'https://example.invalid/idle.gif' } }],
+    [{ ...pack, assets: { 'idle.gif': 'data:image/png;base64,R0lGODlh' } }],
+    [{ ...pack, assets: { 'idle.gif': 'data:image/gif;base64,====' } }],
+    [pack, pack],
+  ]) {
+    const data = { ...snapshot, packs };
+    assert.equal(isRpcResult('mascots:get', data), false);
+    assert.equal(decodePushEvent({ ...event, data }), null);
+  }
+});

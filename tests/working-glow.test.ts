@@ -5,6 +5,9 @@ import type { RendererContext, RendererState } from '../src/injected/index.ts';
 import { createWorkingGlow } from '../src/injected/working-glow.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import {
+  ACTIVITY_HOLD_MS,
+  ACTIVITY_REST_MS,
+  ACTIVITY_SLEEP_MS,
   APPROVAL_GLOW_PALETTE,
   COMPOSER_GLOW_THEMES,
   SIDEBAR_GLOW_STYLES,
@@ -353,9 +356,11 @@ test('activity ignores injected-only records and uses same-conversation telemetr
   f.deliver();
   t.mock.timers.tick(32);
   assert.equal(f.activity.getSnapshot().phase, 'completed');
-  t.mock.timers.tick(3000);
+  t.mock.timers.tick(ACTIVITY_HOLD_MS);
+  assert.equal(f.activity.getSnapshot().phase, 'resting');
+  t.mock.timers.tick(ACTIVITY_REST_MS);
   assert.equal(f.activity.getSnapshot().phase, 'idle');
-  t.mock.timers.tick(45000);
+  t.mock.timers.tick(ACTIVITY_SLEEP_MS);
   assert.equal(f.activity.getSnapshot().phase, 'sleeping');
   f.close();
   assert.equal(

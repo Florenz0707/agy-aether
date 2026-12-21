@@ -25,15 +25,16 @@ pre-commit run --all-files
 
 插件的运行期状态与用户自定义资产独立存放在 `~/.gemini/antigravity/sidecar_data/agy-aether/`，与插件代码目录解耦，覆盖升级或重新安装不会丢失个人配置。
 
-| 文件路径（相对数据目录）                          | 用途                                                                                        | 热重载 |
-| :------------------------------------------------ | :------------------------------------------------------------------------------------------ | :----- |
-| `config.json`                                     | 插件主配置（对应 `src/shared/config.ts` 中 `AetherConfig`）                                 | 是     |
-| `custom.css`                                      | 用户自定义样式表                                                                            | 是     |
-| `custom-i18n.json`                                | 简体中文界面汉化自定义覆盖词典                                                              | 是     |
-| `project-partitions.json`                         | 侧栏项目分区结构（支持一键从 `obsidian-prism` 迁移导入）                                    | 是     |
-| `providers.json`                                  | 外部子智能体后端与供应商配置（敏感密钥优先存入 macOS Keychain）                             | 是     |
-| `workers/`、`wakeup/`                             | 外部子智能体运行记录、`PreToolUse` 所有权认领与 Sidecar 唤醒中继发现文件（`0600` 私有权限） | —      |
-| `mcp-diagnostics.log`、`mcp-diagnostics.log.prev` | MCP 与 Worker 脱敏诊断日志及上一代备份（各不超过 1 MiB，`0600` 私有权限）                   | —      |
+| 文件路径（相对数据目录）                          | 用途                                                                                            | 热重载 |
+| :------------------------------------------------ | :---------------------------------------------------------------------------------------------- | :----- |
+| `config.json`                                     | 插件主配置（对应 `src/shared/config.ts` 中 `AetherConfig`）                                     | 是     |
+| `custom.css`                                      | 用户自定义样式表                                                                                | 是     |
+| `custom-i18n.json`                                | 简体中文界面汉化自定义覆盖词典                                                                  | 是     |
+| `mascots/`                                        | 本地自定义桌宠精灵包目录（子目录 `manifest.json` + PNG Sprite Sheet / GIF / WebP，单包 ≤2 MiB） | 是     |
+| `project-partitions.json`                         | 侧栏项目分区结构（支持一键从 `obsidian-prism` 迁移导入）                                        | 是     |
+| `providers.json`                                  | 外部子智能体后端与供应商配置（敏感密钥优先存入 macOS Keychain）                                 | 是     |
+| `workers/`、`wakeup/`                             | 外部子智能体运行记录、`PreToolUse` 所有权认领与 Sidecar 唤醒中继发现文件（`0600` 私有权限）     | —      |
+| `mcp-diagnostics.log`、`mcp-diagnostics.log.prev` | MCP 与 Worker 脱敏诊断日志及上一代备份（各不超过 1 MiB，`0600` 私有权限）                       | —      |
 
 ### 可选环境变量（用于开发调试与隔离验收）
 

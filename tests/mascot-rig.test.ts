@@ -3,12 +3,29 @@ import test from 'node:test';
 import { createActivitySignal } from '../src/injected/activity-signal.ts';
 import type { RendererContext, RendererState } from '../src/injected/index.ts';
 import { createMascotRig } from '../src/injected/mascot-rig.ts';
-import { DEFAULT_CONFIG, type MascotId } from '../src/shared/config.ts';
-import { ACTIVITY_HOLD_MS, ACTIVITY_SLEEP_MS, type ActivityPhase } from '../src/shared/effects.ts';
-import { getMascotSprite, MASCOT_LABELS, MASCOT_STATUS } from '../src/shared/mascot-sprites.ts';
+import { DEFAULT_CONFIG, type BuiltinMascotId } from '../src/shared/config.ts';
+import {
+  ACTIVITY_HOLD_MS,
+  ACTIVITY_SLEEP_MS,
+  ACTIVITY_TYPING_HOLD_MS,
+  type ActivityPhase,
+} from '../src/shared/effects.ts';
+import type { LoadedMascotPack, MascotPacksSnapshot } from '../src/shared/mascot-pack.ts';
+import { getMascotSprite, MASCOT_LABELS } from '../src/shared/mascot-sprites.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
 
-const phases = Object.keys(MASCOT_STATUS) as ActivityPhase[];
+const phases = [
+  'idle',
+  'typing',
+  'thinking',
+  'tool_running',
+  'waiting_approval',
+  'streaming',
+  'completed',
+  'resting',
+  'error',
+  'sleeping',
+] as const satisfies readonly ActivityPhase[];
 const positionKey = 'agy-aether:mascot-pos';
 const resetEvent = 'aether:mascot-reset-position';
 const spriteSelector = '[data-aether-ui="mascot-sprite"]';
@@ -45,8 +62,13 @@ function fixture(
 
   const activity = createActivitySignal(dom.document);
   const rig = createMascotRig(dom.document, activity);
+  let packs: MascotPacksSnapshot | undefined;
   const state = (patch: typeof mascot): RendererState => ({
-    config: { ...DEFAULT_CONFIG, mascot: { ...DEFAULT_CONFIG.mascot, ...mascot, ...patch } },
+    config: {
+      ...DEFAULT_CONFIG,
+      mascot: { ...DEFAULT_CONFIG.mascot, patrol: false, ...mascot, ...patch },
+    },
+    ...(packs ? { mascots: packs } : {}),
     assets: {},
   });
   rig.mount(state({}), { document: dom.document } as RendererContext);
@@ -77,13 +99,19 @@ function fixture(
     values,
     composer,
     card,
+    input,
     phase,
     sprites,
     button,
     canvas,
     stage: () => composer.querySelector('[data-aether-ui="mascot-rig"]'),
     bubble: () => composer.querySelector(bubbleSelector),
+    emotes: () => composer.querySelectorAll('[data-aether-ui="mascot-emote"]'),
     update: (patch: typeof mascot) => rig.update(state(patch)),
+    setPacks(next: LoadedMascotPack[]) {
+      packs = { dir: '/mascots', packs: next, errors: [] };
+      rig.update(state({}));
+    },
     resize(width: number) {
       composer.rect = { ...composer.rect, width, right: composer.rect.left + width };
       for (const observer of dom.resizeObservers) {
@@ -99,6 +127,21 @@ function fixture(
 
 function style(node: ReturnType<ReturnType<typeof fixture>['canvas']>) {
   return (node as unknown as HTMLElement).style;
+}
+
+function assertMovementFacing(
+  f: ReturnType<typeof fixture>,
+  previousX: number,
+  artFacing: 1 | -1,
+  slot = 0,
+) {
+  const nextX = Number.parseFloat(style(f.button(slot)).left);
+  if (nextX === previousX) return;
+  const visual = f.button(slot).querySelector('[data-aether-ui="mascot-visual"]');
+  assert.ok(visual);
+  const direction = nextX > previousX ? 1 : -1;
+  assert.equal(style(visual).transform, direction === artFacing ? '' : 'scaleX(-1)');
+  return direction;
 }
 
 function pointer(
@@ -127,21 +170,35 @@ function paintedPixels(phase: ActivityPhase, frame: number) {
     .length;
 }
 
-test('four original mascots have distinct, full pixel grids and animated poses in all phases', () => {
+test('all twelve mascots have distinct pixel grids and animated poses in all phases and walk', () => {
   const silhouettes = new Set<string>();
-  assert.deepEqual(Object.values(MASCOT_LABELS), ['螃蟹', '小猫', '小鲸鱼', '白龙']);
-  for (const id of Object.keys(MASCOT_LABELS) as MascotId[]) {
-    const { width, height, palette, animations } = getMascotSprite(id);
+  const expectedFacing = {
+    crab: 1,
+    cat: -1,
+    whale: -1,
+    dragon: -1,
+    dog: -1,
+    fox: -1,
+    duck: -1,
+    cockatiel: -1,
+    slime: 1,
+    bot: 1,
+    turtle: 1,
+    bunny: 1,
+  } satisfies Record<BuiltinMascotId, 1 | -1>;
+  assert.equal(Object.keys(MASCOT_LABELS).length, 12);
+  for (const id of Object.keys(MASCOT_LABELS) as BuiltinMascotId[]) {
+    const { width, height, palette, animations, facing } = getMascotSprite(id);
+    assert.equal(facing, expectedFacing[id], id);
     assert.equal(height, 16);
     assert.ok(width >= 16 && width <= 20);
     silhouettes.add(animations.idle.frames[0]?.join('').replace(/[^.]/g, '#') ?? '');
-    for (const phase of phases) {
+    for (const phase of [...phases, 'walk'] as const) {
       const { frameMs, frames } = animations[phase];
-      assert.ok(MASCOT_STATUS[phase].length > 0);
       assert.ok(new Set(frames.map((frame) => frame.join(''))).size > 1);
       if (phase === 'idle') assert.equal(frameMs, 700);
       else if (phase === 'sleeping') assert.equal(frameMs, 1200);
-      else assert.ok(frameMs >= 240 && frameMs <= 360);
+      else assert.ok(frameMs > 0);
       for (const frame of frames) {
         assert.equal(frame.length, height);
         assert.ok(frame.join('').includes('#'));
@@ -153,7 +210,7 @@ test('four original mascots have distinct, full pixel grids and animated poses i
       }
     }
   }
-  assert.equal(silhouettes.size, 4);
+  assert.equal(silhouettes.size, 12);
 });
 
 test('off, single and dual modes mount to the composer shell and dock inside narrow composers', (t) => {
@@ -175,6 +232,15 @@ test('off, single and dual modes mount to the composer shell and dock inside nar
   assert.equal(style(f.canvas()).imageRendering, 'pixelated');
   const css = f.doc.querySelector('[data-aether-ui="mascot-rig-style"]')?.textContent ?? '';
   assert.match(css, /bottom: 100%;[^}]*pointer-events: none/s);
+  const spriteButton = '[data-aether-ui="mascot-rig"] button.aether-button' + spriteSelector;
+  const surfaceRule = css.slice(css.indexOf(spriteButton + ',')).split('}')[0] ?? '';
+  assert.ok(surfaceRule.startsWith(spriteButton + ','));
+  for (const pseudo of ['hover', 'active']) {
+    assert.ok(surfaceRule.includes(`${spriteButton}:enabled:not([data-loading]):${pseudo}`));
+  }
+  assert.match(surfaceRule, /background: transparent !important;/);
+  assert.match(surfaceRule, /border-color: transparent !important;/);
+  assert.match(surfaceRule, /box-shadow: none !important;/);
   assert.match(
     css,
     /html\[data-aether-telemetry-open\] \[data-aether-ui="mascot-rig"\] \{ z-index: 0 !important; \}/,
@@ -213,6 +279,7 @@ test('activity phases use their own cadence and the real signal sleeps after 45s
   t.after(f.close);
   const ctx = f.canvas().canvasContext;
   assert.equal(ctx.marks, paintedPixels('idle', 0));
+  assert.equal(f.frames.size, 0);
   for (const phase of [
     'thinking',
     'tool_running',
@@ -223,6 +290,8 @@ test('activity phases use their own cadence and the real signal sleeps after 45s
   ] as const) {
     const before = ctx.marks;
     f.phase(phase);
+    assert.equal(f.bubble(), null);
+    assert.equal(f.emotes().length, 0);
     assert.equal(ctx.marks - before, paintedPixels(phase, 0));
     const frameMs = getMascotSprite('crab').animations[phase].frameMs;
     const draws = ctx.clears;
@@ -242,16 +311,14 @@ test('activity phases use their own cadence and the real signal sleeps after 45s
   t.mock.timers.tick(1);
   assert.equal(f.activity.getSnapshot().phase, 'sleeping');
   const draws = ctx.clears;
-  t.mock.timers.tick(1199);
+  assert.equal(f.bubble(), null);
+  assert.equal(f.emotes().length, 0);
+  t.mock.timers.tick(1200);
   assert.equal(ctx.clears, draws);
-  const frame0 = ctx.marks;
-  t.mock.timers.tick(1);
-  assert.equal(ctx.clears, draws + 1);
-  assert.equal(ctx.marks - frame0, paintedPixels('sleeping', 1));
   assert.equal(f.frames.size, 0);
 });
 
-test('click bounces and shows a text-only status bubble for 1.8s', (t) => {
+test('click bounces and shows an unframed symbol that clears on a timer or suspension', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const f = fixture();
   t.after(f.close);
@@ -261,25 +328,32 @@ test('click bounces and shows a text-only status bubble for 1.8s', (t) => {
   Object.assign(f.canvas(), { animate });
   click(f.button());
   assert.equal(animate.mock.callCount(), 1);
-  assert.equal(f.bubble()?.textContent, '等你确认～');
-  assert.equal(f.bubble()?.childElementCount, 0);
-  assert.equal(f.bubble()?.getAttribute('data-aether-fade'), '');
-  t.mock.timers.tick(1799);
-  assert.ok(f.bubble());
-  t.mock.timers.tick(1);
   assert.equal(f.bubble(), null);
+  assert.match(f.emotes()[0]?.textContent ?? '', /^[♥♪]$/u);
+  assert.equal(f.emotes()[0]?.childElementCount, 0);
+  assert.equal(f.emotes()[0]?.getAttribute('aria-hidden'), 'true');
+  const css = f.doc.querySelector('[data-aether-ui="mascot-rig-style"]')?.textContent ?? '';
+  const emoteStyle = css.match(/\[data-aether-ui="mascot-emote"\]\s*\{([^}]*)\}/u)?.[1] ?? '';
+  assert.match(emoteStyle, /animation:/u);
+  assert.doesNotMatch(
+    emoteStyle,
+    /(?:background|border)(?:-\w+)?:\s*(?!(?:none|transparent|0)\s*;)/u,
+  );
+  t.mock.timers.tick(2_000);
+  assert.equal(f.emotes().length, 0);
   assert.equal(cancel.mock.callCount(), 1);
 
   click(f.button());
   f.setFocus(false);
-  assert.equal(f.bubble(), null);
+  assert.equal(f.emotes().length, 0);
   assert.equal(cancel.mock.callCount(), 2);
   f.setFocus(true);
-  f.setReducedMotion(true);
   click(f.button());
-  assert.ok(f.bubble());
-  assert.equal(f.bubble()?.getAttribute('data-aether-fade'), null);
-  assert.equal(animate.mock.callCount(), 2);
+  f.setReducedMotion(true);
+  assert.equal(f.emotes().length, 0);
+  click(f.button());
+  assert.equal(f.emotes().length, 0);
+  assert.equal(animate.mock.callCount(), 3);
   f.update({ interactive: false });
   assert.equal(f.bubble(), null);
   assert.equal(f.button().tag, 'span');
@@ -315,9 +389,6 @@ test('drag clamps and persists ratios, cancellation rolls back, and all reset pa
   pointer(button, 'pointermove', -10_000);
   pointer(button, 'pointerup', -10_000);
   assert.deepEqual(JSON.parse(f.values.get(positionKey) ?? 'null'), [0.05, null]);
-  button.dispatchEvent(new Event('dblclick'));
-  assert.equal(f.values.size, 0);
-  assert.equal(style(button).left, '50%');
   for (const target of [f.doc, f.window]) {
     pointer(button, 'pointerdown', 200);
     pointer(button, 'pointermove', 310);
@@ -382,6 +453,7 @@ test('hidden and blur freeze immediately, reduced motion uses a static frame zer
   t.mock.timers.tick(5_000);
   assert.equal(ctx.clears, ++draws);
   f.setReducedMotion(false);
+  assert.equal(ctx.clears, ++draws);
   t.mock.timers.tick(240);
   assert.equal(ctx.clears, ++draws);
   assert.equal(f.frames.size, 0);
@@ -418,4 +490,266 @@ test('unmount cancels drag, timers and effects and removes every owned node and 
   assert.equal(f.values.get(positionKey), 'invalid JSON');
   assert.equal(canvas.canvasContext.clears, draws);
   assert.equal(f.doc.querySelectorAll('[data-aether-ui]').length, 0);
+});
+
+test('hot-loaded sheet and GIF packs replace the fallback and suspend animated images', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture({ primary: 'custom:local' });
+  t.after(f.close);
+
+  const drawImage = t.mock.fn();
+  const createElement = f.doc.createElement.bind(f.doc);
+  const images: ReturnType<typeof createElement>[] = [];
+  t.mock.method(f.doc, 'createElement', (tag: string) => {
+    const node = createElement(tag);
+    if (tag === 'img') {
+      Object.defineProperties(node, {
+        complete: { value: true },
+        naturalWidth: { value: 32 },
+        naturalHeight: { value: 32 },
+        src: { set: (url: string) => node.setAttribute('src', url) },
+      });
+      images.push(node);
+    }
+    if (tag === 'canvas') Object.assign(node.canvasContext, { drawImage });
+    return node;
+  });
+  assert.equal(f.button().getAttribute('aria-label'), '螃蟹');
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  f.setPacks([
+    {
+      id: 'local',
+      manifest: {
+        kind: 'spritesheet',
+        name: '自制精灵',
+        image: 'sprite.png',
+        frameWidth: 16,
+        frameHeight: 16,
+        states: { idle: { row: 1, frames: 2 } },
+      },
+      assets: { 'sprite.png': png },
+    },
+  ]);
+  assert.equal(f.button().getAttribute('aria-label'), '自制精灵');
+  assert.equal(images[0]?.getAttribute('src'), png);
+  assert.deepEqual(drawImage.mock.calls[0]?.arguments.slice(1), [0, 16, 16, 16, 0, 0, 16, 16]);
+  f.phase('thinking');
+  t.mock.timers.tick(160);
+  assert.deepEqual(drawImage.mock.calls.at(-1)?.arguments.slice(1), [16, 16, 16, 16, 0, 0, 16, 16]);
+
+  const gif = 'data:image/gif;base64,R0lGODlh';
+  f.setPacks([
+    {
+      id: 'local',
+      manifest: { kind: 'gif', name: '动图精灵', states: { idle: 'idle.gif' } },
+      assets: { 'idle.gif': gif },
+    },
+  ]);
+  const img = f.button().querySelector('img');
+  assert.equal(img?.getAttribute('src'), gif);
+  assert.equal(img?.hidden, false);
+  f.setFocus(false);
+  assert.equal(img?.hidden, true);
+  assert.equal(img?.getAttribute('src'), null);
+  assert.equal(f.canvas().hidden, false);
+  f.setFocus(true);
+  assert.equal(img?.getAttribute('src'), gif);
+  f.setReducedMotion(true);
+  assert.equal(img?.getAttribute('src'), null);
+  f.setPacks([]);
+  assert.equal(f.button().getAttribute('aria-label'), '螃蟹');
+  assert.equal(f.button().querySelector('img'), null);
+});
+
+test('patrol faces the direction of travel for left- and right-facing artwork', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const random = t.mock.method(Math, 'random', () => 0.3);
+  for (const [primary, artFacing] of [
+    ['cat', -1],
+    ['dog', -1],
+    ['fox', -1],
+    ['turtle', 1],
+    ['bunny', 1],
+  ] as const) {
+    for (const direction of [1, -1] as const) {
+      random.mock.mockImplementation(() => (direction === 1 ? 0.3 : 0.7));
+      const f = fixture({ primary, patrol: true });
+      try {
+        const previousX = Number.parseFloat(style(f.button()).left);
+        f.flushFrame(16);
+        assert.equal(assertMovementFacing(f, previousX, artFacing), direction, primary);
+      } finally {
+        f.close();
+      }
+    }
+  }
+});
+
+test('dual patrol eases into a face-to-face greeting and pauses without overlapping', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  t.mock.method(Math, 'random', () => 0.3);
+  const f = fixture(
+    { mode: 'dual', patrol: true, primary: 'cat', secondary: 'turtle' },
+    new Map([[positionKey, '[0.35,0.65]']]),
+  );
+  t.after(f.close);
+  const hops = t.mock.fn(() => ({ cancel() {} }));
+  f.sprites().forEach((_, slot) => Object.assign(f.canvas(slot), { animate: hops }));
+  const centers = () => f.sprites().map((sprite) => Number.parseFloat(style(sprite).left) * 4);
+  const gap =
+    (Number.parseFloat(style(f.canvas(0)).width) + Number.parseFloat(style(f.canvas(1)).width)) / 2;
+  const [start] = centers();
+  function checkFrame(time: number) {
+    const before = f.sprites().map((sprite) => Number.parseFloat(style(sprite).left));
+    f.flushFrame(time);
+    assertMovementFacing(f, before[0] ?? NaN, -1, 0);
+    assertMovementFacing(f, before[1] ?? NaN, 1, 1);
+  }
+  let time = 0;
+  while (time < 3_000 && f.emotes().length === 0) {
+    checkFrame(time);
+    assert.equal(f.bubble(), null);
+    const [left = 0, right = 0] = centers();
+    assert.ok(right - left >= gap - 1e-8);
+    time += 16;
+  }
+  assert.ok((centers()[0] ?? 0) > (start ?? 0));
+  assert.equal(hops.mock.callCount(), 2);
+  assert.equal(f.emotes().length, 2);
+  for (const emote of f.emotes()) assert.match(emote.textContent, /^[♪♥]$/u);
+  assert.equal(f.frames.size, 0);
+  t.mock.timers.tick(800);
+  for (let ms = time + 800; ms < time + 1200; ms += 16) checkFrame(ms);
+  const [left = 0, right = 0] = centers();
+  assert.ok(right - left > gap);
+});
+
+test('chat typing and page interactions wake the rig without adding feedback nodes', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture({ patrol: true });
+  t.after(f.close);
+  const field = f.doc.createElement('textarea');
+  f.input.append(field);
+  function interact(type: string, target: EventTarget) {
+    const event = new Event(type);
+    Object.defineProperty(event, 'target', { value: target });
+    f.doc.dispatchEvent(event);
+  }
+  t.mock.timers.tick(ACTIVITY_SLEEP_MS - 1);
+  interact('wheel', f.doc.body);
+  t.mock.timers.tick(1);
+  assert.equal(f.activity.getSnapshot().phase, 'idle');
+  t.mock.timers.tick(ACTIVITY_SLEEP_MS - 1);
+  assert.equal(f.activity.getSnapshot().phase, 'sleeping');
+  assert.equal(f.frames.size, 0);
+  const ctx = f.canvas().canvasContext;
+  const before = ctx.marks;
+  interact('input', field);
+  assert.equal(f.activity.getSnapshot().phase, 'typing');
+  assert.equal(ctx.marks - before, paintedPixels('typing', 0));
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.bubble(), null);
+  assert.equal(f.emotes().length, 0);
+  t.mock.timers.tick(ACTIVITY_TYPING_HOLD_MS);
+  assert.equal(f.activity.getSnapshot().phase, 'idle');
+  t.mock.timers.tick(ACTIVITY_SLEEP_MS);
+  assert.equal(f.activity.getSnapshot().phase, 'sleeping');
+  interact('pointerdown', f.card);
+  assert.equal(f.activity.getSnapshot().phase, 'idle');
+});
+
+test('ball toss shows catch and miss effects and clears its frame loop and DOM', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let values: number[] = [];
+  t.mock.method(Math, 'random', () => values.shift() ?? 0.5);
+  const f = fixture({ primary: 'cat' });
+  t.after(f.close);
+  const ball = () => f.doc.querySelector('[data-aether-ui="mascot-ball"]');
+  const toss = () => f.button().dispatchEvent(new Event('dblclick'));
+  let frameTime = 0;
+  const firstArcs: number[] = [];
+  for (const [label, rolls] of [
+    ['✦', [0.9, 0.3, 0.75, 0.5, 0.05]],
+    ['?', [0.01, 0.3, 0.75, 0.5, 0.99]],
+  ] as const) {
+    f.doc.dispatchEvent(new Event(resetEvent));
+    values = [...rolls];
+    toss();
+    assert.ok(ball());
+    const initialX = Number.parseFloat(ball()?.style.left ?? '');
+    const heights: number[] = [];
+    const trail: number[] = [];
+    const chaseDirections = new Set<number>();
+    for (let ms = 0; ms <= 2_250 && ball(); ms += 16) {
+      const previousX = Number.parseFloat(style(f.button()).left);
+      f.flushFrame((frameTime += 16));
+      const direction = assertMovementFacing(f, previousX, -1);
+      if (direction !== undefined) chaseDirections.add(direction);
+      const node = ball();
+      if (!node) break;
+      heights.push(Number.parseFloat(node.style.bottom));
+      trail.push(Number.parseFloat(node.style.left));
+      assert.equal(f.bubble(), null);
+    }
+    assert.deepEqual([...chaseDirections], [label === '✦' ? 1 : -1]);
+    const peaks = heights.filter(
+      (height, index) =>
+        height > (heights[index - 1] ?? height) && height > (heights[index + 1] ?? height),
+    );
+    assert.equal(peaks.length, label === '✦' ? 2 : 3);
+    assert.ok(Math.max(...heights) > 20);
+    firstArcs.push((trail[10] ?? NaN) - initialX);
+    if (label === '✦') {
+      assert.ok((trail.at(-1) ?? NaN) < Math.max(...trail));
+      assert.equal(f.emotes()[0]?.textContent, label);
+    } else assert.match(f.emotes()[0]?.textContent ?? '', /^[?…]$/u);
+    assert.equal(ball(), null);
+    assert.equal(f.frames.size, 0);
+  }
+  assert.ok((firstArcs[0] ?? 0) * (firstArcs[1] ?? 0) < 0);
+  for (const suspend of [
+    f.setHidden,
+    (paused: boolean) => f.setFocus(!paused),
+    f.setReducedMotion,
+  ]) {
+    toss();
+    assert.ok(ball());
+    assert.equal(f.frames.size, 1);
+    suspend(true);
+    assert.equal(ball(), null);
+    assert.equal(f.emotes().length, 0);
+    assert.equal(f.frames.size, 0);
+    suspend(false);
+  }
+  toss();
+  pointer(mockCapture(f.button()), 'pointerdown', 200);
+  pointer(f.button(), 'pointermove', 225);
+  assert.equal(ball(), null);
+  assert.equal(f.frames.size, 0);
+  pointer(f.button(), 'pointercancel', 225);
+  toss();
+  f.rig.unmount();
+  assert.equal(ball(), null);
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.doc.querySelectorAll('[data-aether-ui]').length, 0);
+});
+
+test('size modes prefer compact or normal pixels and fit a narrow composer', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture({ mode: 'dual' });
+  t.after(f.close);
+  assert.equal(style(f.canvas()).width, '40px');
+  f.update({ scale: 'compact' });
+  assert.equal(style(f.canvas()).width, '20px');
+  f.update({ scale: 'auto' });
+  f.resize(65);
+  assert.equal(style(f.canvas()).width, '20px');
+  f.update({ scale: 'normal' });
+  assert.ok(Number.parseFloat(style(f.canvas()).width) > 20);
+  assert.ok(Number.parseFloat(style(f.canvas()).width) < 40);
+  const rects = f.sprites().map((sprite, slot) => ({
+    center: Number.parseFloat(style(sprite).left) * 0.65,
+    half: Number.parseFloat(style(f.canvas(slot)).width) / 2,
+  }));
+  for (const { center, half } of rects) assert.ok(center >= half && center + half <= 65);
 });

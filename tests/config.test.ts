@@ -365,3 +365,34 @@ test('smooth caret defaults and strictly normalizes effects from older or malfor
     assert.equal(effects.smoothCaretDamping, expectedDamping);
   }
 });
+
+test('mascot preferences preserve legacy choices and validate custom IDs and size', () => {
+  assert.deepEqual(sanitizeConfig({ mascot: { mode: 'dual', primary: 'dragon' } }).mascot, {
+    ...DEFAULT_CONFIG.mascot,
+    mode: 'dual',
+    primary: 'dragon',
+    patrol: true,
+    scale: 'auto',
+  });
+  for (const scale of ['auto', 'compact', 'normal']) {
+    const { mascot } = sanitizeConfig({
+      mascot: { primary: 'custom:my_pet-2', secondary: 'cockatiel', patrol: false, scale },
+    });
+    assert.equal(mascot.primary, 'custom:my_pet-2');
+    assert.equal(mascot.secondary, 'cockatiel');
+    assert.equal(mascot.patrol, false);
+    assert.equal(mascot.scale, scale);
+  }
+  for (const primary of [
+    'custom:',
+    'custom:../crab',
+    'custom:Foo',
+    'custom:pet\n',
+    `custom:${'x'.repeat(49)}`,
+  ]) {
+    assert.deepEqual(
+      sanitizeConfig({ mascot: { primary, patrol: 'false', scale: 'large' } }).mascot,
+      DEFAULT_CONFIG.mascot,
+    );
+  }
+});

@@ -2,11 +2,13 @@ import type { ComposerGlowStyle, SidebarGlowStyle } from './config.ts';
 
 export type ActivityPhase =
   | 'idle'
+  | 'typing'
   | 'thinking'
   | 'tool_running'
   | 'waiting_approval'
   | 'streaming'
   | 'completed'
+  | 'resting'
   | 'error'
   | 'sleeping';
 
@@ -19,6 +21,8 @@ export interface ActivitySignals {
   thinking?: boolean;
   completed?: boolean;
   error?: boolean;
+  typing?: boolean;
+  lastInteractionAt?: number;
 }
 
 export interface ActivityState {
@@ -26,9 +30,12 @@ export interface ActivityState {
   since: number;
   outcome: Outcome | null;
   pendingOutcome: Outcome | null;
+  restUntil?: number;
 }
 
 export const ACTIVITY_HOLD_MS = 3_000;
+export const ACTIVITY_REST_MS = 12_000;
+export const ACTIVITY_TYPING_HOLD_MS = 2_200;
 export const ACTIVITY_SLEEP_MS = 45_000;
 export const GLOW_FADE_MS = 600;
 
@@ -63,10 +70,35 @@ export function deriveActivityPhase(
   if (state?.phase === 'completed' || state?.phase === 'error') {
     const end = state.since + ACTIVITY_HOLD_MS;
     if (now < end) return { ...state, outcome };
-    state = { phase: 'idle', since: end, outcome, pendingOutcome: null };
+    state = {
+      phase: state.phase === 'completed' ? 'resting' : 'idle',
+      since: end,
+      outcome,
+      pendingOutcome: null,
+    };
   }
-  const since = state?.phase === 'idle' || state?.phase === 'sleeping' ? state.since : now;
-  const phase = now - since >= ACTIVITY_SLEEP_MS ? 'sleeping' : 'idle';
+  const restUntil =
+    state?.phase === 'resting' ? state.since + ACTIVITY_REST_MS : (state?.restUntil ?? 0);
+  if (signals.typing) {
+    return {
+      phase: 'typing',
+      since: state?.phase === 'typing' ? state.since : now,
+      outcome,
+      pendingOutcome: null,
+      ...(now < restUntil ? { restUntil } : {}),
+    };
+  }
+  if (now < restUntil)
+    return { phase: 'resting', since: restUntil - ACTIVITY_REST_MS, outcome, pendingOutcome: null };
+
+  const since =
+    state?.phase === 'idle' || state?.phase === 'sleeping'
+      ? state.since
+      : state?.phase === 'resting'
+        ? restUntil
+        : now;
+  const idleSince = Math.max(since, signals.lastInteractionAt ?? since);
+  const phase = now - idleSince >= ACTIVITY_SLEEP_MS ? 'sleeping' : 'idle';
   return { phase, since, outcome, pendingOutcome: null };
 }
 

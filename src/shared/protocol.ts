@@ -10,6 +10,7 @@ import {
   type SubagentBackendsSnapshot,
   type WakeupStatus,
 } from './subagents.ts';
+import { isMascotPacksSnapshot, type MascotPacksSnapshot } from './mascot-pack.ts';
 import { sanitizeConfig, type AetherConfig } from './config.ts';
 import {
   isConversationId,
@@ -48,7 +49,7 @@ export interface Assets {
   customI18n: Asset<Record<string, string>>;
 }
 export interface AssetAction {
-  target: keyof Assets;
+  target: keyof Assets | 'mascotsDir';
   action: 'open' | 'reveal';
 }
 export interface LauncherStatus {
@@ -114,6 +115,7 @@ export interface RpcResults {
   'config:patch': AetherConfig;
   'config:reset': AetherConfig;
   'assets:get': Assets;
+  'mascots:get': MascotPacksSnapshot;
   'assets:open': null;
   'fonts:listSystem': string[];
   'launcher:status': LauncherStatus;
@@ -171,6 +173,7 @@ export type RpcResponse<M extends Method = Method> = { id: Id } & (
 export type PushEvent =
   | { event: 'config:updated'; data: AetherConfig }
   | { event: 'assets:cssUpdated'; data: Assets['customCss'] }
+  | { event: 'assets:mascotsUpdated'; data: MascotPacksSnapshot }
   | { event: 'assets:i18nUpdated'; data: Assets['customI18n'] }
   | { event: 'telemetry:updated'; data: TelemetrySnapshot | null }
   | { event: 'quota:updated'; data: QuotaSnapshot }
@@ -532,7 +535,13 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'assets:open': {
       if (!isRecord(params)) return null;
       const { target, action } = params;
-      if (target !== 'dataDir' && target !== 'customCss' && target !== 'customI18n') return null;
+      if (
+        target !== 'dataDir' &&
+        target !== 'customCss' &&
+        target !== 'customI18n' &&
+        target !== 'mascotsDir'
+      )
+        return null;
       if (action !== 'open' && action !== 'reveal') return null;
       return { id, method, params: { target, action } };
     }
@@ -594,6 +603,7 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'config:get':
     case 'config:reset':
     case 'assets:get':
+    case 'mascots:get':
     case 'fonts:listSystem':
     case 'launcher:status':
     case 'launcher:create':
@@ -667,6 +677,7 @@ const resultChecks = {
   'config:reset': isConfig,
   'assets:get': (value) =>
     fields<Assets>(value, { dataDir: isString, customCss: isCss, customI18n: isI18n }),
+  'mascots:get': isMascotPacksSnapshot,
   'assets:open': (value) => value === null,
   'fonts:listSystem': (value) => arrayOf(value, isString),
   'launcher:status': isLauncher,
@@ -741,6 +752,7 @@ const eventChecks = {
   'config:updated': isConfig,
   'assets:cssUpdated': isCss,
   'assets:i18nUpdated': isI18n,
+  'assets:mascotsUpdated': isMascotPacksSnapshot,
   'telemetry:updated': isTelemetry,
   'quota:updated': isQuotaSnapshot,
   'partitions:updated': isProjectPartitionsState,
