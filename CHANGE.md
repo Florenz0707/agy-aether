@@ -10,6 +10,11 @@
 
 ### 新增
 
+- 完成 **M5.5** 阻尼弹簧平滑光标（Smooth Caret）：
+  - 新增纯函数物理模块 `src/shared/caret-physics.ts`（前端极速 + 后端顺滑双临界阻尼弹簧 `stepDualCaret()`、7ms 首帧预推进、大 `dt` 钳制与零过冲防穿越、双弹簧 0-FPS 收敛判定 `isDualCaretSettled()`，以及基于 2D 凸包 + `tanh` 封顶 + 逐字微移自适应透明度的渐隐彗星拖影几何 `computeCaretComet()`）并扩展 `src/shared/config.ts`（`effects.smoothCaret`、`smoothCaretWidth`、`smoothCaretDamping`、`smoothCaretTrail`、`smoothCaretColor`）；
+  - 新增渲染端模块 `src/injected/smooth-caret.ts` 并注册至 `src/injected/index.ts`：覆盖主聊天输入框（兼容 `contenteditable` / `textarea` 及多种宿主容器）与原位消息编辑框，排除 `.xterm` 与 `.monaco-editor`；聚焦折叠选区时接管渲染默认跟随以太蓝主题强调色、带克制柔光光晕的垂直圆角光标与可选 SVG 渐隐彗星拖尾（独立实例 ID 防 ShadowRoot 冲突、行高归一化防中英混排抖动、支持末尾换行定位），非折叠选区自动隐藏，中文 IME 组合输入期间自动退让并恢复原生 `caret-color`，滚动与缩放实时裁切防溢出，收敛后停帧 0 FPS 并经 `500ms` 常亮停顿切入纯 CSS 柔和呼吸闪烁，失焦/隐藏/`prefers-reduced-motion`/卸载时无痕还原；
+  - 在「光影与波纹」设置页（`src/injected/settings-modal.ts` & `settings-previews.ts`）新增「平滑光标」独立设置卡片，支持宽度、阻尼倍率、微光拖尾、可选自定义颜色（留空跟随主题强调色，含内联校验）与 ShadowRoot 交互式实时体验预览。
+
 - 完成 M5.4 模型选择器升级。默认启用紧凑双列家族列表、模糊搜索、配额圆点与百分比，以及带七档刻度的单行思考强度滑块。支持键盘导航、档位偏好记忆和原生 / Aether 菜单持久切换。
 
 - 新增默认启用的对话页背景微光开关，与主页共用强度和设置预览。「热重载与维护」可复制仅含界面结构与近期右键判定的诊断摘要。

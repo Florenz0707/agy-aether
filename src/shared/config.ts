@@ -59,6 +59,11 @@ export interface AetherConfig {
     sidebarGlowColor: SidebarGlowColor;
     sidebarGlowSpeed: number;
     sidebarHideNativeSpinner: boolean;
+    smoothCaret: boolean;
+    smoothCaretWidth: number;
+    smoothCaretDamping: number;
+    smoothCaretTrail: boolean;
+    smoothCaretColor: string;
   };
   mascot: {
     mode: MascotMode;
@@ -147,6 +152,11 @@ export const DEFAULT_CONFIG: AetherConfig = {
     sidebarGlowColor: 'sync',
     sidebarGlowSpeed: 1,
     sidebarHideNativeSpinner: true,
+    smoothCaret: true,
+    smoothCaretWidth: 2,
+    smoothCaretDamping: 1,
+    smoothCaretTrail: true,
+    smoothCaretColor: '',
   },
   mascot: {
     mode: 'single',
@@ -365,6 +375,23 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
         effects.sidebarHideNativeSpinner,
         DEFAULT_CONFIG.effects.sidebarHideNativeSpinner,
       ),
+      smoothCaret: asBoolean(effects.smoothCaret, DEFAULT_CONFIG.effects.smoothCaret),
+      smoothCaretWidth:
+        Math.round(
+          clampNumber(effects.smoothCaretWidth, 1.5, 4, DEFAULT_CONFIG.effects.smoothCaretWidth) *
+            2,
+        ) / 2,
+      smoothCaretDamping: clampNumber(
+        effects.smoothCaretDamping,
+        0.5,
+        2,
+        DEFAULT_CONFIG.effects.smoothCaretDamping,
+      ),
+      smoothCaretTrail: asBoolean(
+        effects.smoothCaretTrail,
+        DEFAULT_CONFIG.effects.smoothCaretTrail,
+      ),
+      smoothCaretColor: normalizeHexColor(effects.smoothCaretColor),
     },
     mascot: {
       mode: asEnum(mascot.mode, MASCOT_MODES, DEFAULT_CONFIG.mascot.mode),
