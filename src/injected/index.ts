@@ -21,6 +21,7 @@ import { createSessionActions } from './session-actions.ts';
 import { findActiveConversationId } from './selectors.ts';
 import { createSettingsModal } from './settings-modal.ts';
 import { createSidebarEnhancements } from './sidebar-enhancements.ts';
+import { createSmoothCaret } from './smooth-caret.ts';
 import { createStyleEngine } from './style-engine.ts';
 import { createTelemetryUi } from './telemetry-ui.ts';
 import { createTurnOutline } from './turn-outline.ts';
@@ -90,6 +91,7 @@ function startRenderer(host: Window) {
       createModelPicker(context.document),
       createTurnOutline(context.document),
       createFileContextMenu(context.document),
+      createSmoothCaret(context.document),
     );
   }
 

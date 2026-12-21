@@ -314,3 +314,54 @@ test('conversation glow defaults on in old configs and accepts only booleans', (
   assert.equal(sanitizeConfig({ effects: { convGlow: false } }).effects.convGlow, false);
   assert.equal(sanitizeConfig({ effects: { convGlow: true } }).effects.convGlow, true);
 });
+
+test('smooth caret defaults and strictly normalizes effects from older or malformed configs', () => {
+  const keys = [
+    'smoothCaret',
+    'smoothCaretWidth',
+    'smoothCaretDamping',
+    'smoothCaretTrail',
+    'smoothCaretColor',
+  ] as const;
+  const values = (effects: typeof DEFAULT_CONFIG.effects) => keys.map((key) => effects[key]);
+  assert.deepEqual(values(DEFAULT_CONFIG.effects), [true, 2, 1, true, '']);
+  assert.deepEqual(values(sanitizeConfig({ effects: {} }).effects), [true, 2, 1, true, '']);
+  assert.deepEqual(
+    values(
+      sanitizeConfig({
+        effects: {
+          smoothCaret: false,
+          smoothCaretWidth: 2.26,
+          smoothCaretDamping: 0.55,
+          smoothCaretTrail: false,
+          smoothCaretColor: ' #A1B2c3 ',
+        },
+      }).effects,
+    ),
+    [false, 2.5, 0.55, false, '#a1b2c3'],
+  );
+  assert.deepEqual(
+    values(
+      sanitizeConfig({
+        effects: {
+          smoothCaret: 'false',
+          smoothCaretWidth: '4',
+          smoothCaretDamping: Infinity,
+          smoothCaretTrail: 0,
+          smoothCaretColor: 'red; color: blue',
+        },
+      }).effects,
+    ),
+    [true, 2, 1, true, ''],
+  );
+  for (const [width, damping, expectedWidth, expectedDamping] of [
+    [0, 4, 1.5, 2],
+    [10, 0, 4, 0.5],
+  ]) {
+    const { effects } = sanitizeConfig({
+      effects: { smoothCaretWidth: width, smoothCaretDamping: damping },
+    });
+    assert.equal(effects.smoothCaretWidth, expectedWidth);
+    assert.equal(effects.smoothCaretDamping, expectedDamping);
+  }
+});

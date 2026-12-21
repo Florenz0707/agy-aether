@@ -210,6 +210,7 @@ const dialogCss = `
   background: color-mix(in srgb, var(--aether-ui-card) 60%, var(--aether-ui-bg));
 }
 .aether-settings-details h3 { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.aether-settings-caret-heading { padding: 10px 14px 0; font-size: 13px; font-weight: 650; }
 .aether-settings-row {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 8px 14px; min-width: 0; padding: 10px 14px;
@@ -1588,7 +1589,14 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
 
     function effectToggle(
-      key: 'homeGlow' | 'convGlow' | 'homeRipple' | 'composerGlow' | 'sidebarGlow',
+      key:
+        | 'homeGlow'
+        | 'convGlow'
+        | 'homeRipple'
+        | 'composerGlow'
+        | 'sidebarGlow'
+        | 'smoothCaret'
+        | 'smoothCaretTrail',
       label: string,
     ) {
       return toggle(
@@ -1599,7 +1607,13 @@ export function createSettingsModal(doc: Document): RendererModule {
     }
 
     function effectRange(
-      key: 'ambientIntensity' | 'composerGlowSpeed' | 'composerGlowThickness' | 'sidebarGlowSpeed',
+      key:
+        | 'ambientIntensity'
+        | 'composerGlowSpeed'
+        | 'composerGlowThickness'
+        | 'sidebarGlowSpeed'
+        | 'smoothCaretWidth'
+        | 'smoothCaretDamping',
       label: string,
       min: number,
       max: number,
@@ -1616,6 +1630,58 @@ export function createSettingsModal(doc: Document): RendererModule {
         format,
         (value) => previews.update({ effects: { [key]: value } }),
       );
+    }
+
+    function caretColorRow() {
+      const label = '自定义光标颜色';
+      const error = createFieldError(doc);
+      error.element.id = `${dialog.id}-caret-color-error`;
+      error.element.setAttribute('data-aether-ui', 'caret-color-error');
+      const swatch = element('span', '', 'aether-settings-color-swatch');
+      swatch.setAttribute('data-aether-ui', 'caret-color-swatch');
+      swatch.setAttribute('aria-hidden', 'true');
+      const input = createInput(doc, {
+        ariaLabel: label,
+        signal,
+        placeholder: '#RRGGBB',
+        onChange() {
+          const color = readColor();
+          showError(color === undefined);
+          if (color !== undefined) {
+            swatch.style.background = color || 'var(--aether-ui-accent)';
+            saveColor(color);
+          }
+        },
+      });
+      input.element.setAttribute('aria-describedby', error.element.id);
+
+      function readColor() {
+        const value = input.getValue().trim();
+        return value ? normalizeHexColor(value) || undefined : '';
+      }
+
+      function showError(invalid: boolean) {
+        error.setMessage(invalid ? '请输入 #RRGGBB 格式的颜色，或留空。' : '');
+        if (invalid) input.element.setAttribute('aria-invalid', 'true');
+        else input.element.removeAttribute('aria-invalid');
+      }
+
+      const saveColor = bind(
+        (config) => config.effects.smoothCaretColor,
+        readColor,
+        (color) => {
+          input.setValue(color);
+          swatch.style.background = color || 'var(--aether-ui-accent)';
+          showError(false);
+        },
+        (smoothCaretColor) => ({ effects: { smoothCaretColor } }),
+      );
+      const colorRow = row(label, input.element, {
+        trailing: swatch,
+        hint: '留空跟随主题强调色。',
+      });
+      colorRow.firstElementChild?.append(error.element);
+      return colorRow;
     }
 
     const glowColors: readonly UiOption<AetherConfig['effects']['composerGlowStyle']>[] = [
@@ -1713,6 +1779,29 @@ export function createSettingsModal(doc: Document): RendererModule {
           (sidebarHideNativeSpinner) => ({ effects: { sidebarHideNativeSpinner } }),
         ),
         previews.sidebar,
+      ),
+      group(
+        element('h3', '平滑光标', 'aether-settings-caret-heading'),
+        effectToggle('smoothCaret', '阻尼弹簧平滑光标'),
+        effectRange(
+          'smoothCaretWidth',
+          '光标宽度',
+          1.5,
+          4,
+          0.5,
+          (value) => `${value.toFixed(1)} px`,
+        ),
+        effectRange(
+          'smoothCaretDamping',
+          '阻尼手感倍率',
+          0.5,
+          2,
+          0.05,
+          (value) => `${value.toFixed(2)}x`,
+        ),
+        effectToggle('smoothCaretTrail', '微光拖尾'),
+        caretColorRow(),
+        previews.caret,
       ),
     );
 

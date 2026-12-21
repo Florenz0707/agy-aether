@@ -80,6 +80,7 @@
 - `compactSidebar` 控制侧边栏紧凑排版（默认关闭），与 `compactChat` 独立。
 - `effects.homeGlow` 控制主页微光，`effects.convGlow` 控制对话页和宿主设置页微光。弹窗打开时，微光沿用底层页面的设置并继续避让侧栏。
 - `effects.rippleTrigger` 同时控制主页与对话页，支持仅点击（`click-only`）和点击及移动（`click-and-move`，默认）。移动波纹首次触发后，相较上次移动波纹需同时达到 32 px 位移和 180 ms 间隔。
+- `effects.smoothCaret`（默认开启）启用双弹簧平滑光标（前端极速贴手 + 后端顺滑渐隐彗星拖尾，零过冲），覆盖主聊天输入框（`contenteditable` / `textarea`）与原位消息编辑框，并排除 `.xterm` 与 `.monaco-editor`；支持光标宽度 `effects.smoothCaretWidth`（`1.5..4` px，步进 `0.5`，默认 `2`）、阻尼手感倍率 `effects.smoothCaretDamping`（`0.5..2.0`，默认 `1`）、微光拖尾 `effects.smoothCaretTrail`（默认开启）与自定义颜色 `effects.smoothCaretColor`（`#RRGGBB` 或留空跟随主题强调色）。
 - `telemetry.showQuota5h`、`showQuotaWeekly`、`showSpeed`、`showCacheHit`、`showContext` 分别控制对应指标的聊天栏直显，`showTurnFooter` 独立控制每轮回复指标。读取旧配置时，`showQuotaRing` 迁移为两项配额开关，`showContextRing` 迁移为上下文开关，`showSpeedAndCache` 迁移为速度和缓存命中率开关。已有的有效新字段优先。
 
 ---

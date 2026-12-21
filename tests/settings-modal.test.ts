@@ -471,7 +471,7 @@ test('shows all settings sections and connects language, fonts, styling, and bot
     f.root().innerText,
     /custom-i18n\.json文件格式无效 · 16 字节\/data\/custom-i18n\.json/,
   );
-  assert.equal(f.root().querySelector('textarea'), null);
+  assert.equal(f.root().querySelector('textarea:not([data-aether-smooth-caret-preview])'), null);
 
   const enabled = f.control('启用 Aether');
   enabled.click();
@@ -1645,7 +1645,7 @@ test('syncs visual effects and previews slider values before saving', async (t) 
   assert.ok(effectsPage);
   const readouts = () =>
     effectsPage.querySelectorAll('.aether-slider-value').map(({ textContent }) => textContent);
-  assert.deepEqual(readouts(), ['70', '1.00x', '1.5 px', '1.00x']);
+  assert.deepEqual(readouts(), ['70', '1.00x', '1.5 px', '1.00x', '2.0 px', '1.00x']);
   intensity.value = '100';
   intensity.dispatchEvent(new Event('input'));
   speed.value = '0.25';
@@ -1654,7 +1654,7 @@ test('syncs visual effects and previews slider values before saving', async (t) 
   thickness.dispatchEvent(new Event('input'));
   sidebarSpeed.value = '1.35';
   sidebarSpeed.dispatchEvent(new Event('input'));
-  assert.deepEqual(readouts(), ['100', '0.25x', '2.5 px', '1.35x']);
+  assert.deepEqual(readouts(), ['100', '0.25x', '2.5 px', '1.35x', '2.0 px', '1.00x']);
   assert.equal(f.requests.length, requests);
   intensity.change();
   f.assertRequest('config:patch', { effects: { ambientIntensity: 100 } });
@@ -1737,7 +1737,7 @@ test('syncs visual effects and previews slider values before saving', async (t) 
     },
   });
   await flush();
-  assert.deepEqual(readouts(), ['0', '2.00x', '3.0 px', '0.50x']);
+  assert.deepEqual(readouts(), ['0', '2.00x', '3.0 px', '0.50x', '2.0 px', '1.00x']);
   assert.equal(
     f.choices('侧栏流光配色').find((option) => option.getAttribute('aria-selected') === 'true')
       ?.textContent,
@@ -2069,4 +2069,67 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   await flush();
   f.assertNotice('无法复制界面诊断摘要。', 'error');
   assert.equal(loading(copy), null);
+});
+
+test('offers a smooth caret card with an editable preview and validates optional colors inline', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('光影与波纹');
+  assert.equal(f.root().querySelector('.aether-settings-caret-heading')?.textContent, '平滑光标');
+  const editor = f.control('平滑光标预览', 'textarea');
+  assert.equal(editor.hasAttribute('data-aether-smooth-caret-preview'), true);
+  assert.ok(editor.value.includes('\n'));
+
+  const width = f.control('光标宽度');
+  const damping = f.control('阻尼手感倍率');
+  assert.deepEqual([width.min, width.max, width.step, width.value], ['1.5', '4', '0.5', '2']);
+  assert.deepEqual(
+    [damping.min, damping.max, damping.step, damping.value],
+    ['0.5', '2', '0.05', '1'],
+  );
+  const initial = f.requests.length;
+  damping.value = '1.35';
+  damping.dispatchEvent(new Event('input'));
+  assert.equal(f.requests.length, initial);
+  damping.change();
+  f.assertRequest('config:patch', { effects: { smoothCaretDamping: 1.35 } });
+  f.reply({ ...state.config, effects: { ...state.config.effects, smoothCaretDamping: 1.35 } });
+
+  for (const [label, key] of [
+    ['阻尼弹簧平滑光标', 'smoothCaret'],
+    ['微光拖尾', 'smoothCaretTrail'],
+  ] as const) {
+    const toggle = f.control(label);
+    assert.equal(checked(toggle), true);
+    toggle.click();
+    f.assertRequest('config:patch', { effects: { [key]: false } });
+    f.reply({ ...state.config, effects: { ...state.config.effects, [key]: false } });
+  }
+
+  const input = f.control('自定义光标颜色');
+  const error = f.preview('caret-color-error');
+  const swatch = f.preview('caret-color-swatch');
+  const before = f.requests.length;
+  input.value = '#123';
+  input.dispatchEvent(new Event('input'));
+  assert.equal(f.requests.length, before);
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.equal(input.getAttribute('aria-describedby'), error.id);
+  assert.equal(error.hidden, false);
+  input.value = '#123ABC';
+  input.dispatchEvent(new Event('input'));
+  f.assertRequest('config:patch', { effects: { smoothCaretColor: '#123abc' } });
+  assert.equal(swatch.style.background, '#123abc');
+  assert.equal(error.hidden, true);
+  f.reply({ ...state.config, effects: { ...state.config.effects, smoothCaretColor: '#123abc' } });
+  await until(() => input.value === '#123abc');
+
+  input.value = '';
+  input.dispatchEvent(new Event('input'));
+  f.assertRequest('config:patch', { effects: { smoothCaretColor: '' } });
+  assert.equal(swatch.style.background, 'var(--aether-ui-accent)');
+  assert.equal(input.getAttribute('aria-invalid'), null);
+  f.reply(state.config);
 });

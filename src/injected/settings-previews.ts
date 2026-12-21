@@ -1,6 +1,7 @@
 import type { AetherConfig } from '../shared/config.ts';
 import type { ConfigPatch } from '../shared/protocol.ts';
 import { AMBIENT_GLOW_CSS, appendAuroraOrbs, createCharacterRipple } from './ambient-backdrop.ts';
+import { createSmoothCaretController } from './smooth-caret.ts';
 import { buildUserBubbleDeclaration } from './style-engine.ts';
 import { createSegmented, type UiOption } from './ui-kit.ts';
 import {
@@ -22,6 +23,10 @@ const previewCss = `
   gap: 8px; color: var(--aether-ui-muted);
 }
 .aether-preview-controls .aether-segmented { flex-wrap: wrap; }
+[data-aether-ui="settings-caret-preview"] { position: relative; }
+[data-aether-smooth-caret-preview].aether-input {
+  box-sizing: border-box; width: 100%; resize: vertical; font: inherit; line-height: 1.5;
+}
 .aether-preview-surface {
   border: 1px solid var(--aether-ui-border); border-radius: 10px;
   background: var(--background, var(--aether-ui-bg));
@@ -125,6 +130,19 @@ export function createSettingsPreviews(
   const ambientStyle = node('style', 'settings-ambient-preview-style');
   const glowStyle = node('style', 'settings-glow-preview-style');
   root.append(baseStyle, bubbleStyle, ambientStyle, glowStyle);
+  const caretPreview = node('div', 'settings-caret-preview', 'aether-settings-preview');
+  const caretField = node('textarea', 'caret-preview-input', 'aether-input');
+  caretField.rows = 2;
+  caretField.value = '试着输入文字，或用方向键移动光标。\n也可以点击任意位置。';
+  caretField.setAttribute('aria-label', '平滑光标预览');
+  caretField.setAttribute('data-aether-smooth-caret-preview', '');
+  caretPreview.append(caretField);
+  const smoothCaret = createSmoothCaretController(doc, { field: caretField, root });
+
+  function syncCaret() {
+    if (effectsVisible) smoothCaret.update(effects);
+    else smoothCaret.unmount();
+  }
 
   // Chromium resolves the registration for shadow-tree animations from the document.
   const property = node('style', 'settings-glow-property');
@@ -299,6 +317,7 @@ export function createSettingsPreviews(
     () => {
       ripple?.stop();
       property.remove();
+      smoothCaret.unmount();
     },
     { once: true },
   );
@@ -312,9 +331,11 @@ export function createSettingsPreviews(
     ambient: ambientPreview.element,
     composer: composerPreview.element,
     sidebar: sidebarPreview.element,
+    caret: caretPreview,
     setEffectsVisible(visible: boolean) {
       effectsVisible = visible;
       syncMotion();
+      syncCaret();
     },
     update({
       userBubbleTint,
@@ -344,6 +365,7 @@ export function createSettingsPreviews(
         if (previous.rippleTrigger !== effects.rippleTrigger) ripple?.resetMove();
         syncAmbient();
         syncGlows();
+        syncCaret();
       }
     },
   };
