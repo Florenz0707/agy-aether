@@ -88,6 +88,7 @@ export interface AetherConfig {
     quotaColors: QuotaColors;
   };
   workflow: {
+    modelPickerEnhanced: boolean;
     projectPartitions: boolean;
     branchSession: boolean;
     messageEdit: boolean;
@@ -169,6 +170,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
     quotaColors: { ...DEFAULT_QUOTA_COLORS },
   },
   workflow: {
+    modelPickerEnhanced: true,
     projectPartitions: true,
     branchSession: true,
     messageEdit: true,
@@ -397,6 +399,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       },
     },
     workflow: {
+      modelPickerEnhanced: asBoolean(
+        workflow.modelPickerEnhanced,
+        DEFAULT_CONFIG.workflow.modelPickerEnhanced,
+      ),
       projectPartitions: asBoolean(
         workflow.projectPartitions,
         DEFAULT_CONFIG.workflow.projectPartitions,

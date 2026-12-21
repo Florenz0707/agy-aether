@@ -1,6 +1,7 @@
 import type { AetherConfig } from '../shared/config.ts';
 import type { OpenFileInput, WorkspaceEditor } from '../shared/protocol.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
+import { getModelPickerDiagnostics } from './model-picker.ts';
 import {
   chat,
   field,
@@ -913,6 +914,7 @@ export function collectUiDiagnostics(
         : {}),
     },
     iframes: { total: frames.length, sameOrigin: frames.filter((frame) => frame.doc).length },
+    modelPicker: getModelPickerDiagnostics(doc),
     recentContextEvents: structuredClone(contextEvents.get(doc) ?? []),
   };
 }

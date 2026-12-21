@@ -45,6 +45,7 @@ class DomNode extends EventTarget {
   htmlFor = '';
   className = '';
   title = '';
+  private readonly styleProperties = new Map<string, string>();
   style = {
     cssText: '',
     background: '',
@@ -63,9 +64,13 @@ class DomNode extends EventTarget {
     getPropertyPriority(_name: 'order') {
       return this.orderPriority;
     },
-    setProperty(_name: 'order', value: string, priority = '') {
-      this.order = value;
-      this.orderPriority = priority;
+    getPropertyValue: (name: string) => this.styleProperties.get(name) ?? '',
+    setProperty: (name: string, value: string, priority = '') => {
+      this.styleProperties.set(name, value);
+      if (name === 'order') {
+        this.style.order = value;
+        this.style.orderPriority = priority;
+      }
     },
   };
   readonly tag: string;

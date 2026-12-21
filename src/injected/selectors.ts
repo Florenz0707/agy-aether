@@ -1,3 +1,5 @@
+import { isModelStatusBadge, normalizeEffort, type NativeOption } from '../shared/model-picker.ts';
+
 import type { ActivityPhase } from '../shared/effects.ts';
 import { isRecord } from '../shared/protocol.ts';
 import { isConversationId, isSafePartitionKey } from '../shared/telemetry.ts';
@@ -1580,4 +1582,276 @@ export function changesEffectStream(record: MutationRecord) {
 
 export function changesEffectApprovalLabel(record: MutationRecord) {
   return record.type === 'characterData' && !!record.target.parentElement?.closest(approvalPrompts);
+}
+
+const modelTriggerCandidates = [
+  modelSelectorTrigger,
+  "[data-testid*='model-selector' i]",
+  "[data-testid*='model-picker' i]",
+];
+const modelMenuContent = [
+  "[role='listbox']",
+  "[role='menu']",
+  '[data-radix-menu-content]',
+  '[data-radix-popover-content]',
+  "[data-slot='popover-content']",
+].join(', ');
+const nativeEffortSelector = [
+  "[data-testid*='effort' i]",
+  "[data-testid*='thinking' i]",
+  "[data-testid*='reasoning' i]",
+  "[aria-label*='Thinking' i]",
+  "[aria-label*='Reasoning' i]",
+  "[aria-label*='Effort' i]",
+  "[aria-label*='思考']",
+  "[aria-label*='推理']",
+].join(', ');
+const optionRoles =
+  "[role='option'], [role='menuitem'], [role='menuitemradio'], [data-radix-collection-item]";
+const optionDescription =
+  "[data-testid*='description' i], [data-slot='description'], [data-description]";
+const optionBadge = "[data-testid*='badge' i], [data-slot='badge']";
+
+function availableHostElement(element: Element, allowAriaHidden = false) {
+  if (
+    element.closest("[data-aether-ui], [hidden], [data-state='closed']") ||
+    (!allowAriaHidden && element.closest("[aria-hidden='true']"))
+  )
+    return false;
+  if (element.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+  const style = element.ownerDocument.defaultView?.getComputedStyle?.(element);
+  return style?.display !== 'none' && style?.visibility !== 'hidden';
+}
+
+function insideModelComposer(element: Element) {
+  return Boolean(
+    element.closest([composerCard, composerShell, chat.composer, ...composerTelemetry].join(', ')),
+  );
+}
+
+export function findModelSelectorTrigger(root: Document): HTMLElement | null {
+  const triggers = [...root.querySelectorAll<HTMLElement>(modelSelectorTrigger)].filter((element) =>
+    availableHostElement(element, element.getAttribute('aria-expanded') === 'true'),
+  );
+  const explicit = triggers.find((element) => element.closest(composerCard)) ?? triggers[0];
+  if (explicit) return explicit;
+  const controls = [...root.querySelectorAll<HTMLElement>("button, [role='button']")];
+  const semantic = controls.filter(
+    (element) =>
+      element.matches(modelTriggerCandidates.join(', ')) &&
+      !element.closest(modelMenuContent) &&
+      availableHostElement(element),
+  );
+  return (
+    semantic.find(insideModelComposer) ??
+    semantic[0] ??
+    controls.find(
+      (element) =>
+        insideModelComposer(element) &&
+        availableHostElement(element) &&
+        /^(select model|switch model|toggle model selector|选择模型|切换模型|打开模型选择器)$/i.test(
+          element.getAttribute('aria-label')?.trim() ?? '',
+        ),
+    ) ??
+    null
+  );
+}
+
+function controlledModelContent(root: Document, control: Element) {
+  return ['aria-controls', 'aria-owns'].flatMap((attribute) =>
+    (control.getAttribute(attribute) ?? '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => root.getElementById(id))
+      .filter((element): element is HTMLElement => element !== null),
+  );
+}
+
+const ignoredModelText = "[aria-hidden='true'], [hidden], [data-aether-ui], svg";
+
+function optionText(
+  element: Element,
+  ignored = `${optionDescription}, ${optionBadge}, ${ignoredModelText}`,
+): string {
+  const parts = [...element.childNodes];
+  if (!parts.length) return element.textContent ?? '';
+  return parts
+    .map((child) => {
+      if (child.nodeType === 3) return child.textContent ?? '';
+      if (child.nodeType !== 1) return '';
+      const node = child as Element;
+      return node.matches(ignored) ? '' : optionText(node, ignored);
+    })
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function readModelTriggerLabel(element: HTMLElement) {
+  return optionText(element, ignoredModelText).replace(/^[\s\p{S}\uFE0F]+|[\s\p{S}\uFE0F]+$/gu, '');
+}
+
+export function isNativeModelOptionSelected(element: Element) {
+  return (
+    element.matches(
+      "[aria-selected='true'], [aria-checked='true'], [data-state='checked'], [data-selected='true'], [aria-current='true'], [data-active='true']",
+    ) ||
+    [
+      ...element.querySelectorAll(
+        "[data-testid*='check' i], [data-icon='check'], .lucide-check, svg[class*='check' i]",
+      ),
+    ].some((indicator) => availableHostElement(indicator, true))
+  );
+}
+
+export function readNativeModelOptions(menu: Element): (NativeOption & { element: HTMLElement })[] {
+  const candidates = [
+    ...menu.querySelectorAll<HTMLElement>(`${optionRoles}, button, li, [role='button']`),
+  ];
+  return candidates.flatMap((element, index) => {
+    if (!availableHostElement(element)) return [];
+    const parentOption = element.parentElement?.closest(optionRoles);
+    if (parentOption && parentOption !== menu && menu.contains(parentOption)) return [];
+    if (element.matches("[role='presentation'], [role='separator'], [role='heading']")) return [];
+    if (
+      !element.matches("[role='option'], [role='menuitemradio']") &&
+      (element.closest("a[href], [role='separator'], footer, [role='contentinfo']") ||
+        element.querySelector('a[href]'))
+    )
+      return [];
+    if (!element.matches(optionRoles) && element.querySelector(`${optionRoles}, button`)) return [];
+    const primary = element.querySelector(
+      "[data-testid*='label' i], [data-slot='label'], [data-label]",
+    );
+    const label = (
+      primary?.textContent ||
+      element.getAttribute('data-label') ||
+      element.getAttribute('aria-label') ||
+      optionText(element)
+    )
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (!label) return [];
+    const description = element.querySelector(optionDescription)?.textContent?.trim();
+    const badges = [
+      ...new Set(
+        [...element.querySelectorAll(`${optionBadge}, span`)].flatMap((badge) => {
+          const text = badge.textContent?.trim() ?? '';
+          if (!text || badge.closest(optionDescription)) return [];
+          return badge.matches(optionBadge) || (!badge.children.length && isModelStatusBadge(text))
+            ? [text]
+            : [];
+        }),
+      ),
+    ];
+    return [
+      {
+        element,
+        id:
+          element.id ||
+          element.getAttribute('data-value') ||
+          element.getAttribute('data-testid') ||
+          `${index}:${label}`,
+        label,
+        ...(description ? { description } : {}),
+        ...(badges.length ? { badges } : {}),
+        selected: isNativeModelOptionSelected(element),
+        disabled: element.matches(
+          ":disabled, [disabled], [aria-disabled='true'], [data-disabled]:not([data-disabled='false'])",
+        ),
+      },
+    ];
+  });
+}
+
+export function findNativeModelMenu(root: Document, trigger?: Element | null): HTMLElement | null {
+  const control = trigger ?? findModelSelectorTrigger(root);
+  if (!control) return null;
+  for (const menu of controlledModelContent(root, control)) {
+    if (menu !== control && availableHostElement(menu)) return menu;
+  }
+  const semantic = [
+    ...root.querySelectorAll<HTMLElement>(
+      [
+        "[data-testid*='model' i][role='listbox']",
+        "[data-testid*='model' i][role='menu']",
+        "[data-testid*='model-selector' i]:not([data-testid='model-selector-trigger'])",
+      ].join(', '),
+    ),
+  ].find(
+    (menu) =>
+      menu !== control &&
+      !menu.contains(control) &&
+      !menu.closest(nativeEffortSelector) &&
+      availableHostElement(menu) &&
+      (menu.matches(modelMenuContent) || readNativeModelOptions(menu).length > 0),
+  );
+  if (semantic) return semantic;
+  if (control.getAttribute('aria-expanded') === 'false') return null;
+  return (
+    [...root.querySelectorAll<HTMLElement>(modelMenuContent)].find(
+      (menu) =>
+        !menu.closest(nativeEffortSelector) &&
+        availableHostElement(menu) &&
+        readNativeModelOptions(menu).some(
+          ({ label, element }) =>
+            !element.closest(nativeEffortSelector) &&
+            (/\b(gemini|claude|gpt|orchestrator|o[1-9])\b/i.test(label) ||
+              /model/i.test(element.getAttribute('data-testid') ?? '')),
+        ),
+    ) ?? null
+  );
+}
+
+export function findNativeEffortSubmenu(root: Document, parentMenu: Element) {
+  const candidates = [
+    ...root.querySelectorAll<HTMLElement>(
+      "[role='menu'], [role='listbox'], [data-radix-menu-content], [data-radix-menu-sub-content]",
+    ),
+  ];
+  for (const container of candidates) {
+    if (container === parentMenu || container.contains(parentMenu)) continue;
+    if (!availableHostElement(container)) continue;
+    const options = readNativeModelOptions(container).filter(({ label }) => normalizeEffort(label));
+    if (options.length >= 2) return { container, options };
+  }
+  return null;
+}
+
+export function findNativeEffortControl(root: Document, menu?: Element | null) {
+  const controls = [...root.querySelectorAll<HTMLElement>(nativeEffortSelector)].filter(
+    (element) => {
+      if (!availableHostElement(element)) return false;
+      // Never treat a model option row (e.g. "Gemini Neon Medium New") as a standalone effort control.
+      if (
+        menu?.contains(element) &&
+        element.matches(optionRoles) &&
+        /\b(gemini|claude|gpt|orchestrator|o[1-9])\b/i.test(optionText(element))
+      )
+        return false;
+      return true;
+    },
+  );
+  const control =
+    controls.find((node) => menu?.contains(node)) ??
+    controls.find((node) => insideModelComposer(node));
+  if (control) {
+    const container =
+      controlledModelContent(root, control).find((element) => availableHostElement(element)) ??
+      control;
+    const options = readNativeModelOptions(container).filter(({ label }) => normalizeEffort(label));
+    return { element: control, container, options };
+  }
+  const scopes = [menu, root.querySelector(composerCard), root.querySelector(chat.composer)].filter(
+    (scope): scope is Element => Boolean(scope),
+  );
+  for (const scope of scopes) {
+    for (const group of scope.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'], [role='tablist'], [role='group']",
+    )) {
+      if (!availableHostElement(group)) continue;
+      const options = readNativeModelOptions(group).filter(({ label }) => normalizeEffort(label));
+      if (options.length >= 2) return { element: group, container: group, options };
+    }
+  }
+  return null;
 }

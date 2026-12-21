@@ -15,6 +15,7 @@ import { createFileContextMenu } from './file-context-menu.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
+import { createModelPicker } from './model-picker.ts';
 import { createPartitionsUi } from './partitions-ui.ts';
 import { createSessionActions } from './session-actions.ts';
 import { findActiveConversationId } from './selectors.ts';
@@ -85,7 +86,11 @@ function startRenderer(host: Window) {
     sessionActions,
   ];
   if (context.document) {
-    modules.push(createTurnOutline(context.document), createFileContextMenu(context.document));
+    modules.push(
+      createModelPicker(context.document),
+      createTurnOutline(context.document),
+      createFileContextMenu(context.document),
+    );
   }
 
   let activity: ActivitySignal | undefined;
