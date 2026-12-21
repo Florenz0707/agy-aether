@@ -10,6 +10,13 @@
 
 ### 新增
 
+- 完成 **M5.6** 桌宠 2.0（12 套 MIT 原创像素角色 + 本地精灵包热加载 + 静音动作/微符号表达 + 自然巡逻与抛接球）：
+  - 扩充 `src/shared/mascot-sprites.ts` 至 **12 个原创 MIT 像素角色**（在既有螃蟹 `crab`、小猫 `cat`、小鲸鱼 `whale`、白龙 `dragon` 基础上，新增柴犬 `dog`、赤狐 `fox`、橡皮鸭 `duck`、鸡尾鹦鹉 `cockatiel`、绿史莱姆 `slime`、像素机器人 `bot`、小乌龟 `turtle`、垂耳兔 `bunny`），补齐全部角色 10 态动画（新增 `typing` 专注倾听输入与 `resting` 刚完工舒展歇息）及 `walk` 行走帧，移除文字话术并新增根目录 `THIRD_PARTY_LICENSES.md` 声明合规来源；
+  - 扩展 `src/shared/effects.ts` 与 `src/injected/activity-signal.ts`：新增 `typing`（聊天框/原位编辑框真实输入触发，保持 `2.2s`）与 `resting`（`completed` 庆祝后进入 `12s` 放松过渡），沉睡判定改为仅在页面与聊天框连续 `45s` 无任何用户操作后才切入 `sleeping`，任意键鼠/输入/滚轮操作立即延后沉睡或唤醒沉睡桌宠；
+  - 新增 `src/shared/mascot-pack.ts` 与 `src/core/mascots-store.ts`，扩展 `src/shared/config.ts`（`mascot.primary/secondary` 支持 `custom:<id>`、新增 `mascot.patrol` 与 `mascot.scale`）与 `src/shared/protocol.ts`（`mascots:get` RPC、`assets:mascotsUpdated` 热推与 `assets:open` 的 `mascotsDir` 支持）：扫描并监听 `~/.gemini/antigravity/sidecar_data/agy-aether/mascots/` 下自定义精灵包（支持 PNG Sprite Sheet 与 GIF/WebP 两种 `manifest.json` 契约，状态兼容可选 `typing`/`resting`），实施 `O_NOFOLLOW` 防符号链接/路径穿越、图片魔数头校验与单包 `2 MiB` 上限；
+  - 升级 `src/injected/mascot-canvas.ts` 与 `src/injected/mascot-rig.ts`：桌宠保持**完全沉默**（彻底移除文字聊天气泡，改用纯动作姿态、像素徽标与极简无框上浮微符号 `♥`/`♪`/`✦`/`?`）；统一支持内置像素 Canvas、自定义 Sprite Sheet PNG 与 GIF/WebP 三种渲染管线；巡逻升级为随机目标点漫步 + 启停加减速缓动 + 三档步速 + 停顿张望与双宠减速打招呼；双击抛球支持随机方向/距离/弧线高度、双宠择优追球及随机成功顶回（`✦`）或扑空后两次阻尼弹跳滚停（`?` + 歪头抖动）；支持 `auto`/`compact`/`normal` 尺寸档位，休眠/失焦/隐藏/`prefers-reduced-motion`/卸载严格归零 0 FPS 与零 DOM 残留；
+  - 升级「像素桌宠」设置页（`src/injected/settings-modal.ts`、`settings-mascot-preview.ts` 与 `ui-kit.ts` `createSelect.setOptions`）：支持 12 内置角色 + 热加载自定义包实时列表刷新、活跃态小画布预览、巡逻与尺寸控件、「打开桌宠目录」按钮、包加载状态/异常内联反馈与可折叠 `manifest.json` 格式示例。
+
 - 完成 **M5.5** 阻尼弹簧平滑光标（Smooth Caret）：
   - 新增纯函数物理模块 `src/shared/caret-physics.ts`（前端极速 + 后端顺滑双临界阻尼弹簧 `stepDualCaret()`、7ms 首帧预推进、大 `dt` 钳制与零过冲防穿越、双弹簧 0-FPS 收敛判定 `isDualCaretSettled()`，以及基于 2D 凸包 + `tanh` 封顶 + 逐字微移自适应透明度的渐隐彗星拖影几何 `computeCaretComet()`）并扩展 `src/shared/config.ts`（`effects.smoothCaret`、`smoothCaretWidth`、`smoothCaretDamping`、`smoothCaretTrail`、`smoothCaretColor`）；
   - 新增渲染端模块 `src/injected/smooth-caret.ts` 并注册至 `src/injected/index.ts`：覆盖主聊天输入框（兼容 `contenteditable` / `textarea` 及多种宿主容器）与原位消息编辑框，排除 `.xterm` 与 `.monaco-editor`；聚焦折叠选区时接管渲染默认跟随以太蓝主题强调色、带克制柔光光晕的垂直圆角光标与可选 SVG 渐隐彗星拖尾（独立实例 ID 防 ShadowRoot 冲突、行高归一化防中英混排抖动、支持末尾换行定位），非折叠选区自动隐藏，中文 IME 组合输入期间自动退让并恢复原生 `caret-color`，滚动与缩放实时裁切防溢出，收敛后停帧 0 FPS 并经 `500ms` 常亮停顿切入纯 CSS 柔和呼吸闪烁，失焦/隐藏/`prefers-reduced-motion`/卸载时无痕还原；

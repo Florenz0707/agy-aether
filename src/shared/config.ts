@@ -1,3 +1,4 @@
+import { isSafeMascotPackId } from './mascot-pack.ts';
 import {
   DEFAULT_QUOTA_COLORS,
   DEFAULT_QUOTA_THRESHOLDS,
@@ -16,7 +17,23 @@ import {
   type SubagentPermission,
 } from './subagents.ts';
 
-export type MascotId = 'crab' | 'cat' | 'whale' | 'dragon';
+export const BUILTIN_MASCOT_IDS = [
+  'crab',
+  'cat',
+  'whale',
+  'dragon',
+  'dog',
+  'fox',
+  'duck',
+  'cockatiel',
+  'slime',
+  'bot',
+  'turtle',
+  'bunny',
+] as const;
+export type BuiltinMascotId = (typeof BUILTIN_MASCOT_IDS)[number];
+export type MascotId = BuiltinMascotId | `custom:${string}`;
+export type MascotScale = 'auto' | 'compact' | 'normal';
 export type MascotMode = 'off' | 'single' | 'dual';
 export type ConvRippleLevel = 'off' | 'subtle' | 'medium';
 export type RippleTriggerMode = 'click-only' | 'click-and-move';
@@ -70,6 +87,8 @@ export interface AetherConfig {
     primary: MascotId;
     secondary: MascotId;
     interactive: boolean;
+    patrol: boolean;
+    scale: MascotScale;
   };
   telemetry: {
     enabled: boolean;
@@ -163,6 +182,8 @@ export const DEFAULT_CONFIG: AetherConfig = {
     primary: 'crab',
     secondary: 'cat',
     interactive: true,
+    patrol: true,
+    scale: 'auto',
   },
   telemetry: {
     enabled: true,
@@ -224,7 +245,14 @@ function asEnum<T extends string>(value: unknown, allowed: readonly T[], fallbac
     : fallback;
 }
 
-const MASCOT_IDS: readonly MascotId[] = ['crab', 'cat', 'whale', 'dragon'];
+function asMascotId(value: unknown, fallback: MascotId): MascotId {
+  if (typeof value === 'string' && value.startsWith('custom:')) {
+    const id = value.slice(7);
+    if (isSafeMascotPackId(id)) return `custom:${id}`;
+  }
+  return BUILTIN_MASCOT_IDS.find((id) => id === value) ?? fallback;
+}
+const MASCOT_SCALES: readonly MascotScale[] = ['auto', 'compact', 'normal'];
 const MASCOT_MODES: readonly MascotMode[] = ['off', 'single', 'dual'];
 const CONV_RIPPLE_LEVELS: readonly ConvRippleLevel[] = ['off', 'subtle', 'medium'];
 const COMPOSER_GLOW_STYLES: readonly ComposerGlowStyle[] = [
@@ -395,9 +423,11 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     },
     mascot: {
       mode: asEnum(mascot.mode, MASCOT_MODES, DEFAULT_CONFIG.mascot.mode),
-      primary: asEnum(mascot.primary, MASCOT_IDS, DEFAULT_CONFIG.mascot.primary),
-      secondary: asEnum(mascot.secondary, MASCOT_IDS, DEFAULT_CONFIG.mascot.secondary),
+      primary: asMascotId(mascot.primary, DEFAULT_CONFIG.mascot.primary),
+      secondary: asMascotId(mascot.secondary, DEFAULT_CONFIG.mascot.secondary),
       interactive: asBoolean(mascot.interactive, DEFAULT_CONFIG.mascot.interactive),
+      patrol: asBoolean(mascot.patrol, DEFAULT_CONFIG.mascot.patrol),
+      scale: asEnum(mascot.scale, MASCOT_SCALES, DEFAULT_CONFIG.mascot.scale),
     },
     telemetry: {
       enabled: asBoolean(telemetry.enabled, DEFAULT_CONFIG.telemetry.enabled),

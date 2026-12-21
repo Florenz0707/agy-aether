@@ -332,17 +332,18 @@ test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tear
   assert.equal(host.__aether?.version, VERSION);
   assert.deepEqual(
     requests.map(({ method }) => method),
-    ['config:get', 'assets:get'],
+    ['config:get', 'assets:get', 'mascots:get'],
   );
-  const [configGet, assetsGet] = requests;
-  assert.ok(configGet && assetsGet);
+  const [configGet, assetsGet, mascotsGet] = requests;
+  assert.ok(configGet && assetsGet && mascotsGet);
+  dispatch({ id: mascotsGet.id, ok: true, result: { dir: '/tmp/mascots', packs: [], errors: [] } });
   dispatch({ event: 'assets:cssUpdated', data: cssAsset('main { color: blue; }') });
   dispatch({ id: assetsGet.id, ok: true, result: assetsWithCss('main { color: red; }') });
   dispatch({ id: configGet.id, ok: true, result: allEnabled });
   await flush();
   assert.deepEqual(slots(), fullSlots);
   assert.equal(nodes().at(-1)?.textContent, 'main { color: blue; }');
-  const [, , active, partitions, quota] = requests;
+  const [, , , active, partitions, quota] = requests;
   assert.equal(active?.method, 'telemetry:setActive');
   assert.deepEqual(active.params, { conversationId: null });
   assert.equal(quota?.method, 'quota:refresh');

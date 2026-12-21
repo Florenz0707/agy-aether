@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -112,6 +113,7 @@ export function createAssetsStore(
   const run = options.run ?? promisify(execFile);
   const files = {
     dataDir,
+    mascotsDir: join(dataDir, 'mascots'),
     customCss: join(dataDir, 'custom.css'),
     customI18n: join(dataDir, 'custom-i18n.json'),
   };
@@ -150,7 +152,10 @@ export function createAssetsStore(
     },
     async open({ target, action }: AssetAction) {
       if (platform !== 'darwin') throw new Error('Requires macOS');
-      if (target !== 'dataDir') {
+      if (target === 'mascotsDir') {
+        mkdirSync(files.mascotsDir, { recursive: true, mode: 0o700 });
+        if (!lstatSync(files.mascotsDir).isDirectory()) throw new Error('Unsafe directory');
+      } else if (target !== 'dataDir') {
         createIfMissing(files[target], templates[target]);
         const { status } = target === 'customCss' ? css() : i18n();
         if (status === 'unreadable' || status === 'symlink') throw new Error('Unsafe file');

@@ -1,12 +1,15 @@
 import {
   ACTIVITY_HOLD_MS,
+  ACTIVITY_REST_MS,
   ACTIVITY_SLEEP_MS,
+  ACTIVITY_TYPING_HOLD_MS,
   deriveActivityPhase,
   type ActivityPhase,
   type ActivityState,
 } from '../shared/effects.ts';
 import type { TelemetrySnapshot } from '../shared/telemetry.ts';
 import {
+  chat,
   changesEffectApprovalLabel,
   changesEffectStream,
   effectActivityAttributes,
@@ -40,6 +43,10 @@ export interface ActivitySignal {
 const mutationDelay = 32;
 const streamHold = 1_000;
 const injected = '[data-aether-ui]';
+const typingEvents = ['input', 'keydown', 'compositionstart', 'compositionupdate'] as const;
+const interactionEvents = ['pointerdown', 'focusin', 'wheel', ...typingEvents] as const;
+const editable =
+  "textarea:not([readonly], :disabled), input:not([readonly], :disabled), [contenteditable]:not([contenteditable='false' i])";
 
 function inInjectedUi(node: Node) {
   const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
@@ -68,6 +75,8 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   let streamingUntil = 0;
   let streamChanged = false;
   let lastRevision = -1;
+  let lastInteractionAt = Date.now();
+  let typingUntil = 0;
   let telemetry: TelemetrySnapshot | null = null;
   let completed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -122,6 +131,8 @@ export function createActivitySignal(doc: Document): ActivitySignal {
         ...signals,
         streaming: signals.streaming || (!!signals.thinking && now < streamingUntil),
         completed: completed || !!signals.completed,
+        typing: now < typingUntil,
+        lastInteractionAt,
       },
       state,
       now,
@@ -148,11 +159,35 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     if (disposed) return;
 
     let deadline = Infinity;
-    if (state.phase === 'idle') deadline = state.since + ACTIVITY_SLEEP_MS;
+    if (state.phase === 'idle')
+      deadline = Math.max(state.since, lastInteractionAt) + ACTIVITY_SLEEP_MS;
+    if (state.phase === 'typing') deadline = typingUntil;
+    if (state.phase === 'resting') deadline = state.since + ACTIVITY_REST_MS;
     if (state.phase === 'completed' || state.phase === 'error')
       deadline = state.since + ACTIVITY_HOLD_MS;
     if (streamingUntil > now && signals.thinking) deadline = Math.min(deadline, streamingUntil);
     if (Number.isFinite(deadline)) timer = setTimeout(refresh, Math.max(1, deadline - now));
+  }
+
+  function interaction(event: Event) {
+    const now = Date.now();
+    lastInteractionAt = now;
+    const isTypingEvent = typingEvents.some((type) => event.type === type);
+    const node = event.target as Node | null;
+    const field =
+      isTypingEvent && node?.nodeType === 1 ? (node as Element).closest(editable) : null;
+    const isTyping =
+      field &&
+      (field.closest('[data-aether-ui="edit-inline"]') ||
+        (!inInjectedUi(field) &&
+          (field.closest(chat.composer) || snapshot.composer?.contains(field))));
+    if (isTyping) typingUntil = now + ACTIVITY_TYPING_HOLD_MS;
+    // Existing deadlines recheck the newest timestamps before publishing a phase change.
+    if (
+      snapshot.phase === 'sleeping' ||
+      (isTyping && (snapshot.phase === 'idle' || snapshot.phase === 'resting'))
+    )
+      refresh();
   }
 
   function visibilityChanged() {
@@ -206,6 +241,8 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     attributeFilter: effectActivityAttributes,
   });
   doc.addEventListener('visibilitychange', visibility);
+  for (const type of interactionEvents)
+    doc.addEventListener(type, interaction, { capture: true, passive: true });
   win?.addEventListener('focus', focus);
   win?.addEventListener('blur', blur);
   win?.addEventListener('popstate', refresh);
@@ -260,6 +297,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
       clearTimeout(batch);
       clearInterval(routeTimer);
       doc.removeEventListener('visibilitychange', visibility);
+      for (const type of interactionEvents) doc.removeEventListener(type, interaction, true);
       win?.removeEventListener('focus', focus);
       win?.removeEventListener('blur', blur);
       win?.removeEventListener('popstate', refresh);

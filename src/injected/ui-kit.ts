@@ -784,6 +784,7 @@ export function createSelect<T extends string>(doc: Document, options: SelectOpt
   trigger.append(label, chevron);
   element.append(trigger);
 
+  let entries = options.options;
   let value: T | undefined;
   const popup = createListbox<T>(doc, {
     element,
@@ -796,12 +797,12 @@ export function createSelect<T extends string>(doc: Document, options: SelectOpt
     },
   });
   function setValue(next: T | undefined) {
-    const selected = options.options.find((option) => option.value === next);
+    const selected = entries.find((option) => option.value === next);
     value = selected?.value;
     label.textContent = selected?.label ?? options.placeholder ?? '';
     if (selected) trigger.removeAttribute('data-placeholder');
     else trigger.setAttribute('data-placeholder', '');
-    popup.update(options.options, value);
+    popup.update(entries, value);
   }
   trigger.addEventListener(
     'click',
@@ -817,6 +818,10 @@ export function createSelect<T extends string>(doc: Document, options: SelectOpt
     element,
     getValue: () => value,
     setValue,
+    setOptions(next: readonly UiOption<T>[]) {
+      entries = next;
+      setValue(value);
+    },
     setDisabled(disabled: boolean) {
       trigger.disabled = disabled;
       if (disabled) popup.close();

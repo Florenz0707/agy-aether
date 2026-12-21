@@ -1,3 +1,4 @@
+import type { MascotPacksSnapshot } from '../shared/mascot-pack.ts';
 import type { AetherConfig } from '../shared/config.ts';
 import { VERSION, type Assets, type ForkSessionResult } from '../shared/protocol.ts';
 import {
@@ -33,6 +34,7 @@ const QUOTA_RETRY_MS = 2000;
 export interface RendererState {
   config: AetherConfig;
   assets: Partial<Assets>;
+  mascots?: MascotPacksSnapshot;
   telemetry?: TelemetrySnapshot | null;
   telemetryRevision?: number;
   quota?: QuotaSnapshot;
@@ -100,7 +102,10 @@ function startRenderer(host: Window) {
   let effectsModules: RendererModule[] = [];
   let config: AetherConfig | undefined;
   let assets: Partial<Assets> = {};
-  const m2: Pick<RendererState, 'telemetry' | 'telemetryRevision' | 'quota' | 'partitions'> = {};
+  const m2: Pick<
+    RendererState,
+    'telemetry' | 'telemetryRevision' | 'quota' | 'partitions' | 'mascots'
+  > = {};
   let assetRequest = 0;
   let quotaPolling: AbortController | undefined;
   let quotaRequest:
@@ -349,6 +354,9 @@ function startRenderer(host: Window) {
         if (cssEnabled || i18nEnabled) void refreshAssets();
         break;
       }
+      case 'assets:mascotsUpdated':
+        m2.mascots = message.data;
+        break;
       case 'assets:cssUpdated':
         assets = { ...assets, customCss: message.data };
         break;
@@ -398,6 +406,14 @@ function startRenderer(host: Window) {
       render();
     });
   void refreshAssets();
+  void bridge
+    .call('mascots:get')
+    .catch(() => undefined)
+    .then((snapshot) => {
+      if (disposed || m2.mascots || !snapshot) return;
+      m2.mascots = snapshot;
+      render();
+    });
 }
 
 startRenderer(window);

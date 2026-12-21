@@ -1,7 +1,8 @@
 import { REASONING_EFFORTS, SUBAGENT_PERMISSIONS } from '../shared/subagents.ts';
 import { createSubagentSettings } from './subagent-settings.ts';
 import type { AetherConfig, MascotId } from '../shared/config.ts';
-import { getMascotSprite, MASCOT_LABELS } from '../shared/mascot-sprites.ts';
+import type { MascotPackManifest, MascotPacksSnapshot } from '../shared/mascot-pack.ts';
+import { MASCOT_LABELS } from '../shared/mascot-sprites.ts';
 import {
   VERSION,
   type Asset,
@@ -22,7 +23,7 @@ import {
   type QuotaThresholds,
 } from '../shared/telemetry.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
-import { drawMascotFrame } from './mascot-canvas.ts';
+import { createSettingsMascotPreview } from './settings-mascot-preview.ts';
 import { resetMascotPositions } from './mascot-position.ts';
 import { collectUiDiagnostics } from './file-context-menu.ts';
 import { createSettingsPreviews } from './settings-previews.ts';
@@ -210,6 +211,10 @@ const dialogCss = `
   background: color-mix(in srgb, var(--aether-ui-card) 60%, var(--aether-ui-bg));
 }
 .aether-settings-details h3 { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.aether-settings-mascot-format summary { cursor: pointer; font-weight: 650; }
+.aether-settings-mascot-format pre {
+  padding: 8px; overflow: auto; border-radius: 6px; background: var(--aether-ui-bg);
+}
 .aether-settings-caret-heading { padding: 10px 14px 0; font-size: 13px; font-weight: 650; }
 .aether-settings-row {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
@@ -508,7 +513,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       }
       if (page === 'workflow') readPrismStatus();
       if (page === 'subagents') subagentSettings.load();
-      if (page === 'mascot') renderMascotPreview();
+      renderMascotPreview();
       if (page === 'system' && !systemLoaded) {
         systemLoaded = true;
         void bridge
@@ -1805,10 +1810,23 @@ export function createSettingsModal(doc: Document): RendererModule {
       ),
     );
 
-    const mascotChoices = (Object.keys(MASCOT_LABELS) as MascotId[]).map((value) => ({
-      value,
-      label: MASCOT_LABELS[value],
-    }));
+    let mascotPacks = state.mascots;
+    const builtinMascots: UiOption<MascotId>[] = Object.entries(MASCOT_LABELS).map(
+      ([value, label]) => ({ value: value as MascotId, label }),
+    );
+    function mascotChoices(selected?: MascotId) {
+      const options = [
+        ...builtinMascots,
+        ...(mascotPacks?.packs.map(({ id, manifest }): UiOption<MascotId> => ({
+          value: `custom:${id}`,
+          label: `自定义 · ${manifest.name}`,
+        })) ?? []),
+      ];
+      if (selected?.startsWith('custom:') && !options.some(({ value }) => value === selected)) {
+        options.push({ value: selected, label: `自定义 · ${selected.slice(7)}（未加载）` });
+      }
+      return options;
+    }
     const mode = createSegmented<AetherConfig['mascot']['mode']>(doc, {
       ariaLabel: '桌宠显示模式',
       signal,
@@ -1825,7 +1843,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     const primary = createSelect(doc, {
       ariaLabel: '主桌宠',
       signal,
-      options: mascotChoices,
+      options: mascotChoices(),
       onChange(value) {
         savePrimary(value);
       },
@@ -1833,33 +1851,42 @@ export function createSettingsModal(doc: Document): RendererModule {
     const secondary = createSelect(doc, {
       ariaLabel: '副桌宠',
       signal,
-      options: mascotChoices,
+      options: mascotChoices(),
       onChange(value) {
         saveSecondary(value);
       },
     });
+    const scale = createSegmented<AetherConfig['mascot']['scale']>(doc, {
+      ariaLabel: '桌宠尺寸',
+      signal,
+      value: state.config.mascot.scale,
+      options: [
+        { value: 'auto', label: '自动' },
+        { value: 'compact', label: '紧凑' },
+        { value: 'normal', label: '标准' },
+      ],
+      onChange(value) {
+        saveScale(value);
+      },
+    });
     const mascotPreview = element('div', '', 'aether-settings-actions');
     mascotPreview.setAttribute('data-aether-ui', 'mascot-preview');
+    const preview = createSettingsMascotPreview(mascotPreview, signal);
 
     function renderMascotPreview() {
       const display = mode.getValue();
       secondary.setDisabled(display !== 'dual');
-      if (activePage !== 'mascot') return;
+      if (activePage !== 'mascot' || display === 'off') {
+        preview.clear();
+        return;
+      }
       const selected =
-        display === 'off'
-          ? []
-          : display === 'dual'
-            ? [primary.getValue(), secondary.getValue()]
-            : [primary.getValue()];
-      const canvases = selected.flatMap((id) => {
-        if (!id) return [];
-        const canvas = element('canvas');
-        canvas.setAttribute('role', 'img');
-        canvas.setAttribute('aria-label', MASCOT_LABELS[id]);
-        drawMascotFrame(canvas, getMascotSprite(id));
-        return [canvas];
-      });
-      mascotPreview.replaceChildren(...canvases);
+        display === 'dual' ? [primary.getValue(), secondary.getValue()] : [primary.getValue()];
+      preview.show(
+        selected.filter((id) => id !== undefined),
+        mascotPacks,
+        scale.getValue(),
+      );
     }
 
     function bindMascot<K extends keyof AetherConfig['mascot']>(
@@ -1884,26 +1911,124 @@ export function createSettingsModal(doc: Document): RendererModule {
       };
     }
 
+    function syncChoices(control: typeof primary, selected = control.getValue()) {
+      control.setOptions(mascotChoices(selected));
+      control.setValue(selected);
+    }
     const saveMode = bindMascot('mode', mode);
-    const savePrimary = bindMascot('primary', primary);
-    const saveSecondary = bindMascot('secondary', secondary);
+    const saveScale = bindMascot('scale', scale);
+    const savePrimary = bindMascot('primary', {
+      getValue: primary.getValue,
+      setValue: (value) => syncChoices(primary, value),
+    });
+    const saveSecondary = bindMascot('secondary', {
+      getValue: secondary.getValue,
+      setValue: (value) => syncChoices(secondary, value),
+    });
+    const packStatus = element('p', '', 'aether-settings-meta');
+    packStatus.setAttribute('data-aether-ui', 'mascot-pack-status');
+    packStatus.setAttribute('role', 'status');
+    const packErrors = element('ul', '', 'aether-settings-meta');
+    packErrors.setAttribute('data-aether-ui', 'mascot-pack-errors');
+    function renderPackStatus() {
+      packStatus.textContent = mascotPacks
+        ? `已加载 ${mascotPacks.packs.length} 个自定义精灵包`
+        : '正在读取自定义精灵包';
+      packErrors.replaceChildren(
+        ...(mascotPacks?.errors.map((message) => {
+          const item = element('li', message);
+          item.setAttribute('data-aether-ui', 'mascot-pack-error');
+          return item;
+        }) ?? []),
+      );
+      packErrors.hidden = packErrors.children.length === 0;
+    }
+    function updateMascotPacks(next: MascotPacksSnapshot | undefined) {
+      if (mascotPacks === next) return;
+      mascotPacks = next;
+      syncChoices(primary);
+      syncChoices(secondary);
+      renderPackStatus();
+      renderMascotPreview();
+    }
+    renderPackStatus();
+
+    const format = element('details', '', 'aether-settings-details aether-settings-mascot-format');
+    format.setAttribute('data-aether-ui', 'mascot-pack-format');
+    const summary = element('summary', '自定义精灵包格式说明');
+    summary.setAttribute('data-aether-ui', 'mascot-pack-format-toggle');
+    const instructions = element(
+      'p',
+      '每个精灵包使用一个子目录，内含 manifest.json 和图片。子目录名使用 1–48 位小写字母、数字、下划线或连字符，并以字母或数字开头。单个包限 2 MiB，未指定的状态使用 idle。PNG 精灵表的行号从 0 开始，GIF 模式支持 GIF 和 WebP。',
+      'aether-settings-meta',
+    );
+    instructions.setAttribute('data-aether-ui', 'mascot-pack-instructions');
+    format.append(summary, instructions);
+    for (const [label, manifest] of [
+      [
+        'Sprite Sheet · manifest.json',
+        {
+          name: '星星',
+          kind: 'spritesheet',
+          image: 'stars.png',
+          frameWidth: 16,
+          frameHeight: 16,
+          states: { idle: { row: 0, frames: 4, frameMs: 300 }, walk: { row: 1, frames: 4 } },
+        },
+      ],
+      [
+        'GIF · manifest.json',
+        { name: '云朵', kind: 'gif', states: { idle: 'idle.gif', walk: 'walk.webp' } },
+      ],
+    ] satisfies [string, MascotPackManifest][]) {
+      const title = element('h3', label);
+      title.setAttribute('data-aether-ui', 'mascot-pack-example-title');
+      const example = element('pre', JSON.stringify(manifest, null, 2));
+      example.setAttribute('data-aether-ui', 'mascot-pack-example');
+      format.append(title, example);
+    }
+
     const mascotDock = element('div', '', 'aether-settings-row');
     mascotDock.append(
       mascotPreview,
       action('重置停靠位置', () => resetMascotPositions(doc), 'ghost').element,
     );
+    const packFeedback = element('div', '', 'aether-settings-row-info aether-settings-row');
+    packFeedback.setAttribute('data-aether-ui', 'mascot-pack-feedback');
+    packFeedback.append(packStatus, packErrors);
     sections.get('mascot')?.panel.append(
       group(
         row('桌宠显示模式', mode.element),
         row('主桌宠', primary.element),
         row('副桌宠', secondary.element),
+        row('桌宠尺寸', scale.element),
         toggle(
           '点击互动与水平拖拽',
           (config) => config.mascot.interactive,
           (interactive) => ({ mascot: { interactive } }),
         ),
+        toggle(
+          '自主巡逻漫步',
+          (config) => config.mascot.patrol,
+          (patrol) => ({ mascot: { patrol } }),
+        ),
         mascotDock,
       ),
+      group(
+        row(
+          '本地自定义精灵包',
+          asyncAction('打开桌宠目录', async () => {
+            report('');
+            try {
+              await bridge.call('assets:open', { target: 'mascotsDir', action: 'open' });
+            } catch {
+              report('无法打开桌宠目录。', 'error');
+            }
+          }),
+        ),
+        packFeedback,
+      ),
+      format,
     );
 
     layout.append(rail, main);
@@ -1946,7 +2071,8 @@ export function createSettingsModal(doc: Document): RendererModule {
     closeButton.focus();
 
     return {
-      update({ config, assets, quota }: RendererState) {
+      update({ config, assets, quota, mascots }: RendererState) {
+        updateMascotPacks(mascots);
         for (const sync of updateConfig) sync(config);
         dictionary.update(assets.customI18n);
         css.update(assets.customCss);
@@ -1964,7 +2090,9 @@ export function createSettingsModal(doc: Document): RendererModule {
       },
       trapTab(event: KeyboardEvent) {
         const controls = Array.from(
-          dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), summary',
+          ),
         ).filter((control) => control.tabIndex !== -1 && !control.closest('[hidden]'));
         const first = controls[0];
         const last = controls.at(-1);

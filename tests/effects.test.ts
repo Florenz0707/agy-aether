@@ -3,6 +3,7 @@ import test from 'node:test';
 import { sanitizeConfig } from '../src/shared/config.ts';
 import {
   ACTIVITY_HOLD_MS,
+  ACTIVITY_REST_MS,
   ACTIVITY_SLEEP_MS,
   clampMascotRatio,
   createRippleField,
@@ -34,7 +35,10 @@ test('orders concurrent signals and holds terminal phases before counting idle t
   assert.equal(phase(thinking, 40), 'thinking');
   assert.equal(phase(completed, 50), 'completed');
   assert.equal(phase(completed, 50 + ACTIVITY_HOLD_MS - 1), 'completed');
-  const idle = 50 + ACTIVITY_HOLD_MS;
+  const rest = 50 + ACTIVITY_HOLD_MS;
+  assert.equal(phase(completed, rest), 'resting');
+  assert.equal(phase(completed, rest + ACTIVITY_REST_MS - 1), 'resting');
+  const idle = rest + ACTIVITY_REST_MS;
   assert.equal(phase(completed, idle), 'idle');
   assert.equal(phase(completed, idle + ACTIVITY_SLEEP_MS - 1), 'idle');
   assert.equal(phase(completed, idle + ACTIVITY_SLEEP_MS), 'sleeping');
@@ -46,6 +50,37 @@ test('orders concurrent signals and holds terminal phases before counting idle t
   assert.equal(phase({ thinking: true }, now + 4000), 'thinking');
   assert.equal(phase({}, now + 5000), 'idle');
   assert.equal(phase({}, now + 5000 + ACTIVITY_SLEEP_MS - 1), 'idle');
+});
+
+test('typing outranks rest but yields to work and outcome holds', () => {
+  const work = deriveActivityPhase({ thinking: true, typing: true }, undefined, 0);
+  assert.equal(work.phase, 'thinking');
+  const completed = deriveActivityPhase({ completed: true, typing: true }, work, 1);
+  assert.equal(completed.phase, 'completed');
+  const rest = 1 + ACTIVITY_HOLD_MS;
+  assert.equal(deriveActivityPhase({ typing: true }, completed, rest - 1).phase, 'completed');
+  const typing = deriveActivityPhase({ typing: true }, completed, rest);
+  assert.equal(typing.phase, 'typing');
+  assert.equal(deriveActivityPhase({}, typing, rest + 1).phase, 'resting');
+  assert.equal(deriveActivityPhase({}, typing, rest + ACTIVITY_REST_MS).phase, 'idle');
+});
+
+test('the latest page interaction delays sleep and wakes an already sleeping mascot', () => {
+  const idle = deriveActivityPhase({}, undefined, 5);
+  assert.equal(
+    deriveActivityPhase({ lastInteractionAt: 0 }, idle, ACTIVITY_SLEEP_MS).phase,
+    'idle',
+  );
+  const recent = { lastInteractionAt: 15 };
+  assert.equal(deriveActivityPhase(recent, idle, 14 + ACTIVITY_SLEEP_MS).phase, 'idle');
+  const sleeping = deriveActivityPhase(recent, idle, 15 + ACTIVITY_SLEEP_MS);
+  assert.equal(sleeping.phase, 'sleeping');
+  const wake = 16 + ACTIVITY_SLEEP_MS;
+  assert.equal(deriveActivityPhase({ lastInteractionAt: wake }, sleeping, wake).phase, 'idle');
+  assert.equal(
+    deriveActivityPhase({ lastInteractionAt: wake, typing: true }, sleeping, wake).phase,
+    'typing',
+  );
 });
 
 test('ripples expand and decay to zero deterministically without mutating impulses', () => {
