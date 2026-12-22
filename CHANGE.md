@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 文档
+
+- 新增 [docs/m6-plan.md](docs/m6-plan.md)（M6 详细执行计划），拆解 M6.1–M6.4 四个独立切片（侧栏右键与阻尼光标修复、外部子智能体结构化进度与会话隔离、紧凑双排零滚动仪表盘与无框模型触发器、气泡取色/勾选组件美化/Prism 彻底清理/Release 维护项分级/README 调整），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
+
 ---
 
 ## [v0.3.0] - 2026-12-22
