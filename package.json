@@ -1,6 +1,6 @@
 {
   "name": "agy-aether",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Lightweight, clean-room Antigravity plugin combining telemetry, workflows, external subagents, localization, custom fonts, ambient optics, and pixel mascots.",
   "license": "MIT",

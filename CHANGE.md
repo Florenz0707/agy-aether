@@ -8,79 +8,50 @@
 
 ## [Unreleased]
 
+---
+
+## [v0.3.0] - 2026-12-22
+
 ### 新增
 
-- 聊天遥测栏显示外部子智能体的运行时间，仪表盘显示超时上限和脱敏进展，可二次确认中止任务。MCP 列表提供心跳与存活状态，并新增 `aether_cancel_worker` 工具。
+- **M5.6 桌宠 2.0（12 套 MIT 原创像素角色、本地精灵包热加载与自然互动）**：
+  - 扩充至 12 个原创 MIT 像素角色（新增柴犬、赤狐、橡皮鸭、鸡尾鹦鹉、绿史莱姆、像素机器人、小乌龟、垂耳兔）并附 `THIRD_PARTY_LICENSES.md`；补齐 10 态动画（新增 `typing` 专注倾听与 `resting` 完工歇息）与 `walk` 行走帧，仅在页面与聊天框连续 `45s` 无操作后才切入沉睡；
+  - 新增本地自定义精灵包热加载（`mascots/` 目录支持 PNG Sprite Sheet 与 GIF/WebP，`O_NOFOLLOW` + 魔数头校验 + `2 MiB` 上限）；桌宠保持完全沉默（移除文字气泡，改用纯姿态、像素徽标与极简上浮微符号），支持自然目标点巡逻、多方向可扑空抛接球与 3 档尺寸缩放；设置页支持实时包列表、活跃预览与目录直达。
+- **M5.5 阻尼弹簧平滑光标（Smooth Caret）**：
+  - 新增双临界阻尼弹簧与 2D 凸包渐隐彗星拖影物理引擎，覆盖主聊天输入框与原位编辑框（排除 `.xterm` 与 `.monaco-editor`），默认跟随以太蓝主题强调色，兼容 IME 组合输入退让与 `500ms` 停顿后 0-FPS 呼吸闪烁；设置页新增独立「平滑光标」卡片与实时体验预览。
+- **M5.4 2D 模型选择器与独立思考强度滑块**：
+  - 新增紧凑双列家族模型选择器，支持模糊搜索、配额圆点与百分比、七档思考强度滑块、键盘导航、档位偏好记忆与原生 / Aether 菜单持久切换。
+- **M5.3 侧栏与聊天工作流增强及外观微调**：
+  - 新增项目默认展示会话数限制、后台完成窗口标题 `(N)` 未读提醒、多轮对话左侧圆点目录、文件/对话右键菜单（复制路径、Finder 定位、本机 VS Code / Cursor / Zed / Antigravity 行列号打开与会话 Markdown 导出）；
+  - 新增用户气泡 6 套预设与自定义配色、对话页独立背景微光开关、输入框流光粗细、侧栏流光独立配色/速度与运行态隐藏宿主原生转圈，以及「热重载与维护」隐私安全诊断摘要复制。
+- **M5.2 单次聊天遥测自定义与深度融合**：
+  - 支持 `.pb` 与 `transcript.jsonl` 权威单轮遥测深度融合，新增 Token 计数单位（`K/M/B` 与 `万/亿`）、指标风格（语义色 / 低饱和）、每轮底栏 5 项字段独立开关与完整 `Tooltip`、剩余配额阈值与 4 档自定义色阶（直显默认主题色、支持原生取色器双向联动及聊天栏数字 + 仪表盘进度条四档实时预览）。
+- **M5.1 全链路热重载与维护控制**：
+  - 新增 `runtime:reloadRenderer`、`runtime:restartSidecar` RPC 与 `runtime:notice` 共享 `Toast` 通知；设置页新增「热重载与维护」卡片，MCP 服务支持自身产物变更后空闲自动优雅退出。
+- **外部子智能体观测、活体心跳与安全中止**：
+  - MCP Worker 运行期节流原子落盘 `childPid` / `ownerPid` / `heartbeatAt` / `lastActivity`（脱敏 ≤160 字符）与 `timeoutMs`，列表返回实时 `elapsedMs` 与 `alive`，新增 `aether_cancel_worker` 安全中止工具；
+  - Sidecar 新增 `workers-monitor` 监听并自动收敛已崩溃或超时的僵尸 `running` 记录，异常终态推送 `Toast` 告警；聊天遥测栏在任务运行期显示无框轻量运行浮标（1s 本地计时，无任务/失焦 0 FPS），仪表盘顶部卡片支持查看脱敏进展并经 `PopConfirm` 二次确认中止；同步将外部子智能体 MCP 回包的 Token 消耗按 `runId` 去重计入对应轮次底栏。
+- **汉化词典补全**：新增 `"User cancelled agent execution"`、`"Hook Json SessionStart"` 与 `"The following system message was injected by a SessionStart hook"` 等系统提示译文。
 
-- **聊天底栏遥测整合、分支智能避让与 `SessionStart` 汉化**：
-  - 重构 `src/injected/telemetry-ui.ts` 与 `src/injected/selectors.ts`：每轮回复指标挂载至底部功能按钮栏原生时间戳之后。进行中的最新回复每秒更新回复耗时，完成、失焦、隐藏、切换会话或卸载时停止计时；
-  - 升级 `src/injected/session-actions.ts` 与 `src/injected/selectors.ts`：探测到回复操作栏已存在 Antigravity 原生分支按钮时自动避让隐藏 Aether 分支按钮，未探测到时继续兜底挂载，完整保留 `branch-session` Skill；
-  - 补充 `src/injected/i18n-dict.ts` 与 `src/injected/i18n-engine.ts` 对 `Hook Json SessionStart`（`SessionStart 钩子 JSON`）及 `The following system message was injected by a SessionStart hook`（`以下系统消息由 SessionStart 钩子注入`）的翻译（兼容冒号后缀与系统工具栏拆分文本节点，严格保护正文与代码块）。
+### 变更
 
-- 完成 **M5.6** 桌宠 2.0（12 套 MIT 原创像素角色 + 本地精灵包热加载 + 静音动作/微符号表达 + 自然巡逻与抛接球）：
-  - 扩充 `src/shared/mascot-sprites.ts` 至 **12 个原创 MIT 像素角色**（在既有螃蟹 `crab`、小猫 `cat`、小鲸鱼 `whale`、白龙 `dragon` 基础上，新增柴犬 `dog`、赤狐 `fox`、橡皮鸭 `duck`、鸡尾鹦鹉 `cockatiel`、绿史莱姆 `slime`、像素机器人 `bot`、小乌龟 `turtle`、垂耳兔 `bunny`），补齐全部角色 10 态动画（新增 `typing` 专注倾听输入与 `resting` 刚完工舒展歇息）及 `walk` 行走帧，移除文字话术并新增根目录 `THIRD_PARTY_LICENSES.md` 声明合规来源；
-  - 扩展 `src/shared/effects.ts` 与 `src/injected/activity-signal.ts`：新增 `typing`（聊天框/原位编辑框真实输入触发，保持 `2.2s`）与 `resting`（`completed` 庆祝后进入 `12s` 放松过渡），沉睡判定改为仅在页面与聊天框连续 `45s` 无任何用户操作后才切入 `sleeping`，任意键鼠/输入/滚轮操作立即延后沉睡或唤醒沉睡桌宠；
-  - 新增 `src/shared/mascot-pack.ts` 与 `src/core/mascots-store.ts`，扩展 `src/shared/config.ts`（`mascot.primary/secondary` 支持 `custom:<id>`、新增 `mascot.patrol` 与 `mascot.scale`）与 `src/shared/protocol.ts`（`mascots:get` RPC、`assets:mascotsUpdated` 热推与 `assets:open` 的 `mascotsDir` 支持）：扫描并监听 `~/.gemini/antigravity/sidecar_data/agy-aether/mascots/` 下自定义精灵包（支持 PNG Sprite Sheet 与 GIF/WebP 两种 `manifest.json` 契约，状态兼容可选 `typing`/`resting`），实施 `O_NOFOLLOW` 防符号链接/路径穿越、图片魔数头校验与单包 `2 MiB` 上限；
-  - 升级 `src/injected/mascot-canvas.ts` 与 `src/injected/mascot-rig.ts`：桌宠保持**完全沉默**（彻底移除文字聊天气泡，改用纯动作姿态、像素徽标与极简无框上浮微符号 `♥`/`♪`/`✦`/`?`）；统一支持内置像素 Canvas、自定义 Sprite Sheet PNG 与 GIF/WebP 三种渲染管线；巡逻升级为随机目标点漫步 + 启停加减速缓动 + 三档步速 + 停顿张望与双宠减速打招呼；双击抛球支持随机方向/距离/弧线高度、双宠择优追球及随机成功顶回（`✦`）或扑空后两次阻尼弹跳滚停（`?` + 歪头抖动）；支持 `auto`/`compact`/`normal` 尺寸档位，休眠/失焦/隐藏/`prefers-reduced-motion`/卸载严格归零 0 FPS 与零 DOM 残留；
-  - 升级「像素桌宠」设置页（`src/injected/settings-modal.ts`、`settings-mascot-preview.ts` 与 `ui-kit.ts` `createSelect.setOptions`）：支持 12 内置角色 + 热加载自定义包实时列表刷新、活跃态小画布预览、巡逻与尺寸控件、「打开桌宠目录」按钮、包加载状态/异常内联反馈与可折叠 `manifest.json` 格式示例。
-
-- 完成 **M5.5** 阻尼弹簧平滑光标（Smooth Caret）：
-  - 新增纯函数物理模块 `src/shared/caret-physics.ts`（前端极速 + 后端顺滑双临界阻尼弹簧 `stepDualCaret()`、7ms 首帧预推进、大 `dt` 钳制与零过冲防穿越、双弹簧 0-FPS 收敛判定 `isDualCaretSettled()`，以及基于 2D 凸包 + `tanh` 封顶 + 逐字微移自适应透明度的渐隐彗星拖影几何 `computeCaretComet()`）并扩展 `src/shared/config.ts`（`effects.smoothCaret`、`smoothCaretWidth`、`smoothCaretDamping`、`smoothCaretTrail`、`smoothCaretColor`）；
-  - 新增渲染端模块 `src/injected/smooth-caret.ts` 并注册至 `src/injected/index.ts`：覆盖主聊天输入框（兼容 `contenteditable` / `textarea` 及多种宿主容器）与原位消息编辑框，排除 `.xterm` 与 `.monaco-editor`；聚焦折叠选区时接管渲染默认跟随以太蓝主题强调色、带克制柔光光晕的垂直圆角光标与可选 SVG 渐隐彗星拖尾（独立实例 ID 防 ShadowRoot 冲突、行高归一化防中英混排抖动、支持末尾换行定位），非折叠选区自动隐藏，中文 IME 组合输入期间自动退让并恢复原生 `caret-color`，滚动与缩放实时裁切防溢出，收敛后停帧 0 FPS 并经 `500ms` 常亮停顿切入纯 CSS 柔和呼吸闪烁，失焦/隐藏/`prefers-reduced-motion`/卸载时无痕还原；
-  - 在「光影与波纹」设置页（`src/injected/settings-modal.ts` & `settings-previews.ts`）新增「平滑光标」独立设置卡片，支持宽度、阻尼倍率、微光拖尾、可选自定义颜色（留空跟随主题强调色，含内联校验）与 ShadowRoot 交互式实时体验预览。
-
-- 完成 M5.4 模型选择器升级。默认启用紧凑双列家族列表、模糊搜索、配额圆点与百分比，以及带七档刻度的单行思考强度滑块。支持键盘导航、档位偏好记忆和原生 / Aether 菜单持久切换。
-
-- 新增默认启用的对话页背景微光开关，与主页共用强度和设置预览。「热重载与维护」可复制仅含界面结构与近期右键判定的诊断摘要。
-- 汉化词典新增 `"User cancelled agent execution"` 译文（`用户已取消智能体执行`）。
-
-- 完成 **M5.3** 侧栏与聊天工作流增强及外观微调：
-  - 扩展 `src/shared/config.ts`、`src/shared/protocol.ts` 与 `src/sidecar/main.ts`：新增用户气泡配色预设/自定义色/强度、`workflow.sidebarProjectLimit`/`turnOutline`/`taskbarUnreadBadge`/`fileContextMenu` 与 `effects.convGlow`/`composerGlowThickness`/`sidebarGlowColor`/`sidebarGlowSpeed`/`sidebarHideNativeSpinner` 配置契约，并接入 `workspace:detectEditors`、`workspace:openFile` 与 `conversation:exportMarkdown` 三个 Sidecar RPC；
-  - 新增 `src/core/workspace-actions.ts`：实现 macOS 本机编辑器探测（VS Code / Cursor / Zed / Antigravity / 系统默认）、严格防命令注入的 `execFile` 安全文件打开（含行列号跳转与 Finder 定位）与会话 Markdown 原子导出；
-  - 新增 3 个渲染端工作流模块并注册至 `src/injected/index.ts`：`sidebar-enhancements.ts`（项目默认展示会话数 `0 / 1..10 / -1` 与后台完成窗口标题 `(N)` 未读提醒，卸载无痕还原）、`turn-outline.ts`（多轮对话左侧常驻圆点目录与摘要 Tooltip 跳转，窄窗自动避让）与 `file-context-menu.ts`（支持 Shadow DOM `composedPath()` 与同源 `iframe`、聊天正文/已更改文件/工具卡片/文件树与标签页右键菜单，区分 macOS 右键自动选词与用户预选文本、兼容多子元素变更行/多行工具卡片/行号范围/深层 React Fiber 与工作区根目录反推，提供复制绝对/相对路径、在 Finder 中显示、「打开方式 ▸」二级菜单与聊天区导出 Markdown）；
-  - 升级 `src/injected/style-engine.ts`（6 套明暗对比度安全气泡预设 + 自定义 HEX + 10%–60% 混合强度）、`src/injected/working-glow.ts`（输入框流光边框粗细、侧栏流光独立配色与速度、运行态隐藏宿主原生转圈且保留审批/错误图标）、`src/injected/ambient-backdrop.ts` / `selectors.ts`（主页与对话页独立背景微光开关、支持宿主设置页及弹窗打开时持续显示微光、避让侧栏并校准明暗可见度）及 `src/injected/settings-modal.ts` / `settings-previews.ts`（对应设置控件、四组同源实时预览与隐私安全界面诊断摘要复制）。
-- 完成 **M5.2** 单次聊天遥测三位一体展示与配额/指标深度自定义：
-  - 扩展 `src/shared/telemetry.ts`、`src/shared/config.ts`、`src/shared/protocol.ts` 与 `src/core/config-store.ts`：新增 `TurnToolCall`、`TurnMetrics` 可选 `model`/`ttftMs`/`tools` 字段、`formatTokens(value, 'compact' | 'zh')`（`K/M/B` 与 `万/亿` 单位）、`resolveQuotaTone` / `resolveQuotaColorMap` / `sanitizeQuotaThresholds` 纯函数、递归深层 `ConfigPatch` 局部合并，以及 `telemetry.showTurnTiming`、`turnFooterFields`、`tokenUnit`、`indicatorTone`、`quotaThresholds`、`quotaColors` 配置契约（旧版 `config.json` 严格向后兼容）；
-  - 渲染端 `src/injected/telemetry-ui.ts` 落地回复顶部单行耗时徽标与可展开工具调用明细（记忆展开态、保护原生思考块与代码块）、可逐项开关字段的每轮底栏与完整四项明细 `Tooltip`、全局统一 `compact`/`zh` 计数单位、`semantic`/`muted` 指标风格、自定义配额阈值与对比度安全自定义色阶，并在仪表盘「速率与会话用量」卡片补齐会话各轮汇总与实际模型标注；
-  - 「遥测与仪表盘」设置页（`src/injected/settings-modal.ts`）新增回复顶部耗时开关、每轮底栏 5 项字段复选组、Token 计数单位与指标配色分段控制器、剩余额度阈值与四档色卡配置（带内联校验提示、`PopConfirm` 与「恢复默认配色与阈值」按钮），单元测试扩展至 379 项。
-- 完成 **M5.1** 全链路热重载重构与开发/更新无缝闭环：
-  - 新增 `runtime:reloadRenderer`、`runtime:restartSidecar` 维护 RPC、`runtime:notice` 通知推送事件、`RuntimeStatus.bundleHash` 与 `Asset.status: 'symlink'` 协议契约；
-  - 在「系统与启动」设置页新增「热重载与维护」卡片，展示当前运行模式（开发软链模式 / 正式安装目录）与已注入 Bundle 哈希短码，并提供「重新加载前端注入」与「重启 Sidecar 服务」两个五态异步按钮（含 `Toast` 结果反馈与组件内联错误提示）；
-  - 渲染端接入 `runtime:notice` 共享 `Toast` 提示堆栈，在配置文件外部语法损坏保留当前生效配置时及时提醒用户；
-  - `src/mcp/server.ts` 新增自身入口产物哈希变更监听，空闲时自动优雅退出供宿主按需拉起新版，有活跃 Worker / Ask 任务时自动延迟至任务完成后退出，单元测试扩展至 364 项。
+- **回复顶部工具汇总与底栏指标排版升级**：
+  - 每轮助手回复顶部独立展示 `n 工具 总用时 x 分钟 y 秒 ▸`，展开明细按连续同名调用聚合为 `command *n total_time`（最短显示 `<1s`，仅展示工具名与耗时，默认显示 10 条并在「展开其余 N 条」左侧提供「收起」按钮），设置开关定名为「回复顶部工具明细」；
+  - 回复底栏指标挂载至原生功能按钮与「x 分钟前」时间戳之后，统一采用与原生时间戳一致的 `12px` 常规字重（`400`），进行中回复启用 1s 本地计时并在完成/失焦/隐藏/卸载时归零；
+  - 回复操作栏探测到 Antigravity 原生分支按钮时自动避让隐藏 Aether 分支按钮（无原生按钮时保留兜底，完整保留 `branch-session` Skill）。
+- **设置页与侧栏层级打磨**：
+  - 「外部子智能体 → 默认目标」合并为单一可搜索、可手填的 `Combobox` 控件，支持一键恢复自动选择与就地内联校验；
+  - 侧栏所有项目取消白色底色并统一采用分组同款灰底（分组内透底不叠加），建立清晰的「分组 `13.5px` > 项目 `13px`（无多余缩进） > 会话 `12px`（一级缩进 + 竖向导引线）」三级视觉层级。
 
 ### 修复
 
-- 外部子智能体的默认目标合并为一个可搜索、可手填的组合框，支持一键恢复自动选择与就地报错。
-- 配额色阶显示默认主题色，支持可视化取色、清空回退，以及聊天栏数字和仪表盘进度条的四档实时预览。
-- 侧栏分组用卡片边线、逐级缩进和导引线区分分组、项目与会话。回复底栏指标使用与原生时间戳一致的 12px 常规字重。
-
-- 将外部子智能体 MCP 回包中的 Token 消耗计入对应轮次的底栏指标，按运行 ID 在同一会话内去重。
-
-- 外部子智能体进程崩溃或超过执行期限后自动收敛运行记录，Sidecar 推送失败或超时提醒。
-
-- 每轮回复顶部显示工具调用数和已记录的工具总用时。明细按连续同名调用聚合，默认显示前 10 条，可查看其余条目或直接收起。设置开关更名为「回复顶部工具明细」，工具与回复指标均使用常规字重。
-- 修复 M5.4 模型行与配额对齐、搜索聚焦样式和思考强度徽标换行及重复显示。过滤宿主配额操作和推广入口，补齐共享配额及当前模型匹配，关闭面板或切换模式后仍可复制最近的打开与应用诊断。
-- 修复文件右键菜单将页内焦点切换误判为窗口失焦而立即关闭的问题。
-- 修复宿主设置页及 Aether 或宿主弹窗打开时背景微光消失的问题。微光继续避让侧栏，字符波纹仅在可交互的主页或对话页启用。
-
-- 对话右键菜单兼容缺少标准会话标记的桌面布局、同源 iframe、带行号范围和状态徽标的文件行与工具卡片。右键按下时跳过字符波纹。
-
-- 修复单次聊天/单轮遥测数据丢失与 DOM 锚点匹配缺陷（M5.2）：
-  - 重构 `src/core/conversation-db.ts` 与 `src/core/transcript-parser.ts` 的 `fuseDatabase()`：修复 `transcript.jsonl` 存在但每轮 Token 为 0 时直接丢弃 `.pb` 会话库真实单轮统计的 Bug，改为按 `stepIndex` 区间与轮次序深度融合 `.pb` 权威 Token、缓存命中率、实际返回模型、TTFT 与脱敏工具调用明细，并兼容多 generation 单轮聚合与纯 `.pb` / 纯 JSONL 降级；
-  - 加固 `src/injected/selectors.ts` 与 `src/injected/telemetry-ui.ts` 的助手回复锚点探测与轮次映射（优先 `stepIndex` / React Fiber → `turnIndex` → 排除流式与纯思考块后的稳定对齐，忽略插件自身 `aria-busy` 加载态且不监听高频 `characterData`），避免新增流式回复或局部折叠导致整页底栏隐藏；
-  - `src/sidecar/main.ts` 的 `telemetryEnabled` 判定同步纳入 `telemetry.showTurnTiming`。
-- 修复热重载全链路 5 项根因：
-  - `scripts/build.mjs` 改为 `esbuild` `write: false` + `onEnd` 临时文件原子替换（内容未变时跳过写入，消除半写/空包竞态），并在 `--watch` 模式输出带时间戳的分类重建日志；
-  - `scripts/install.mjs` 与 `scripts/dev.mjs` 在覆盖安装或切换软链后校验 `sidecar.pid` 进程身份并向旧 Sidecar 发送 `SIGTERM` 触发宿主自动重启拉起新版（防误杀无关进程）；
-  - `src/core/atomic-fs.ts` 升级 `watchFile`，新增瞬态读错退避重试与父目录 `dev/ino` 周期校验，父目录被整目录替换后自动重建原生 watcher；
-  - `src/sidecar/main.ts` 在自身入口变更自重启时置位抑制并发渲染端重注入，并附带 `1500ms` 强制退出兜底定时器，且在维护 RPC 响应送达后再执行清理/重启；
-  - `src/core/config-store.ts` 与 `src/core/assets-store.ts` 在运行期遇坏 JSON 或非原子写瞬态故障时重试并保留内存中的 `lastGood` 配置（不再闪回默认），且对符号链接资产返回明确 `symlink` 状态反馈；
-  - `src/cdp/target-fsm.ts` 修复 `Page.loadEventFired` 早于 `Runtime.executionContextCreated` 到达时的竞态，改为等待主 frame 默认上下文到达后立即注入（附 `3000ms` 超时兜底），避免窗口重载时误断连。
+- 修复热重载全链路 5 项根因（`esbuild` 原子替换、安装/开发脚本安全重启旧 Sidecar、`watchFile` 父目录替换重建、Sidecar 自重启防并发注入、坏配置保留 `lastGood` 与 CDP 主 frame 上下文就绪竞态）。
+- 修复单次聊天遥测 `.pb` / JSONL 融合丢数、流式回复期间底栏误隐藏，以及桌面布局/同源 `iframe`/页内焦点切换下文件右键菜单误关闭与宿主设置/弹窗打开时微光消失的问题。
+- 修复 M5.4 模型选择器行对齐、配额匹配与思考强度徽标重复显示，以及测试 DOM 替身循环引用在断言失败时的内存膨胀隐患。
 
 ### 文档
 
-- 新增 [docs/m5-plan.md](docs/m5-plan.md)（M5 详细执行计划），拆解 M5.1–M5.6 六个独立切片（全链路热重载重构、单次聊天遥测修复与自定义、侧栏与聊天工作流增强、2D 模型选择器与独立思考强度滑块、阻尼平滑光标、桌宠 2.0），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
+- 新增 [docs/m5-plan.md](docs/m5-plan.md)（M5.1–M5.6 执行计划与验收矩阵），并同步更新 [docs/spec.md](docs/spec.md)、[docs/architecture.md](docs/architecture.md)、[docs/workflow.md](docs/workflow.md)、[docs/roadmap.md](docs/roadmap.md)、[skills/external-subagent/SKILL.md](skills/external-subagent/SKILL.md) 与 [AGENTS.md](AGENTS.md)。
 
 ---
 
