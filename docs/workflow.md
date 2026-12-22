@@ -52,6 +52,7 @@ stateDiagram-v2
 
 1. **渲染端编排**：
    - `partitions-ui` 读取 Sidecar 推送的 `project-partitions.json`，在侧栏项目区顶部/列表层渲染分组折叠头，并将对应项目条目按归属分组重排。
+   - 分组用带左侧边线的卡片包住项目，项目与会话逐级向内缩进并显示各自的细导引线。紧凑侧栏只收紧纵向间距，保留这三级关系。
    - 用户执行新建、重命名、折叠、右键归组或拖拽后，前端立即乐观更新 UI 并通过 Binding 调用 Sidecar 原子落盘。
 2. **从 `obsidian-prism` 一键迁移**：
    - 设置弹窗检测 `~/.gemini/config/plugins/obsidian-prism/project-partitions.json` 是否存在；

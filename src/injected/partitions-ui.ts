@@ -15,6 +15,8 @@ import {
   sidebarActionPopovers,
   sidebarActionTriggers,
   sidebarConversationRows,
+  sidebarDensityProjectRows,
+  sidebarDensityRoots,
   sidebarProjectAttributes,
   sidebarProjectsHeading,
   sidebarSectionHeaders,
@@ -71,6 +73,9 @@ const maxNameLength = 128;
 const observerWindowMs = 100;
 const observerSyncLimit = 8;
 const observerDelayMs = 50;
+
+const sidebarProjectSurface = `${sidebarDensityProjectRows}, [data-testid='project-header-container']`;
+const sidebarHierarchyScope = `:where(${sidebarDensityRoots})`;
 
 const css = `
 [data-aether-partition-hidden] { display: none !important; }
@@ -146,8 +151,9 @@ const css = `
   max-inline-size: calc(100% - 8px) !important;
   align-self: stretch; min-inline-size: 0; overflow-x: clip;
   --aether-partition-edge: color-mix(in srgb, var(--foreground, CanvasText) 11%, transparent);
-  background-color: color-mix(in srgb, var(--foreground, CanvasText) 4.5%, transparent);
+  background-color: color-mix(in srgb, var(--foreground, CanvasText) 6%, transparent);
   border-inline: 1px solid var(--aether-partition-edge);
+  border-inline-start: 2px solid color-mix(in srgb, var(--foreground, CanvasText) 18%, transparent);
   margin-inline: 4px;
 }
 [data-aether-partition-pos='single'], [data-aether-partition-pos='first'] {
@@ -159,7 +165,57 @@ const css = `
   border-block-end: 1px solid var(--aether-partition-edge);
   margin-block-end: var(--aether-partition-card-gap, 7px);
 }
-[data-aether-partition-member][data-aether-partition-pos] { padding-inline-start: 6px; }
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}) {
+  background-color: color-mix(in srgb, var(--foreground, CanvasText) 6%, transparent) !important;
+  font-size: 13px !important; font-weight: 500;
+}
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is(div, a, button):not([data-aether-ui]):not(:hover) {
+  background-color: transparent !important;
+}
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is([data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], .truncate) {
+  font-size: 13px !important;
+}
+${sidebarHierarchyScope} :is(${sidebarConversationRows}),
+${sidebarHierarchyScope} :is(${sidebarConversationRows}) :is([data-testid*='conversation-title'], .truncate) {
+  font-size: 12px !important;
+}
+[data-aether-partition-member][data-aether-partition-pos]:is(${sidebarProjectSurface}),
+[data-aether-partition-member][data-aether-partition-pos] :is(${sidebarProjectSurface}) {
+  background-color: transparent !important;
+}
+[data-aether-partition-member][data-aether-partition-pos] {
+  position: relative;
+  color: var(--foreground, CanvasText);
+  padding-inline-start: 0;
+}
+[data-aether-partition-flow] > [data-aether-flow-item][data-aether-partition-pos][data-aether-partition-member] {
+  position: relative !important;
+}
+[data-aether-partition-member][data-aether-partition-pos] :is(${sidebarConversationRows}) {
+  position: relative; box-sizing: border-box;
+  margin-inline-start: 16px; max-inline-size: calc(100% - 16px);
+  &::before {
+    content: ''; position: absolute; inset-block: 0; inset-inline-start: -8px;
+    border-inline-start: 1px solid color-mix(in srgb, var(--foreground, CanvasText) 12%, transparent);
+    pointer-events: none;
+  }
+}
+[data-aether-partition-member][data-aether-partition-pos]:is(${sidebarConversationRows}) {
+  padding-inline-start: 16px;
+  &::before {
+    content: ''; position: absolute; inset-block: 0; inset-inline-start: 8px;
+    border-inline-start: 1px solid color-mix(in srgb, var(--foreground, CanvasText) 12%, transparent);
+    pointer-events: none;
+  }
+}
+[data-aether-partition-member][data-aether-partition-pos] :is(${sidebarConversationRows}),
+[data-aether-partition-member][data-aether-partition-pos]:is(${sidebarConversationRows}) {
+  min-inline-size: 0; color: var(--muted-foreground, GrayText);
+  &:is(:hover, :focus-within, [aria-selected='true'], [data-selected='true'], [aria-current='page'], [aria-current='true']),
+  &:has([aria-selected='true'], [data-selected='true'], [aria-current='page'], [aria-current='true']) {
+    color: var(--foreground, CanvasText);
+  }
+}
 [data-aether-partition-member][data-aether-partition-pos]
   :is(.truncate, [data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], [data-testid*='conversation-title']) {
   min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -173,7 +229,7 @@ const css = `
 [data-aether-ui='partition-header'] .aether-partition-toggle {
   display: flex; flex: 1; min-inline-size: 0;
   min-block-size: var(--aether-partition-button-size, 26px); padding-inline: 5px;
-  text-align: start; font-weight: 600;
+  text-align: start; font-size: 13.5px; font-weight: 700; color: var(--foreground, CanvasText);
 }
 .aether-partition-toggle .aether-button-label,
 .aether-partition-name { min-inline-size: 0; }

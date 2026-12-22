@@ -69,6 +69,17 @@ const quotaColors = {
   warning: 'var(--aether-telemetry-amber)',
   critical: 'var(--aether-ui-danger)',
 } satisfies Record<QuotaTone, string>;
+export const quotaThemeColors = {
+  healthy: 'var(--aether-ui-success)',
+  normal: 'var(--aether-ui-accent)',
+  warning: 'var(--aether-ui-warning)',
+  critical: 'var(--aether-ui-danger)',
+} satisfies Record<QuotaTone, string>;
+
+export function readableQuotaColor(color: string) {
+  return `color-mix(in srgb, ${color} 40%, light-dark(#171717, #f7f7f7))`;
+}
+
 const css = `
 .aether-telemetry {
   --aether-telemetry-quiet: color-mix(in srgb, var(--aether-ui-muted) 17%, transparent);
@@ -100,6 +111,12 @@ ${Object.entries(quotaColors)
   .map(
     ([tone, fallback]) => `
 .aether-telemetry [data-tone="${tone}"] { --telemetry-tone: ${fallback}; }
+`,
+  )
+  .join('')}
+${Object.entries(quotaThemeColors)
+  .map(
+    ([tone, fallback]) => `
 .aether-telemetry [data-quota][data-tone="${tone}"] {
   --telemetry-tone: var(--aether-quota-${tone}-safe, ${fallback});
 }
@@ -170,7 +187,7 @@ ${Object.entries(quotaColors)
 .aether-ui[data-aether-ui='turn-metrics'] {
   display: inline-flex; align-items: center; min-inline-size: 0;
   margin-inline-start: auto; white-space: nowrap; color: var(--aether-ui-muted, GrayText);
-  font: 11px/1.45 system-ui, sans-serif; font-weight: 400; font-variant-numeric: tabular-nums;
+  font: 12px/1.45 system-ui, sans-serif; font-weight: 400; font-variant-numeric: tabular-nums;
 }
 .aether-ui[data-aether-ui='turn-metrics'][data-after-meta] { margin-inline-start: 8px; }
 [data-aether-ui='turn-metrics'] > span {
@@ -914,9 +931,7 @@ export function createTelemetryUi(
           container.style.setProperty(`--aether-quota-${tone}`, color ?? 'initial');
           container.style.setProperty(
             `--aether-quota-${tone}-safe`,
-            color
-              ? `color-mix(in srgb, var(--aether-quota-${tone}) 40%, light-dark(#171717, #f7f7f7))`
-              : 'initial',
+            color ? readableQuotaColor(`var(--aether-quota-${tone})`) : 'initial',
           );
         }
       }

@@ -853,9 +853,45 @@ test('edits telemetry presentation, validates quota appearance inline and resets
   const color = f.control('健康颜色', 'input');
   const swatch = card.querySelector('[data-aether-ui="quota-color-preview"]');
   assert.ok(swatch);
+  const preview = f.preview('quota-palette-preview');
+  const samples = preview.children;
+  const ranges = () => samples.map((sample) => sample.children[0]?.textContent);
+  assert.deepEqual(ranges(), ['健康 ≥75%', '正常 35–74%', '预警 16–34%', '告急 ≤15%']);
+  assert.deepEqual(
+    card
+      .querySelectorAll('[data-aether-ui="quota-color-preview"]')
+      .map(({ style }) => style.background),
+    [
+      'var(--aether-ui-success)',
+      'var(--aether-ui-accent)',
+      'var(--aether-ui-warning)',
+      'var(--aether-ui-danger)',
+    ],
+  );
+  assert.equal(
+    card
+      .querySelectorAll('span')
+      .filter((node) => node.textContent === '默认主题色' && !node.hidden).length,
+    4,
+  );
+  const picker = card.querySelector('[data-aether-ui="quota-color-picker"]');
+  assert.ok(picker);
+  assert.equal((picker as unknown as HTMLInputElement).type, 'color');
+  const openPicker = t.mock.method(picker, 'click');
+  f.click('选择健康颜色');
+  assert.equal(openPicker.mock.callCount(), 1);
+  picker.value = '#123456';
+  picker.dispatchEvent(new Event('input'));
+  assert.equal(color.value, '#123456');
+  assert.match(samples[0]?.style.getPropertyValue('--quota-fill') ?? '', /#123456/);
+  f.click('清空健康颜色，恢复默认主题色');
+  assert.equal(color.value, '');
+  assert.equal(swatch.style.background, 'var(--aether-ui-success)');
   assert.equal(healthy.value, '75');
   assert.equal(warning.value, '35');
   warning.value = '90';
+  warning.dispatchEvent(new Event('input'));
+  assert.deepEqual(ranges(), ['健康 —', '正常 —', '预警 —', '告急 —']);
   const before = f.requests.length;
   f.click('保存阈值与色阶');
   assert.equal(f.requests.length, before);
@@ -865,6 +901,13 @@ test('edits telemetry presentation, validates quota appearance inline and resets
   assert.equal(f.requests.length, before);
   assert.match(error.textContent, /0 到 100/);
   healthy.value = '95';
+  healthy.dispatchEvent(new Event('input'));
+  assert.deepEqual(ranges(), ['健康 ≥95%', '正常 90–94%', '预警 16–89%', '告急 ≤15%']);
+  assert.equal(
+    samples[0]?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'),
+    '95',
+  );
+  assert.equal(samples[1]?.querySelector('strong')?.textContent, '94%');
   color.value = 'red';
   color.dispatchEvent(new Event('input'));
   f.click('保存阈值与色阶');
@@ -874,6 +917,7 @@ test('edits telemetry presentation, validates quota appearance inline and resets
   color.value = '#ABCDEF';
   color.dispatchEvent(new Event('input'));
   assert.equal(swatch.style.background, '#abcdef');
+  assert.equal(picker.value, '#abcdef');
   f.click('保存阈值与色阶');
   config.telemetry.quotaThresholds = { healthy: 95, warning: 90, critical: 15 };
   config.telemetry.quotaColors.healthy = '#abcdef';
@@ -898,7 +942,8 @@ test('edits telemetry presentation, validates quota appearance inline and resets
   assert.equal(healthy.value, '75');
   assert.equal(warning.value, '35');
   assert.equal(color.value, '');
-  assert.equal(swatch.style.background, '');
+  assert.equal(swatch.style.background, 'var(--aether-ui-success)');
+  assert.deepEqual(ranges(), ['健康 ≥75%', '正常 35–74%', '预警 16–34%', '告急 ≤15%']);
 });
 
 test('keeps refreshed quota when the initial status reply arrives late', async (t) => {
@@ -1450,18 +1495,72 @@ test('external subagent settings discover targets and manage credentials without
   assert.match(f.root().innerText, /Claude CLI · 不可用/);
   assert.match(f.root().innerText, /原生唤醒 · 可用（Sidecar） · Hook 已配置/);
   assert.match(f.root().innerText, /密钥已保存/);
-  assert.ok(
-    f.choices('已知外部模型').some((option) => option.textContent === 'codex · Codex-Case'),
+  const target = f.control('默认目标', 'input[role="combobox"]');
+  assert.equal(f.root().querySelector('[aria-label="已知外部模型"]'), null);
+  assert.deepEqual(
+    f.choices('默认目标').map(({ textContent }) => textContent),
+    [
+      '自动选择',
+      'Codex CLI 默认模型',
+      'Claude CLI 默认模型',
+      'codex · Codex-Case',
+      'Gateway · Vendor/Model',
+    ],
   );
+  const count = f.requests.length;
+  target.value = 'vendor';
+  target.dispatchEvent(new Event('input'));
+  assert.deepEqual(
+    f.choices('默认目标').map(({ textContent }) => textContent),
+    ['Gateway · Vendor/Model'],
+  );
+  assert.equal(f.requests.length, count);
   const selected = 'gateway::Vendor/Model';
-  f.choose('已知外部模型', 'Gateway · Vendor/Model');
+  f.choose('默认目标', 'Gateway · Vendor/Model');
   f.assertRequest('config:patch', { subagents: { defaultTarget: selected } });
   f.reply({
     ...state.config,
     subagents: { ...state.config.subagents, defaultTarget: selected },
   });
   await flush();
-  assert.equal(f.control('默认目标').value, selected);
+  assert.equal(target.value, selected);
+  target.value = 'invalid';
+  target.dispatchEvent(new Event('input'));
+  target.dispatchEvent(new Event('change'));
+  assert.equal(f.requests.length, count + 1);
+  assert.equal(target.getAttribute('aria-invalid'), 'true');
+  const targetError = f.root().querySelector('#' + target.getAttribute('aria-describedby'));
+  assert.match(targetError?.textContent ?? '', /后端::模型/);
+  target.value = ' claude::Manual-Model ';
+  target.dispatchEvent(new Event('input'));
+  target.dispatchEvent(new Event('change'));
+  const manual = 'claude::Manual-Model';
+  f.assertRequest('config:patch', { subagents: { defaultTarget: manual } });
+  f.reply({ ...state.config, subagents: { ...state.config.subagents, defaultTarget: manual } });
+  await flush();
+  assert.equal(target.value, manual);
+  assert.equal(targetError?.hidden, true);
+  f.click('清空默认目标，恢复自动选择');
+  f.assertRequest('config:patch', { subagents: { defaultTarget: '' } });
+  f.reply(state.config);
+  await flush();
+  assert.equal(target.value, '');
+  f.choose('默认目标', 'Codex CLI 默认模型');
+  f.assertRequest('config:patch', { subagents: { defaultTarget: 'codex::' } });
+  f.fail();
+  await flush();
+  assert.equal(target.value, '');
+  assert.match(targetError?.textContent ?? '', /无法保存/);
+  f.modal.update({
+    ...state,
+    config: { ...state.config, subagents: { ...state.config.subagents, defaultTarget: manual } },
+  });
+  assert.equal(target.value, manual);
+  assert.equal(targetError?.hidden, true);
+  f.choose('默认目标', '自动选择');
+  f.assertRequest('config:patch', { subagents: { defaultTarget: '' } });
+  f.reply(state.config);
+  await flush();
 
   f.choose('默认推理强度', 'xhigh');
   f.assertRequest('config:patch', { subagents: { defaultEffort: 'xhigh' } });

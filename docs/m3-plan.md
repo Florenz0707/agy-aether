@@ -116,7 +116,8 @@
       - 步数上限（`maxSteps`）、输出截断与命令超时保护，返回汇总文本、修改文件清单与 Token/耗时统计。
   - `src/sidecar/main.ts`、`src/injected/settings-modal.ts`：
     - 接线 `subagents:*` RPC；
-    - 在设置弹窗新增第 7 个分类页 **「外部子智能体」**：总开关、默认目标选择（含 Codex / Claude / 已配置 Direct-API 模型）、默认推理强度、权限上限选择、锁定默认目标/强度开关、原生响应式唤醒开关、Codex / Claude CLI 本机状态检测卡片、Direct-API 供应商增删改与密钥安全录入/连通性测试（表单永不回显已存明文密钥）。
+    - 在设置弹窗新增第 7 个分类页 **「外部子智能体」**：总开关、默认目标、默认推理强度、权限上限选择、锁定默认目标/强度开关、原生响应式唤醒开关、Codex / Claude CLI 本机状态检测卡片、Direct-API 供应商增删改与密钥安全录入/连通性测试（表单永不回显已存明文密钥）。
+    - 默认目标使用单一可编辑组合框，支持搜索并点选 Codex、Claude 与已启用的 Direct-API 模型。也可手填 `backend::model`，清空即恢复自动选择，格式错误会在控件旁提示。
 - **核心边界与单测矩阵（`tests/`）**：
   - `tests/keychain.test.ts`：macOS `security` CLI mock 读写删、降级 `0600` 原子文件权限校验、日志脱敏断言。
   - `tests/providers-store.test.ts`：供应商 CRUD、`providers.json` 零明文密钥断言、非法 URL 拦截。

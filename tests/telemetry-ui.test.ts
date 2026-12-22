@@ -1081,6 +1081,10 @@ test('mounts tools before the reply and keeps metrics after late native actions 
   assert.equal(list.previousSibling, header);
 
   const css = f.doc.querySelector("[data-aether-ui='telemetry-styles']")?.textContent ?? '';
+  assert.match(
+    css,
+    /data-aether-ui='turn-metrics'\] \{[^}]*font: 12px\/1\.45 system-ui, sans-serif; font-weight: 400;/,
+  );
   for (const role of ['turn-metrics', 'turn-timing', 'turn-timing-list']) {
     assert.match(css, new RegExp(`data-aether-ui='${role}'[^}]*font-weight: 400`));
   }

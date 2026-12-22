@@ -12,6 +12,7 @@ import type { RendererContext } from './index.ts';
 import {
   createButton,
   createCheckbox,
+  createCombobox,
   createFieldError,
   createInput,
   createSelect,
@@ -28,7 +29,6 @@ export function createSubagentSettings({
   signal,
   report,
   confirmAction,
-  targetInput,
   writeTarget,
 }: {
   doc: Document;
@@ -36,7 +36,6 @@ export function createSubagentSettings({
   signal: AbortSignal;
   report: (message: string, tone?: NoticeTone) => void;
   confirmAction: (options: Omit<PopConfirmOptions, 'container'>) => void;
-  targetInput: HTMLInputElement;
   writeTarget: (value: string) => void;
 }) {
   let providers: DirectApiProvider[] = [];
@@ -61,21 +60,35 @@ export function createSubagentSettings({
     return createButton(doc, { label, onClick, variant, signal });
   }
 
-  const choices: UiOption[] = [];
-  const selector = createSelect(doc, {
-    ariaLabel: '已知外部模型',
-    placeholder: '自定义目标',
-    options: choices,
+  const targetError = createFieldError(doc);
+  targetError.element.id = 'aether-default-target-error';
+  function setTargetError(message = '') {
+    targetError.setMessage(message);
+    if (message) target.input.setAttribute('aria-invalid', 'true');
+    else target.input.removeAttribute('aria-invalid');
+  }
+  const target = createCombobox(doc, {
+    ariaLabel: '默认目标',
+    placeholder: '自动选择，或输入 后端::模型',
+    clearLabel: '清空默认目标，恢复自动选择',
+    options: [],
     signal,
-    onChange(value) {
-      targetInput.value = value;
-      writeTarget(value);
+    onChange() {
+      setTargetError();
+    },
+    onCommit(value) {
+      const trimmed = value.trim();
+      if (!parseTarget(trimmed)) {
+        setTargetError('请输入 后端::模型 格式的默认目标。');
+        return;
+      }
+      setTargetError();
+      const normalized = trimmed === 'auto' ? '' : trimmed;
+      if (normalized !== value) target.setValue(normalized);
+      writeTarget(normalized);
     },
   });
-
-  function syncSelector() {
-    selector.setValue(targetInput.value === 'auto' ? '' : targetInput.value);
-  }
+  target.input.setAttribute('aria-describedby', targetError.element.id);
 
   function renderTargets() {
     const entries: UiOption[] = [
@@ -91,8 +104,7 @@ export function createSubagentSettings({
     for (const provider of providers.filter((provider) => provider.enabled))
       for (const model of provider.models)
         entries.push({ value: provider.id + '::' + model, label: provider.name + ' · ' + model });
-    choices.splice(0, choices.length, ...entries);
-    syncSelector();
+    target.setOptions(entries);
   }
 
   const cliCard = element('div', '', 'aether-settings-details');
@@ -434,23 +446,14 @@ export function createSubagentSettings({
     );
   }
 
-  targetInput.placeholder = '自动选择，或输入 后端::模型';
-  targetInput.addEventListener(
-    'change',
-    () => {
-      if (!parseTarget(targetInput.value.trim()))
-        report('请输入 后端::模型 格式的默认目标。', 'warning');
-      syncSelector();
-    },
-    { signal },
-  );
   renderTargets();
 
   return {
-    selector: selector.element,
+    target,
+    targetError: targetError.element,
+    setTargetError,
     cliCard,
     providerCard,
-    syncSelector,
     clearSecret,
     load() {
       if (loaded) return;
