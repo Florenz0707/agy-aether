@@ -343,12 +343,14 @@ test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tear
   await flush();
   assert.deepEqual(slots(), fullSlots);
   assert.equal(nodes().at(-1)?.textContent, 'main { color: blue; }');
-  const [, , , active, partitions, quota] = requests;
+  const [, , , active, workers, partitions, quota] = requests;
   assert.equal(active?.method, 'telemetry:setActive');
   assert.deepEqual(active.params, { conversationId: null });
+  assert.equal(workers?.method, 'subagents:listWorkers');
   assert.equal(quota?.method, 'quota:refresh');
   assert.equal(partitions?.method, 'partitions:get');
   dispatch({ id: active.id, ok: true, result: null });
+  dispatch({ id: workers.id, ok: true, result: [] });
   dispatch({ id: quota.id, ok: true, result: EMPTY_QUOTA });
   dispatch({ id: partitions.id, ok: true, result: EMPTY_PARTITIONS });
   await flush();

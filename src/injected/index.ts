@@ -1,6 +1,7 @@
 import type { MascotPacksSnapshot } from '../shared/mascot-pack.ts';
 import type { AetherConfig } from '../shared/config.ts';
 import { VERSION, type Assets, type ForkSessionResult } from '../shared/protocol.ts';
+import type { WorkerSummary } from '../shared/subagents.ts';
 import {
   EMPTY_QUOTA,
   type ProjectPartitionsState,
@@ -39,6 +40,7 @@ export interface RendererState {
   telemetryRevision?: number;
   quota?: QuotaSnapshot;
   partitions?: ProjectPartitionsState;
+  workers?: WorkerSummary[];
 }
 
 export interface RendererContext {
@@ -104,13 +106,14 @@ function startRenderer(host: Window) {
   let assets: Partial<Assets> = {};
   const m2: Pick<
     RendererState,
-    'telemetry' | 'telemetryRevision' | 'quota' | 'partitions' | 'mascots'
+    'telemetry' | 'telemetryRevision' | 'quota' | 'partitions' | 'mascots' | 'workers'
   > = {};
   let assetRequest = 0;
   let quotaPolling: AbortController | undefined;
   let quotaRequest:
     { force: boolean; promise: Promise<QuotaSnapshot>; controller: AbortController } | undefined;
   let partitionsRequested = false;
+  let workersRequested = false;
   let mounted = false;
   let disposed = false;
   let notices: ReturnType<typeof createToastManager> | undefined;
@@ -158,6 +161,18 @@ function startRenderer(host: Window) {
     mounted = true;
 
     const { telemetry } = config;
+    if (!workersRequested) {
+      workersRequested = true;
+      const initial = m2.workers;
+      void bridge
+        .call('subagents:listWorkers')
+        .then((workers) => {
+          if (disposed || initial !== m2.workers) return;
+          m2.workers = workers;
+          render();
+        })
+        .catch(() => {});
+    }
     if (telemetry.enabled && (telemetry.showQuota5h || telemetry.showQuotaWeekly))
       startQuotaPolling();
     else stopQuotaPolling();
@@ -382,6 +397,9 @@ function startRenderer(host: Window) {
         break;
       case 'partitions:updated':
         m2.partitions = message.data;
+        break;
+      case 'subagents:workersUpdated':
+        m2.workers = message.data;
         break;
       case 'runtime:notice':
         notices ??= createToastManager(context.document);

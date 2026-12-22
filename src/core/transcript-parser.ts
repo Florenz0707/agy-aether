@@ -38,6 +38,7 @@ type Turn = Tokens & {
   tools: ToolDetails[];
   toolPositions: Map<string, number>;
   subagentTokens: number;
+  pendingSubagentCalls: number;
   currentTokens: number;
   toolTokens: number;
 };
@@ -243,9 +244,74 @@ function publicTools(tools: ToolDetails[]): TurnToolCall[] {
   }));
 }
 
+const externalSubagentTool = /(?:^|_)(?:aether|external)_(?:ask|worker_run|wait_workers)$/i;
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function isExternalSubagentCall(name: string, args: unknown) {
+  if (name.toLowerCase() !== 'call_mcp_tool') return externalSubagentTool.test(name);
+  const params = typeof args === 'string' ? parseJson(args) : args;
+  if (!isRecord(params)) return false;
+  const toolName = nonempty(params.ToolName);
+  const unquoted = toolName.startsWith('"') ? nonempty(parseJson(toolName)) : toolName;
+  return externalSubagentTool.test(unquoted);
+}
+
+function firstJsonObject(text: string): unknown {
+  // The host places the payload on its own line after the tool timing metadata.
+  const lineStart = text.search(/^[^\S\r\n]*\{/m);
+  if (lineStart < 0) return null;
+  const start = text.indexOf('{', lineStart);
+  let depth = 0;
+  let quoted = false;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (quoted) {
+      if (char === '\\') index++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === '{') {
+      depth++;
+    } else if (char === '}' && --depth === 0) {
+      return parseJson(text.slice(start, index + 1));
+    }
+  }
+  return null;
+}
+
+function externalSubagentUsages(value: unknown) {
+  const response = typeof value === 'string' ? firstJsonObject(value) : value;
+  if (!isRecord(response)) return [];
+  const workers: unknown[] = Array.isArray(response.workers) ? response.workers : [response];
+  return workers.flatMap((worker) => {
+    if (
+      !isRecord(worker) ||
+      (worker.kind !== 'codex' && worker.kind !== 'claude' && worker.kind !== 'direct-api') ||
+      typeof worker.target !== 'string' ||
+      !isRecord(worker.usage)
+    )
+      return [];
+
+    const total = tokenCount(worker.usage.totalTokens);
+    const input = tokenCount(worker.usage.inputTokens);
+    const output = tokenCount(worker.usage.outputTokens);
+    const tokens = total ?? (input !== null && output !== null ? input + output : null);
+    return tokens === null ? [] : [{ runId: nonempty(worker.runId), tokens }];
+  });
+}
+
 function toolUsage(row: Record<string, unknown>) {
   const calls = Array.isArray(row.tool_calls) ? row.tool_calls : [];
   let subagentTokens = 0;
+  let pendingSubagentCalls = 0;
+  const externalUsages: ReturnType<typeof externalSubagentUsages> = [];
   let toolTokens = 0;
   const tools: ToolDetails[] = [];
   for (const call of calls) {
@@ -273,6 +339,15 @@ function toolUsage(row: Record<string, unknown>) {
         summary: summarizeArgs(args),
       });
     }
+    if (isExternalSubagentCall(name, args)) {
+      const resultUsages = externalSubagentUsages(call.result);
+      const usages = resultUsages.length ? resultUsages : externalSubagentUsages(call.output);
+      if (usages.length) {
+        for (const usage of usages) externalUsages.push(usage);
+        continue;
+      }
+      pendingSubagentCalls++;
+    }
     const explicit = tokenCount(call.subagent_tokens ?? call.subagentTokens);
     if (explicit !== null) {
       subagentTokens += explicit;
@@ -292,6 +367,8 @@ function toolUsage(row: Record<string, unknown>) {
       tokenCount(row.tool_calls ?? row.tool_call_count) ?? Math.max(0, calls.length - tools.length),
     tools,
     subagentTokens: tokenCount(row.subagent_tokens ?? row.subagentTokens) ?? subagentTokens,
+    pendingSubagentCalls,
+    externalUsages,
     toolTokens: tokenCount(row.tool_tokens) ?? toolTokens,
   };
 }
@@ -310,6 +387,7 @@ function createTurn(startedAt: number | null, currentTokens = 0): Turn {
     tools: [],
     toolPositions: new Map(),
     subagentTokens: 0,
+    pendingSubagentCalls: 0,
     currentTokens,
     toolTokens: 0,
   };
@@ -337,6 +415,7 @@ function turnMetrics(turn: Turn | undefined): TurnMetrics | null {
 function aggregate(conversationId: string) {
   const total = { ...zeroTokens };
   const turns: Turn[] = [];
+  const seenSubagentRuns = new Set<string>();
   let turn: Turn | undefined;
   let model: string | null = null;
   let contextUsedTokens = 0;
@@ -377,6 +456,19 @@ function aggregate(conversationId: string) {
       turn.toolCalls += tools.toolCalls;
       for (const tool of tools.tools) addTool(turn, tool);
       turn.subagentTokens += tools.subagentTokens;
+      if (type === 'GENERIC' && turn.pendingSubagentCalls > 0 && typeof row.content === 'string') {
+        const usages = externalSubagentUsages(row.content);
+        if (usages.length) {
+          turn.pendingSubagentCalls--;
+          for (const usage of usages) tools.externalUsages.push(usage);
+        }
+      }
+      turn.pendingSubagentCalls += tools.pendingSubagentCalls;
+      for (const { runId, tokens } of tools.externalUsages) {
+        if (seenSubagentRuns.has(runId)) continue;
+        if (runId) seenSubagentRuns.add(runId);
+        turn.subagentTokens += tokens;
+      }
       turn.toolTokens += tools.toolTokens;
       if (at !== null && (turn.endedAt === null || at > turn.endedAt)) turn.endedAt = at;
 

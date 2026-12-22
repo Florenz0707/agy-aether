@@ -34,7 +34,12 @@ if (args[0] === 'mcp') {
 }
 const prompt = fs.readFileSync(0, 'utf8');
 fs.writeFileSync('invocation.json', JSON.stringify({ args, prompt }));
-if (prompt === 'watchdog') {
+if (prompt === 'observe progress') {
+  const secret = process.env.OPENAI_API_KEY;
+  process.stdout.write('Working ' + secret.slice(0, 6));
+  setTimeout(() => process.stdout.write(secret.slice(6) + ' ' + 'x'.repeat(170) + '\n'), 40);
+  setInterval(() => {}, 25);
+} else if (prompt === 'watchdog') {
   const child = cp.spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => require('node:fs').appendFileSync('heartbeat', 'x'), 25)"], {stdio: 'ignore'});
   fs.writeFileSync('descendant', String(child.pid));
   process.on('SIGTERM', () => {});
@@ -500,6 +505,81 @@ test('worker timeout and shutdown persist terminal state and stop the child proc
     readFileSync(join(paths.workersDir, started.sessionId + '.json'), 'utf8'),
   );
   assert.equal(record.status, 'aborted');
+});
+
+test('worker persists a heartbeat and redacted progress, and stops writing after cancellation', async (t) => {
+  const { cwd, paths, create } = setup(t);
+  fakeCodex(cwd);
+  const manager = create();
+  const started = await manager.runWorker({
+    prompt: 'observe progress',
+    async: true,
+    timeoutMs: 15_000,
+    notifyOnComplete: false,
+  });
+  const file = join(paths.workersDir, started.sessionId + '.json');
+  const record = () =>
+    JSON.parse(readFileSync(file, 'utf8')) as {
+      childPid?: number;
+      ownerPid?: number;
+      heartbeatAt?: number;
+      lastActivity?: string;
+      status: string;
+    };
+  await until(() => record().lastActivity !== undefined);
+  const first = record();
+  assert.equal(first.ownerPid, process.pid);
+  assert.ok(first.childPid && first.childPid !== process.pid);
+  assert.ok(first.heartbeatAt);
+  assert.match(first.lastActivity ?? '', /^Working \[redacted\] x/);
+  assert.equal(first.lastActivity?.length, 160);
+  assert.doesNotMatch(readFileSync(file, 'utf8'), new RegExp(SECRET));
+  const heartbeatAt = first.heartbeatAt;
+  await until(() => (record().heartbeatAt ?? 0) > heartbeatAt);
+  const active = (await manager.listWorkers()).active.find(({ id }) => id === started.sessionId);
+  assert.equal(active?.alive, true);
+  assert.equal(active?.timeoutMs, 15_000);
+  assert.ok((active?.elapsedMs ?? 0) >= 2500);
+  assert.equal(active?.lastActivity, first.lastActivity);
+  assert.equal((await manager.cancelWorker(started.sessionId))?.status, 'aborted');
+  await until(() => {
+    try {
+      process.kill(first.childPid!, 0);
+      return false;
+    } catch (error) {
+      assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
+      return true;
+    }
+  });
+  assert.equal(record().status, 'aborted');
+});
+
+test('listing a running worker whose child PID died persists failed state', async (t) => {
+  const { cwd, paths, create } = setup(t);
+  fakeCodex(cwd);
+  const manager = create();
+  const finished = await manager.runWorker({ prompt: 'seed' });
+  const path = join(paths.workersDir, finished.sessionId + '.json');
+  const deadPid = 2_147_483_647;
+  assert.throws(() => process.kill(deadPid, 0), { code: 'ESRCH' });
+  const prior = JSON.parse(readFileSync(path, 'utf8'));
+  atomicWrite(
+    path,
+    JSON.stringify({
+      ...prior,
+      childPid: deadPid,
+      heartbeatAt: Date.now() - 5000,
+      status: 'running',
+      finishedAt: null,
+    }),
+  );
+  const listed = (await manager.listWorkers()).recent.find(({ id }) => id === finished.sessionId);
+  assert.equal(listed?.status, 'failed');
+  assert.equal(listed?.alive, false);
+  assert.ok(listed?.finishedAt && listed.finishedAt >= finished.createdAt);
+  assert.equal(listed.elapsedMs, listed.durationMs);
+  assert.ok(listed.error);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).status, 'failed');
 });
 
 test('global and subagent toggles reject jobs before invoking a backend', async (t) => {

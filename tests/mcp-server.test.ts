@@ -6,11 +6,13 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
 import { atomicWrite } from '../src/core/atomic-fs.ts';
 import { resolvePaths } from '../src/core/paths.ts';
 import { createMcpServer } from '../src/mcp/server.ts';
 import type { AetherConfig } from '../src/shared/config.ts';
 import { VERSION } from '../src/shared/protocol.ts';
+import type { WorkerSummary } from '../src/shared/subagents.ts';
 import { settleWatch, tempDir, until } from './helpers.ts';
 
 const client = {
@@ -33,6 +35,10 @@ test('MCP request handling validates tool arguments before invocation', async ()
   const mcp = createMcpServer({
     listWorkers() {
       return { active: [], recent: [] };
+    },
+    cancelWorker(sessionId) {
+      calls++;
+      return { id: sessionId, status: 'aborted' };
     },
     ask(input) {
       calls++;
@@ -63,6 +69,8 @@ test('MCP request handling validates tool arguments before invocation', async ()
     [rpc(9, 'tools/call', call('aether_wait_workers', { sessionIds: ['../escape'] })), -32602],
     [rpc(10, 'tools/call', call('aether_wait_workers', { sessionIds: [] })), -32602],
     [rpc(11, 'tools/call', call('aether_wait_workers', { batchId: 'batch', waitMs: 0.5 })), -32602],
+    [rpc(13, 'tools/call', call('aether_cancel_worker')), -32602],
+    [rpc(14, 'tools/call', call('aether_cancel_worker', { sessionId: '../escape' })), -32602],
     [rpc(14, 'tools/call', call('aether_worker_run', { prompt: 'ok', maxSteps: 51 })), -32602],
   ] as const) {
     const response = await mcp.handle(message);
@@ -102,11 +110,12 @@ interface WireReply {
   result?: unknown;
 }
 
+let mcpBundle: Uint8Array | undefined;
+
 function startStdio(
   t: TestContext,
   subagents: Partial<AetherConfig['subagents']> = {},
   preload?: string,
-  hotReload = false,
 ) {
   const home = tempDir(t);
   const env = {
@@ -131,6 +140,7 @@ function startStdio(
         "const prompt = fs.readFileSync(0, 'utf8');",
         "if (prompt === 'hold') {",
         "  process.on('SIGTERM', () => {});",
+        "  console.log(JSON.stringify({ type: 'turn.started' }));",
         "  fs.writeFileSync('active-codex', String(process.pid));",
         '  setInterval(() => {}, 1000);',
         '  setTimeout(() => process.exit(2), 8000).unref();',
@@ -153,9 +163,17 @@ function startStdio(
     { mode: 0o700 },
   );
 
-  const built = fileURLToPath(new URL('../dist/mcp/server.mjs', import.meta.url));
-  const bundle = hotReload ? join(home, 'server.mjs') : built;
-  if (hotReload) writeFileSync(bundle, readFileSync(built));
+  mcpBundle ??= buildSync({
+    entryPoints: [fileURLToPath(new URL('../src/mcp/server.ts', import.meta.url))],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    write: false,
+  }).outputFiles[0]?.contents;
+  assert.ok(mcpBundle);
+  const bundle = join(home, 'server.mjs');
+  writeFileSync(bundle, mcpBundle);
   const args = preload ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : [];
   const child = spawn(process.execPath, [...args, bundle], { cwd: home, env, stdio: 'pipe' });
   const closed = once(child, 'close');
@@ -211,7 +229,7 @@ function toolPayload<T>(reply: WireReply): T {
   return JSON.parse(result.content[0].text) as T;
 }
 
-test('bundled stdio MCP negotiates, lists exactly four tools and enforces locked defaults and permission ceiling', async (t) => {
+test('bundled stdio MCP negotiates, lists tools and enforces locked defaults and permission ceiling', async (t) => {
   const mcp = startStdio(t, {
     enabled: true,
     defaultTarget: 'codex::Locked-Model',
@@ -237,7 +255,13 @@ test('bundled stdio MCP negotiates, lists exactly four tools and enforces locked
   };
   assert.deepEqual(
     list.tools.map(({ name }) => name),
-    ['aether_list_workers', 'aether_ask', 'aether_worker_run', 'aether_wait_workers'],
+    [
+      'aether_list_workers',
+      'aether_cancel_worker',
+      'aether_ask',
+      'aether_worker_run',
+      'aether_wait_workers',
+    ],
   );
   for (const { inputSchema } of list.tools) {
     assert.equal(inputSchema.type, 'object');
@@ -248,6 +272,33 @@ test('bundled stdio MCP negotiates, lists exactly four tools and enforces locked
     await mcp.request('tools/call', call('aether_list_workers')),
   );
   assert.ok('wakeupStatus' in listed);
+
+  const holding = toolPayload<WorkerSummary & { sessionId: string }>(
+    await mcp.request(
+      'tools/call',
+      call('aether_worker_run', {
+        prompt: 'hold',
+        async: true,
+        timeoutMs: 12_000,
+      }),
+    ),
+  );
+  const path = join(mcp.paths.workersDir, holding.sessionId + '.json');
+  await until(() => typeof JSON.parse(readFileSync(path, 'utf8')).lastActivity === 'string');
+  const active = toolPayload<{ active: WorkerSummary[] }>(
+    await mcp.request('tools/call', call('aether_list_workers')),
+  ).active.find(({ id }) => id === holding.sessionId);
+  assert.equal(active?.alive, true);
+  assert.equal(active?.status, 'running');
+  assert.equal(active?.timeoutMs, 12_000);
+  assert.ok(active?.heartbeatAt);
+  assert.ok((active.elapsedMs ?? 0) > 0);
+  assert.equal(active.lastActivity, '处理任务中');
+  const aborted = toolPayload<WorkerSummary>(
+    await mcp.request('tools/call', call('aether_cancel_worker', { sessionId: holding.sessionId })),
+  );
+  assert.equal(aborted.status, 'aborted');
+  assert.equal(aborted.alive, false);
 
   const ask = toolPayload<{ text: string }>(
     await mcp.request(
@@ -345,7 +396,7 @@ test('bundled stdio MCP rejects disabled backend operations and exits after stdi
 });
 
 test('bundled stdio MCP exits on an idle update even while stdin is open', async (t) => {
-  const mcp = startStdio(t, {}, undefined, true);
+  const mcp = startStdio(t);
   assert.deepEqual((await mcp.request('ping')).result, {});
   atomicWrite(mcp.bundle, readFileSync(mcp.bundle, 'utf8') + '\n// rebuilt');
   await until(() => mcp.child.exitCode !== null);
@@ -353,7 +404,7 @@ test('bundled stdio MCP exits on an idle update even while stdin is open', async
 });
 
 test('bundled stdio MCP delivers active Worker and Ask results before reloading', async (t) => {
-  const mcp = startStdio(t, { enabled: true, nativeWakeup: false }, undefined, true);
+  const mcp = startStdio(t, { enabled: true, nativeWakeup: false });
   mcp.sent(
     rpc(101, 'tools/call', call('aether_worker_run', { prompt: 'reload-worker', waitMs: 5000 })),
   );

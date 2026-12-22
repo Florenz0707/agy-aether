@@ -101,6 +101,8 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'partitions:prismStatus', id: 16 },
     { method: 'partitions:migratePrism', id: 17 },
     { method: 'partitions:importPrismJson', id: 18, params: { content: '{"groups":[]}' } },
+    { method: 'subagents:listWorkers', id: 20 },
+    { method: 'subagents:cancelWorker', id: 21, params: { sessionId: 'worker-1' } },
   ];
   for (const call of calls) assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
 });
@@ -508,6 +510,62 @@ test('subagent RPC requests and responses enforce exact public and private field
     { ...wakeup, preToolHookConfigured: undefined },
   ])
     assert.equal(isRpcResult('subagents:wakeupStatus', invalid), false);
+});
+
+test('worker RPCs and updates validate exact fields and accept legacy summaries', () => {
+  const legacy = {
+    id: 'worker-1',
+    kind: 'codex',
+    target: 'codex::default',
+    status: 'running',
+    permission: 'read-only',
+    createdAt: 100,
+    finishedAt: null,
+  };
+  const current = {
+    ...legacy,
+    runId: 'run-1',
+    batchId: 'batch-1',
+    role: '审查',
+    heartbeatAt: 115,
+    lastActivity: '正在读取文件',
+    timeoutMs: 5_000,
+    elapsedMs: 20,
+    alive: true,
+  };
+  const event = { event: 'subagents:workersUpdated', data: [current] };
+  assert.deepEqual(decodePushEvent(event), event);
+  assert.equal(isRpcResult('subagents:listWorkers', [legacy]), true);
+  assert.equal(isRpcResult('subagents:listWorkers', [current, current]), false);
+  assert.equal(isRpcResult('subagents:cancelWorker', null), true);
+  assert.equal(
+    isRpcResult('subagents:cancelWorker', { ...current, status: 'aborted', finishedAt: 120 }),
+    true,
+  );
+  for (const fields of [
+    { id: '../worker' },
+    { childPid: 123 },
+    { status: 'stopped' },
+    { heartbeatAt: null },
+    { elapsedMs: -1 },
+    { timeoutMs: 0 },
+    { alive: 'true' },
+    { lastActivity: undefined },
+    { lastActivity: 'two\nlines' },
+    { lastActivity: 'x'.repeat(161) },
+  ]) {
+    const invalid = { ...current, ...fields };
+    assert.equal(isRpcResult('subagents:listWorkers', [invalid]), false);
+    assert.equal(isRpcResult('subagents:cancelWorker', invalid), false);
+    assert.equal(decodePushEvent({ ...event, data: [invalid] }), null);
+  }
+  for (const params of [undefined, null, {}, { sessionId: '..' }, { sessionId: 'x', pid: 1 }]) {
+    assert.equal(
+      decodeRequest(JSON.stringify({ id: 1, method: 'subagents:cancelWorker', params })),
+      null,
+    );
+  }
+  assert.equal(decodeRequest('{"id":1,"method":"subagents:listWorkers","params":{}}'), null);
 });
 
 test('target parsing preserves model IDs and clamps permissions consistently', async () => {
