@@ -868,7 +868,7 @@ export function createTelemetryUi(
       details.style.bottom = `${win.innerHeight - anchor.top + 8}px`;
     }
 
-    function setOpen(open: boolean, fromWorker = false) {
+    function setOpen(open: boolean | string, fromWorker = false) {
       if (open === !details.hidden) return;
       tooltip.hide();
       details.hidden = !open;
