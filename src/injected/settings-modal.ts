@@ -27,6 +27,7 @@ import { createSettingsMascotPreview } from './settings-mascot-preview.ts';
 import { resetMascotPositions } from './mascot-position.ts';
 import { collectUiDiagnostics } from './file-context-menu.ts';
 import { createSettingsPreviews } from './settings-previews.ts';
+import { quotaThemeColors, readableQuotaColor } from './telemetry-ui.ts';
 import { findTitlebar, findTitlebarActions, visibleTitlebarButtons } from './selectors.ts';
 
 import {
@@ -38,6 +39,7 @@ import {
   createFieldError,
   createInput,
   createPopConfirm,
+  createProgressBar,
   createSegmented,
   createSelect,
   createSlider,
@@ -234,6 +236,20 @@ const dialogCss = `
   inline-size: 16px; block-size: 16px; border-radius: 4px;
   border: 1px solid var(--aether-ui-border); background: var(--aether-ui-card);
 }
+.aether-settings-quota-color { position: relative; }
+.aether-settings-quota-color input[type='color'] {
+  position: absolute; inset-inline-start: 0; inset-block-end: 0;
+  inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none;
+}
+[data-aether-ui='quota-palette-preview'] {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px;
+  padding: 8px; border: 1px solid var(--aether-ui-border); border-radius: 8px;
+  font: 11px/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+[data-aether-ui='quota-palette-preview'] > div { display: grid; gap: 4px; }
+[data-aether-ui='quota-palette-preview'] strong { font-weight: 600; color: var(--quota-number); }
+[data-aether-ui='quota-palette-preview'] .aether-progress-fill { background: var(--quota-fill); }
+[data-aether-ui='default-target-error'] { flex-basis: 100%; }
 .aether-settings-status {
   min-height: 34px; padding: 8px 20px; border-top: 1px solid var(--aether-ui-border);
   background: color-mix(in srgb, var(--aether-ui-bg) 95%, var(--aether-ui-muted));
@@ -584,6 +600,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       readInput: () => T | undefined,
       writeInput: (value: T) => void,
       patch: (value: T) => ConfigPatch,
+      reportError = (message: string) => report(message, 'error'),
     ) {
       let rendered = readConfig(state.config);
       let request = 0;
@@ -622,7 +639,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           .catch(() => {
             if (!signal.aborted && id === request) {
               if (readInput() === value) render(readConfig(state.config));
-              report('无法保存设置。', 'error');
+              reportError('无法保存设置。');
             }
           });
       }
@@ -1057,11 +1074,16 @@ export function createSettingsModal(doc: Document): RendererModule {
         ['warning', '预警'],
         ['critical', '告急'],
       ] as const;
+      const preview = element('div');
+      preview.setAttribute('data-aether-ui', 'quota-palette-preview');
+      preview.setAttribute('role', 'group');
+      preview.setAttribute('aria-label', '配额色阶预览');
       const limits = thresholds.map(([key, label]) => {
         const input = createInput(doc, {
           ariaLabel: `${label}阈值（%）`,
           value: String(rendered.quotaThresholds[key]),
           signal,
+          onChange: () => renderPreview(),
         });
         input.element.setAttribute('inputmode', 'numeric');
         input.element.setAttribute('aria-describedby', error.element.id);
@@ -1069,39 +1091,164 @@ export function createSettingsModal(doc: Document): RendererModule {
         return { key, label, input };
       });
       const palette = colors.map(([key, label]) => {
+        const controls = element('div', '', 'aether-settings-actions aether-settings-quota-color');
         const swatch = element('span', '', 'aether-settings-color-swatch');
         swatch.setAttribute('data-aether-ui', 'quota-color-preview');
         swatch.setAttribute('aria-hidden', 'true');
-        const preview = (value: string) => {
-          swatch.style.background = normalizeHexColor(value);
-        };
-        const value = rendered.quotaColors[key];
+        const picker = element('input');
+        picker.type = 'color';
+        picker.tabIndex = -1;
+        picker.setAttribute('aria-hidden', 'true');
+        picker.setAttribute('data-aether-ui', 'quota-color-picker');
+        const themeLabel = element('span', '默认主题色', 'aether-settings-meta');
         const input = createInput(doc, {
           ariaLabel: `${label}颜色`,
           placeholder: '跟随主题',
-          value,
+          value: rendered.quotaColors[key],
           signal,
-          onChange: preview,
+          onChange: () => renderPreview(),
         });
+        const choose = createButton(doc, {
+          ariaLabel: `选择${label}颜色`,
+          icon: swatch,
+          variant: 'ghost',
+          size: 'icon',
+          signal,
+          onClick() {
+            if (picker.showPicker) picker.showPicker();
+            else picker.click();
+          },
+        });
+        const clear = createButton(doc, {
+          ariaLabel: `清空${label}颜色，恢复默认主题色`,
+          label: '×',
+          variant: 'ghost',
+          size: 'icon',
+          signal,
+          onClick: () => setColor(''),
+        });
+        function setColor(value: string) {
+          input.setValue(value);
+          renderPreview();
+        }
+        picker.addEventListener('input', () => setColor(picker.value), { signal });
+        picker.addEventListener('change', () => setColor(picker.value), { signal });
         input.element.setAttribute('aria-describedby', error.element.id);
-        preview(value);
-        card.append(row(`${label}颜色`, input.element, { trailing: swatch }));
-        return { key, label, input, preview };
+        controls.append(choose.element, picker, clear.element, themeLabel);
+        card.append(row(`${label}颜色`, input.element, { trailing: controls }));
+
+        const sample = element('div');
+        sample.setAttribute('data-tone', key);
+        const range = element('span');
+        const number = element('strong');
+        const bar = createProgressBar(doc, { ariaLabel: `${label}剩余配额示例` });
+        sample.append(range, number, bar.element);
+        preview.append(sample);
+        return {
+          key,
+          label,
+          input,
+          swatch,
+          picker,
+          choose,
+          clear,
+          themeLabel,
+          sample,
+          range,
+          number,
+          bar,
+        };
       });
       card.prepend(heading);
+      card.append(preview);
+
+      function renderPreview() {
+        const draft = { ...rendered.quotaThresholds };
+        for (const { key, input } of limits) {
+          const value = input.getValue().trim();
+          draft[key] = /^\d{1,3}$/.test(value) ? Number(value) : NaN;
+        }
+        const { critical, warning, healthy } = draft;
+        const valid = critical >= 0 && critical < warning && warning < healthy && healthy <= 100;
+        const ranges = {
+          healthy: [healthy, 100],
+          normal: [warning, healthy - 1],
+          warning: [critical + 1, warning - 1],
+          critical: [0, critical],
+        } as const;
+        for (const {
+          key,
+          label,
+          input,
+          swatch,
+          picker,
+          clear,
+          themeLabel,
+          sample,
+          range,
+          number,
+          bar,
+        } of palette) {
+          const value = input.getValue().trim();
+          const color = normalizeHexColor(value);
+          swatch.style.background = color || quotaThemeColors[key];
+          if (color) picker.value = color;
+          else {
+            const rgb = doc.defaultView
+              ?.getComputedStyle?.(swatch)
+              .backgroundColor?.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
+            if (rgb)
+              picker.value =
+                '#' +
+                rgb
+                  .slice(1)
+                  .map((part) => Number(part).toString(16).padStart(2, '0'))
+                  .join('');
+          }
+          themeLabel.hidden = value !== '';
+          clear.element.hidden = value === '';
+          const fill = color ? readableQuotaColor(color) : quotaThemeColors[key];
+          sample.style.setProperty('--quota-fill', fill);
+          sample.style.setProperty(
+            '--quota-number',
+            rendered.indicatorTone === 'muted' && key !== 'critical'
+              ? 'var(--aether-ui-muted)'
+              : fill,
+          );
+          const [min, max] = ranges[key];
+          const hasRange = valid && min <= max;
+          const bounds = !valid
+            ? '—'
+            : !hasRange
+              ? '无整数档位'
+              : key === 'healthy'
+                ? `≥${min}%`
+                : key === 'critical'
+                  ? `≤${max}%`
+                  : min === max
+                    ? `${min}%`
+                    : `${min}–${max}%`;
+          range.textContent = `${label} ${bounds}`;
+          number.textContent = hasRange
+            ? formatPercent((key === 'healthy' ? min : max) / 100)
+            : '—';
+          bar.setValue(hasRange ? (key === 'healthy' ? min : max) : 0);
+          bar.element.hidden = !hasRange;
+        }
+      }
+      renderPreview();
 
       function sync(next: AetherConfig['telemetry'], force = false) {
         for (const { key, input } of limits) {
           if (force || input.getValue() === String(rendered.quotaThresholds[key]))
             input.setValue(String(next.quotaThresholds[key]));
         }
-        for (const { key, input, preview } of palette) {
-          if (force || input.getValue() === rendered.quotaColors[key]) {
+        for (const { key, input } of palette) {
+          if (force || input.getValue() === rendered.quotaColors[key])
             input.setValue(next.quotaColors[key]);
-            preview(next.quotaColors[key]);
-          }
         }
         rendered = next;
+        renderPreview();
       }
       updateConfig.push((config) => sync(config.telemetry));
 
@@ -1113,6 +1260,11 @@ export function createSettingsModal(doc: Document): RendererModule {
         apply.setLoading(true);
         reset.setDisabled(true);
         for (const { input } of [...limits, ...palette]) input.setDisabled(true);
+        for (const { choose, clear, picker } of palette) {
+          choose.setDisabled(true);
+          clear.setDisabled(true);
+          picker.disabled = true;
+        }
         try {
           const config = await bridge.call('config:patch', { telemetry: patch });
           if (!signal.aborted) sync(rendered === before ? config.telemetry : rendered, true);
@@ -1123,6 +1275,11 @@ export function createSettingsModal(doc: Document): RendererModule {
           apply.setLoading(false);
           reset.setDisabled(false);
           for (const { input } of [...limits, ...palette]) input.setDisabled(false);
+          for (const { choose, clear, picker } of palette) {
+            choose.setDisabled(false);
+            clear.setDisabled(false);
+            picker.disabled = false;
+          }
         }
       }
 
@@ -1536,27 +1693,27 @@ export function createSettingsModal(doc: Document): RendererModule {
       resetGroup,
     );
 
-    const { element: targetInput } = createInput(doc, { ariaLabel: '默认目标', signal });
     const subagentSettings = createSubagentSettings({
       doc,
       bridge,
       signal,
       report,
       confirmAction,
-      targetInput,
       writeTarget: (value) => saveTarget(value),
     });
-    const targetRow = row('默认目标', targetInput, { trailing: subagentSettings.selector });
+    const { target, targetError, setTargetError } = subagentSettings;
+    targetError.setAttribute('data-aether-ui', 'default-target-error');
+    const targetRow = row('默认目标', target.element, { trailing: targetError });
     const saveTarget = bind(
-      (config) => config.subagents.defaultTarget,
-      () => targetInput.value.trim(),
+      (config) => (config.subagents.defaultTarget === 'auto' ? '' : config.subagents.defaultTarget),
+      () => target.getValue(),
       (value) => {
-        targetInput.value = value;
-        subagentSettings.syncSelector();
+        target.setValue(value);
+        setTargetError();
       },
       (defaultTarget) => ({ subagents: { defaultTarget } }),
+      setTargetError,
     );
-    targetInput.addEventListener('change', () => saveTarget(targetInput.value.trim()), { signal });
     const effortRow = select(
       '默认推理强度',
       (config) => config.subagents.defaultEffort,

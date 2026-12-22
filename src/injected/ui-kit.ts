@@ -864,6 +864,7 @@ export interface ComboboxOptions extends ValueOptions<string> {
   options: readonly UiOption[];
   placeholder?: string;
   clearLabel?: string;
+  onCommit?: (value: string) => void;
 }
 
 export function createCombobox(doc: Document, options: ComboboxOptions) {
@@ -882,6 +883,7 @@ export function createCombobox(doc: Document, options: ComboboxOptions) {
 
   let entries = options.options;
   let value = '';
+  let editing = false;
   const popup = createListbox(doc, {
     element,
     anchor: input,
@@ -891,7 +893,7 @@ export function createCombobox(doc: Document, options: ComboboxOptions) {
   function refresh(open = false) {
     clear.hidden = value === '';
     clear.disabled = input.disabled;
-    const query = value.trim().toLowerCase();
+    const query = options.onCommit && !editing ? '' : value.trim().toLowerCase();
     popup.update(
       entries.filter(
         ({ label, value: candidate }) =>
@@ -902,6 +904,7 @@ export function createCombobox(doc: Document, options: ComboboxOptions) {
     if (open) popup.open(value);
   }
   function setValue(next: string) {
+    editing = false;
     input.value = next;
     value = input.value;
     refresh();
@@ -910,12 +913,14 @@ export function createCombobox(doc: Document, options: ComboboxOptions) {
     const previous = value;
     setValue(next);
     if (value !== previous) options.onChange?.(value);
+    options.onCommit?.(value);
   }
   input.addEventListener(
     'input',
     (event) => {
       if (input.disabled || (event as InputEvent).isComposing) return;
       const previous = value;
+      editing = true;
       value = input.value;
       refresh(true);
       if (value !== previous) options.onChange?.(value);
@@ -923,7 +928,37 @@ export function createCombobox(doc: Document, options: ComboboxOptions) {
     options,
   );
   input.addEventListener('click', () => popup.open(value), options);
-  input.addEventListener('keydown', (event) => popup.handleKey(event, value, true), options);
+  input.addEventListener(
+    'change',
+    () => {
+      if (editing && options.onCommit) changeValue(input.value);
+    },
+    options,
+  );
+  input.addEventListener(
+    'keydown',
+    (event) => {
+      popup.handleKey(event, value, true);
+      if (
+        event.key === 'Enter' &&
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        editing &&
+        options.onCommit
+      ) {
+        event.preventDefault();
+        changeValue(input.value);
+      }
+    },
+    options,
+  );
+  clear.addEventListener(
+    'mousedown',
+    (event) => {
+      if (options.onCommit) event.preventDefault();
+    },
+    options,
+  );
   clear.addEventListener(
     'click',
     () => {
@@ -937,6 +972,7 @@ export function createCombobox(doc: Document, options: ComboboxOptions) {
   setValue(options.value ?? '');
   return {
     element,
+    input,
     getValue: () => value,
     setValue,
     setOptions(next: readonly UiOption[]) {
