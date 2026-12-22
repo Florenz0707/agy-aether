@@ -3,6 +3,7 @@ import {
   clampPermission,
   isSafeModel,
   redactSensitiveText,
+  sanitizeWorkerActivity,
   type CliBackendStatus,
   type ReasoningEffort,
   type SubagentPermission,
@@ -28,6 +29,7 @@ export interface CliRunOptions extends CliBackendOptions {
   idleTimeoutMs?: number;
   signal?: AbortSignal;
   onSpawn?: (pid: number) => void;
+  onActivity?: (summary: string) => void;
 }
 
 export interface CliRunResult {
@@ -102,8 +104,49 @@ export function sensitiveCliEnvironment(env: NodeJS.ProcessEnv) {
   return secrets;
 }
 
-function redactCli(text: string, env: NodeJS.ProcessEnv) {
-  return redactSensitiveText(text, sensitiveCliEnvironment(env));
+function redactCli(text: string, env: NodeJS.ProcessEnv, activity = false) {
+  const secrets = sensitiveCliEnvironment(env);
+  return activity ? sanitizeWorkerActivity(text, secrets) : redactSensitiveText(text, secrets);
+}
+
+const ACTIVITY_LABELS = new Map([
+  ['thread.started', '会话已启动'],
+  ['turn.started', '处理任务中'],
+  ['item.started', '开始执行步骤'],
+  ['item.updated', '正在执行步骤'],
+  ['item.completed', '完成一个步骤'],
+  ['turn.completed', '任务输出已完成'],
+  ['turn.failed', '任务执行失败'],
+  ['system', '会话已启动'],
+  ['assistant', '生成响应中'],
+  ['user', '收到工具结果'],
+  ['result', '已收到任务结果'],
+  ['error', '后端报告错误'],
+]);
+
+function streamActivity(env: NodeJS.ProcessEnv, onActivity: (summary: string) => void) {
+  const pending: Record<'stdout' | 'stderr', string | null> = { stdout: '', stderr: '' };
+  return (chunk: string, stream: 'stdout' | 'stderr') => {
+    let newest = '';
+    const lines = chunk.split('\n');
+    for (const [index, line] of lines.entries()) {
+      const previous = pending[stream];
+      const complete = index < lines.length - 1;
+      const value =
+        previous === null || previous.length + line.length > 64 * 1024 ? null : previous + line;
+      pending[stream] = complete ? '' : value;
+      if (!complete || !value?.trim()) continue;
+      const event = cliEvents(value)[0];
+      const label = event
+        ? (ACTIVITY_LABELS.get(String(event.type)) ?? '收到后端进展')
+        : /^[\s]*[{[]/.test(value)
+          ? '收到后端输出'
+          : value;
+      const safe = redactCli(label, env, true);
+      if (safe) newest = safe;
+    }
+    if (newest) onActivity(newest);
+  };
 }
 
 export async function detectCli(
@@ -163,6 +206,7 @@ export async function invokeCli(
     idleTimeoutMs: options.idleTimeoutMs ?? 120_000,
     maxOutputBytes: 2 * 1024 * 1024,
     onSpawn: options.onSpawn,
+    onOutput: options.onActivity ? streamActivity(env, options.onActivity) : undefined,
   });
   if (result.status !== 'exited') throw new Error(kind + ' CLI ' + result.status);
   if (result.code !== 0)

@@ -22,6 +22,7 @@ import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
 import { createBranchService } from '../core/branch-service.ts';
 import { createWorkspaceActions } from '../core/workspace-actions.ts';
+import { createWorkersMonitor } from '../core/workers-monitor.ts';
 import { DEFAULT_CONFIG, sanitizeConfig, type AetherConfig } from '../shared/config.ts';
 import { VERSION, type PushEvent, type RpcRequest } from '../shared/protocol.ts';
 import type { QuotaSnapshot, TelemetrySnapshot } from '../shared/telemetry.ts';
@@ -192,6 +193,16 @@ export function startSidecar(
       },
     });
     stops.push(config.close);
+    const workers = createWorkersMonitor(paths, {
+      onUpdate(data) {
+        if (!stopped) push({ event: 'subagents:workersUpdated', data });
+      },
+      onNotice(data) {
+        if (!stopped && config.get().enabled) push({ event: 'runtime:notice', data });
+      },
+      onError: report('External workers'),
+    });
+    stops.push(workers.close);
     const assets = createAssetsStore(paths.dataDir);
     const mascots = createMascotsStore(paths.mascotsDir);
     stops.push(mascots.close);
@@ -364,6 +375,10 @@ export function startSidecar(
           return partitions.importPrismJson(request.params.content);
         case 'subagents:listProviders':
           return providers.list();
+        case 'subagents:listWorkers':
+          return workers.listWorkers();
+        case 'subagents:cancelWorker':
+          return workers.cancelWorker(request.params.sessionId);
         case 'subagents:saveProvider':
           return providers.save(request.params);
         case 'subagents:deleteProvider':

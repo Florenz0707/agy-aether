@@ -66,7 +66,8 @@ src/
 │   ├── quota-client.ts      # 宿主配额上报持久化 + 本地 LS Connect RPC 兜底
 │   ├── branch-service.ts    # 会话已完成轮次索引解析与分支步骤映射
 │   ├── keychain.ts          # macOS Keychain 密钥存取（stdin 写入，降级 0600 文件）
-│   └── providers-store.ts   # Direct-API 供应商元数据管理、回滚与脱敏导出
+│   ├── providers-store.ts   # Direct-API 供应商元数据管理、回滚与脱敏导出
+│   └── workers-monitor.ts   # 外部任务目录巡检、异常终态收敛与进程组取消
 ├── cdp/             # L2：CDP 传输与宿主接管（依赖 shared + core）
 │   ├── port-discovery.ts    # DevToolsActivePort 探测与健康检查
 │   ├── cdp-client.ts        # 轻量原生 WebSocket CDP 客户端（Node 22+ 内置 WebSocket）
@@ -96,7 +97,7 @@ src/
 │   ├── mascot-position.ts   # 桌宠水平停靠定位与 localStorage 持久化
 │   └── mascot-rig.ts        # 输入框上方像素桌宠引擎（4 角色、单/双宠、状态机、拖拽）
 ├── mcp/             # L2：外部子智能体（依赖 shared + core）
-│   ├── server.ts            # stdio JSON-RPC 2.0 MCP Server（4 个外部子智能体工具）
+│   ├── server.ts            # stdio JSON-RPC 2.0 MCP Server（5 个外部子智能体工具）
 │   ├── worker-manager.ts    # 异步 Worker 生命周期、并发等待、token 用量与结果汇总
 │   ├── diagnostics.ts      # MCP 服务及 Worker 的脱敏限量诊断日志
 │   ├── providers/           # Codex CLI / Claude Code CLI / Direct-API 适配器与工具沙箱

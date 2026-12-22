@@ -8,6 +8,7 @@ import type { RendererState } from '../src/injected/index.ts';
 import { aggregateTurnTools, createTelemetryUi } from '../src/injected/telemetry-ui.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { BINDING, decodeRequest, type RpcRequest } from '../src/shared/protocol.ts';
+import type { WorkerSummary } from '../src/shared/subagents.ts';
 import {
   EMPTY_QUOTA,
   type QuotaSnapshot,
@@ -157,7 +158,7 @@ function fixture() {
           return EMPTY_QUOTA;
         },
       }),
-    reply(request: RpcRequest, value: TelemetrySnapshot | null) {
+    reply(request: RpcRequest, value: TelemetrySnapshot | WorkerSummary | null) {
       bridge.handleDownstream({ id: request.id, ok: true, result: value });
     },
     reject(request: RpcRequest) {
@@ -176,6 +177,146 @@ function fixture() {
 const footer = "[data-aether-ui='turn-metrics']";
 const timing = "[data-aether-ui='turn-timing']";
 const toolList = "[data-aether-ui='turn-timing-list']";
+const workerTrigger = "[data-aether-ui='telemetry-workers-trigger']";
+const workerCard = "[data-aether-ui='telemetry-workers']";
+
+function worker(overrides: Partial<WorkerSummary> = {}): WorkerSummary {
+  return {
+    id: 'worker-1',
+    role: '审校',
+    kind: 'codex',
+    target: 'codex',
+    status: 'running',
+    permission: 'read-only',
+    createdAt: 0,
+    finishedAt: null,
+    heartbeatAt: 9_000,
+    elapsedMs: 10_000,
+    timeoutMs: 120_000,
+    alive: true,
+    lastActivity: '正在检查配置 [REDACTED]',
+    ...overrides,
+  };
+}
+
+test('renders only live workers and runs the worker clock only when visible and focused', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 10_000 });
+  const start = t.mock.method(globalThis, 'setInterval');
+  const stop = t.mock.method(globalThis, 'clearInterval');
+  const f = fixture();
+  t.after(f.close);
+  f.attach();
+  f.mount();
+  const baseline = start.mock.callCount();
+  const badge = () => f.doc.querySelector(workerTrigger);
+  const active = worker();
+  function lastTimer() {
+    const handle = start.mock.calls.at(-1)?.result;
+    assert.notEqual(handle, undefined);
+    return handle;
+  }
+  const stopped = (handle: unknown) =>
+    stop.mock.calls.some(({ arguments: [cleared] }) => cleared === handle);
+
+  f.ui.update({ ...f.state, workers: [{ ...active, status: 'failed' }] });
+  assert.equal(badge(), null);
+  assert.equal(start.mock.callCount(), baseline);
+  f.ui.update({ ...f.state, workers: [active] });
+  assert.equal(badge()?.innerText, 'Codex 运行中 · 10 秒');
+  assert.equal(start.mock.callCount(), baseline + 1);
+  t.mock.timers.tick(1_000);
+  assert.equal(badge()?.innerText, 'Codex 运行中 · 11 秒');
+  const beforeBlur = lastTimer();
+  f.setFocus(false);
+  assert.equal(badge(), null);
+  assert.equal(stopped(beforeBlur), true);
+  t.mock.timers.tick(2_000);
+  f.setFocus(true);
+  assert.equal(badge()?.innerText, 'Codex 运行中 · 13 秒');
+  const beforeHide = lastTimer();
+  f.setHidden(true);
+  assert.equal(badge(), null);
+  assert.equal(stopped(beforeHide), true);
+  f.ui.update({ ...f.state, workers: [active, worker({ id: 'worker-2', kind: 'claude' })] });
+  assert.equal(start.mock.callCount(), baseline + 2);
+  f.setHidden(false);
+  assert.equal(badge()?.innerText, '2 个外部任务运行中 · 13 秒');
+  const beforeFinished = lastTimer();
+  f.ui.update({ ...f.state, workers: [{ ...active, status: 'completed' }] });
+  assert.equal(badge(), null);
+  assert.equal(stopped(beforeFinished), true);
+  f.ui.update({ ...f.state, workers: [active] });
+  const beforeUnmount = lastTimer();
+  f.ui.unmount();
+  assert.equal(badge(), null);
+  assert.equal(stopped(beforeUnmount), true);
+});
+
+test('shows worker details and confirms cancel without replacing the open confirmation on updates', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 10_000 });
+  const f = fixture();
+  t.after(f.close);
+  f.attach();
+  f.mount();
+  const active = worker();
+  f.ui.update({ ...f.state, workers: [active] });
+  const badge = f.doc.querySelector(workerTrigger);
+  assert.ok(badge);
+  badge.click();
+  const details = f.popover();
+  const card = details?.querySelector(workerCard);
+  assert.ok(card);
+  assert.equal(details?.children[1], card);
+  assert.equal(badge.getAttribute('aria-expanded'), 'true');
+  assert.match(card.innerText, /外部子智能体审校 · Codex/);
+  assert.match(card.innerText, /已运行 10 秒 \/ 超时上限 2 分 0 秒/);
+  assert.match(card.innerText, /正在检查配置 \[REDACTED\]/);
+  const cancel = card.querySelector('button');
+  assert.ok(cancel);
+  cancel.click();
+  const confirmation = card.querySelector('.aether-popconfirm');
+  assert.ok(confirmation);
+  assert.equal(
+    f.requests.some(({ method }) => method === 'subagents:cancelWorker'),
+    false,
+  );
+  t.mock.timers.tick(1_000);
+  f.ui.update({ ...f.state, workers: [{ ...active, lastActivity: '已检查配置' }] });
+  assert.equal(card.querySelector('.aether-popconfirm'), confirmation);
+  assert.match(card.innerText, /已运行 11 秒/);
+  assert.match(card.innerText, /已检查配置/);
+  const confirm = confirmation.querySelector('button[data-variant="danger"]');
+  assert.ok(confirm);
+  confirm.click();
+  const request = f.requests.at(-1);
+  assert.equal(request?.method, 'subagents:cancelWorker');
+  assert.deepEqual(request.params, { sessionId: active.id });
+  assert.equal(confirm.getAttribute('data-loading'), 'true');
+  f.reply(request, null);
+  await flush();
+  assert.match(confirmation.innerText, /操作失败，请重试/);
+  assert.equal(cancel.disabled, false);
+  const resumed = { ...active, runId: 'worker-1-run-2', createdAt: Date.now() };
+  f.ui.update({ ...f.state, workers: [resumed] });
+  assert.equal(card.querySelector('.aether-popconfirm'), null);
+  const resumedCancel = card.querySelector('button');
+  assert.ok(resumedCancel && resumedCancel !== cancel);
+  resumedCancel.click();
+  const resumedConfirmation = card.querySelector('.aether-popconfirm');
+  assert.ok(resumedConfirmation);
+  const resumedConfirm = resumedConfirmation.querySelector('button[data-variant="danger"]');
+  assert.ok(resumedConfirm);
+  resumedConfirm.click();
+  const resumedRequest = f.requests.at(-1);
+  assert.equal(resumedRequest?.method, 'subagents:cancelWorker');
+  const aborted = { ...resumed, status: 'aborted', finishedAt: Date.now(), alive: false } as const;
+  f.reply(resumedRequest, aborted);
+  await flush();
+  assert.equal(card.querySelector('.aether-popconfirm'), null);
+  f.ui.update({ ...f.state, workers: [aborted] });
+  assert.equal(f.doc.querySelector(workerTrigger), null);
+  assert.equal(f.doc.querySelector(workerCard), null);
+});
 
 function toolCall(name: string, durationMs: number | null): TurnToolCall {
   return { name, status: 'done', durationMs, summary: null };
@@ -1252,6 +1393,8 @@ test('renderer reactivation restores shared telemetry from RPC across reload and
     host.__aether?.dispatch({ id: request.id, ok: true, result });
   }
   const activations = () => requests.filter(({ method }) => method === 'telemetry:setActive');
+  const workerRequests = () => requests.filter(({ method }) => method === 'subagents:listWorkers');
+  const badge = () => dom.doc.querySelector(workerTrigger);
   const footer = () => dom.doc.querySelector('[data-aether-ui="turn-metrics"]');
   const start = () =>
     runInNewContext(code, {
@@ -1274,6 +1417,13 @@ test('renderer reactivation restores shared telemetry from RPC across reload and
   await flush();
   const initial = activations()[0];
   assert.deepEqual(initial?.params, { conversationId: 'chat-a' });
+  const initialWorkers = workerRequests()[0];
+  assert.ok(initialWorkers);
+  reply(initialWorkers, [worker()]);
+  await flush();
+  assert.match(badge()?.innerText ?? '', /Codex 运行中/);
+  host.__aether?.dispatch({ event: 'subagents:workersUpdated', data: [] });
+  assert.equal(badge(), null);
   assert.equal(footer(), null);
   reply(initial!, snapshot);
   await flush();
@@ -1283,6 +1433,16 @@ test('renderer reactivation restores shared telemetry from RPC across reload and
   await flush();
   assert.equal(footer(), null);
   assert.equal(activations().length, 2);
+  assert.equal(workerRequests().length, 2);
+  const reloadedWorkers = workerRequests()[1];
+  assert.ok(reloadedWorkers);
+  host.__aether?.dispatch({
+    event: 'subagents:workersUpdated',
+    data: [worker({ kind: 'claude' })],
+  });
+  reply(reloadedWorkers, []);
+  await flush();
+  assert.match(badge()?.innerText ?? '', /Claude 运行中/);
   const reloaded = activations()[1];
   assert.deepEqual(reloaded?.params, { conversationId: 'chat-a' });
   reply(reloaded!, snapshot);

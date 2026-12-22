@@ -141,6 +141,139 @@ test('transcript aggregates context, tool usage, sessions and individual turns',
   assert.equal(await reader.read(session), snapshot);
 });
 
+function toolResult(step_index: number, value: unknown) {
+  return {
+    type: 'GENERIC',
+    step_index,
+    content:
+      'Created At: 2026-12-21T08:00:00Z\nCompleted At: 2026-12-21T08:00:34Z\nDuration: 34s\n' +
+      JSON.stringify(value, null, 2),
+  };
+}
+
+test('transcript counts a wrapped MCP call with a prefixed GENERIC result', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    line(
+      planner(1, {
+        tool_calls: [{ name: 'call_mcp_tool', args: { ToolName: '"aether_worker_run"' } }],
+      }),
+    ) +
+      line(
+        toolResult(2, {
+          runId: 'run-1',
+          kind: 'codex',
+          target: 'codex::gpt-6.2-sol',
+          output: 'A quote " and brace } in the output.',
+          usage: {
+            inputTokens: 19679,
+            outputTokens: 15,
+            cachedInputTokens: 11264,
+            totalTokens: 19694,
+          },
+        }),
+      ),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.equal(snapshot?.turns[0]?.subagentTokens, 19694);
+  assert.equal(snapshot?.turns[0]?.totalTokens, 170);
+});
+
+test('transcript counts ask and wait usage and deduplicates worker runs across turns', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const worker = {
+    runId: 'worker-1',
+    kind: 'codex',
+    target: 'codex::gpt-6.2-sol',
+    usage: { totalTokens: 21 },
+  };
+  const otherWorker = {
+    runId: 'worker-2',
+    kind: 'direct-api',
+    target: 'direct-api::model',
+    usage: { inputTokens: 28, outputTokens: 4, cachedInputTokens: 10 },
+  };
+  const ask = {
+    kind: 'claude',
+    target: 'claude::sonnet',
+    usage: { totalTokens: 15 },
+  };
+  writeFileSync(
+    path,
+    [
+      planner(1, {
+        tool_calls: [
+          { name: 'mcp_aether_aether_worker_run', result: worker },
+          { name: 'aether_ask', output: JSON.stringify(ask) + '\ntrailing metadata' },
+          { name: 'aether_wait_workers' },
+        ],
+      }),
+      toolResult(2, { workers: [worker, otherWorker] }),
+      { type: 'USER_INPUT', step_index: 3 },
+      planner(4, {
+        tool_calls: [
+          {
+            function: {
+              name: 'call_mcp_tool',
+              arguments: JSON.stringify({ ToolName: 'external_wait_workers' }),
+            },
+          },
+        ],
+      }),
+      toolResult(5, {
+        workers: [worker, otherWorker, { ...otherWorker, runId: 'worker-3' }],
+      }),
+      planner(6, { tool_calls: [{ name: 'aether_wait_workers' }] }),
+      toolResult(7, { workers: [worker, otherWorker] }),
+      toolResult(8, ask),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.deepEqual(
+    snapshot?.turns.map((turn) => turn.subagentTokens),
+    [68, 32],
+  );
+});
+
+test('transcript ignores read_file JSON and clears pending external calls at a new turn', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const usage = { totalTokens: 1000 };
+  const worker = { kind: 'codex', target: 'codex::gpt-6.2-sol', usage };
+  writeFileSync(
+    path,
+    [
+      planner(1, { tool_calls: [{ name: 'read_file' }] }),
+      toolResult(2, worker),
+      planner(3, {
+        tool_calls: [{ name: 'external_ask' }, { name: 'read_file' }],
+      }),
+      toolResult(4, { usage }),
+      toolResult(5, { ...worker, kind: 'unknown' }),
+      toolResult(6, { ...worker, usage: { totalTokens: 17 } }),
+      planner(7, { tool_calls: [{ name: 'aether_worker_run' }] }),
+      { type: 'USER_INPUT', step_index: 8 },
+      planner(9, { tool_calls: [{ name: 'read_file' }] }),
+      toolResult(10, worker),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.deepEqual(
+    snapshot?.turns.map((turn) => turn.subagentTokens),
+    [17, 0],
+  );
+});
+
 test('transcript consumes only the append, tolerates invalid rows and joins split UTF-8 bytes', async (t) => {
   const root = tempDir(t);
   const path = transcript(root, session);

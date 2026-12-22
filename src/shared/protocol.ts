@@ -3,12 +3,14 @@ import {
   isProviderMetadata,
   isSafeModel,
   isSafeProviderId,
+  SUBAGENT_PERMISSIONS,
   type CliBackendStatus,
   type DirectApiProvider,
   type ProviderTestResult,
   type SaveDirectApiProviderInput,
   type SubagentBackendsSnapshot,
   type WakeupStatus,
+  type WorkerSummary,
 } from './subagents.ts';
 import { isMascotPacksSnapshot, type MascotPacksSnapshot } from './mascot-pack.ts';
 import { sanitizeConfig, type AetherConfig } from './config.ts';
@@ -144,6 +146,8 @@ export interface RpcResults {
   'subagents:testProvider': ProviderTestResult;
   'subagents:detectBackends': SubagentBackendsSnapshot;
   'subagents:wakeupStatus': WakeupStatus;
+  'subagents:listWorkers': WorkerSummary[];
+  'subagents:cancelWorker': WorkerSummary | null;
 }
 
 type Params = {
@@ -159,6 +163,7 @@ type Params = {
   'subagents:saveProvider': SaveDirectApiProviderInput;
   'subagents:deleteProvider': { id: string };
   'subagents:testProvider': { id: string; model?: string };
+  'subagents:cancelWorker': { sessionId: string };
 };
 type Method = keyof RpcResults;
 type Id = string | number;
@@ -178,6 +183,7 @@ export type PushEvent =
   | { event: 'telemetry:updated'; data: TelemetrySnapshot | null }
   | { event: 'quota:updated'; data: QuotaSnapshot }
   | { event: 'partitions:updated'; data: ProjectPartitionsState }
+  | { event: 'subagents:workersUpdated'; data: WorkerSummary[] }
   | {
       event: 'runtime:notice';
       data: { tone: 'info' | 'warning' | 'error' | 'success'; message: string };
@@ -263,6 +269,54 @@ const nonnegative = (value: unknown): value is number =>
 const count = (value: unknown): value is number =>
   nonnegative(value) && Number.isSafeInteger(value);
 const positiveCount = (value: unknown): value is number => count(value) && value > 0;
+
+type WorkerSummaryRequired = Pick<
+  WorkerSummary,
+  'id' | 'kind' | 'target' | 'status' | 'permission' | 'createdAt' | 'finishedAt'
+>;
+
+function isWorkerSummary(value: unknown): value is WorkerSummary {
+  if (!isRecord(value)) return false;
+  const { runId, batchId, role, heartbeatAt, lastActivity, timeoutMs, elapsedMs, alive, ...base } =
+    value;
+  return (
+    fields<WorkerSummaryRequired>(base, {
+      id: isConversationId,
+      kind: (entry) => entry === 'codex' || entry === 'claude' || entry === 'direct-api',
+      target: isString,
+      status: (entry) =>
+        entry === 'queued' ||
+        entry === 'running' ||
+        entry === 'completed' ||
+        entry === 'failed' ||
+        entry === 'aborted' ||
+        entry === 'timeout',
+      permission: (entry) => SUBAGENT_PERMISSIONS.some((permission) => entry === permission),
+      createdAt: count,
+      finishedAt: (entry) => entry === null || count(entry),
+    }) &&
+    (!Object.hasOwn(value, 'runId') || isConversationId(runId)) &&
+    (!Object.hasOwn(value, 'batchId') || isConversationId(batchId)) &&
+    (!Object.hasOwn(value, 'role') || isString(role)) &&
+    (!Object.hasOwn(value, 'heartbeatAt') || count(heartbeatAt)) &&
+    (!Object.hasOwn(value, 'lastActivity') ||
+      (isString(lastActivity) &&
+        lastActivity.length > 0 &&
+        lastActivity.length <= 160 &&
+        !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(lastActivity))) &&
+    (!Object.hasOwn(value, 'timeoutMs') || positiveCount(timeoutMs)) &&
+    (!Object.hasOwn(value, 'elapsedMs') || count(elapsedMs)) &&
+    (!Object.hasOwn(value, 'alive') || isBoolean(alive))
+  );
+}
+
+function isWorkerList(value: unknown): value is WorkerSummary[] {
+  return (
+    arrayOf(value, isWorkerSummary) &&
+    value.length <= 20 &&
+    new Set(value.map(({ id }) => id)).size === value.length
+  );
+}
 
 const editorIds = ['default', 'vscode', 'cursor', 'zed', 'antigravity'];
 const isEditorId = (value: unknown) => isString(value) && editorIds.includes(value);
@@ -587,6 +641,10 @@ export function decodeRequest(payload: string): RpcRequest | null {
       return fields<Params['subagents:deleteProvider']>(params, { id: isSafeProviderId })
         ? { id, method, params }
         : null;
+    case 'subagents:cancelWorker':
+      return fields<Params['subagents:cancelWorker']>(params, { sessionId: isConversationId })
+        ? { id, method, params }
+        : null;
     case 'subagents:testProvider':
       if (
         fields<Required<Params['subagents:testProvider']>>(params, {
@@ -598,6 +656,7 @@ export function decodeRequest(payload: string): RpcRequest | null {
         return { id, method, params };
       return null;
     case 'subagents:listProviders':
+    case 'subagents:listWorkers':
     case 'subagents:detectBackends':
     case 'subagents:wakeupStatus':
     case 'config:get':
@@ -720,6 +779,8 @@ const resultChecks = {
   'partitions:migratePrism': isPrismMigrationResult,
   'partitions:importPrismJson': isPrismMigrationResult,
   'subagents:listProviders': isProviderList,
+  'subagents:listWorkers': isWorkerList,
+  'subagents:cancelWorker': (value) => value === null || isWorkerSummary(value),
   'subagents:saveProvider': isProvider,
   'subagents:deleteProvider': isProviderList,
   'subagents:testProvider': (value) =>
@@ -756,6 +817,7 @@ const eventChecks = {
   'telemetry:updated': isTelemetry,
   'quota:updated': isQuotaSnapshot,
   'partitions:updated': isProjectPartitionsState,
+  'subagents:workersUpdated': isWorkerList,
   'runtime:notice': (value) =>
     fields<Extract<PushEvent, { event: 'runtime:notice' }>['data']>(value, {
       tone: (entry) =>

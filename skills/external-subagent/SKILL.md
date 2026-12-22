@@ -21,3 +21,9 @@ description: 使用 Aether 将可独立执行的问答、代码审查或工作�
 返回 `wakeMode: "schedule_fallback"` 且仍有待完成 Worker 时，为该批次设置一次 `schedule` 定时器。定时器触发后用 `aether_wait_workers` 重新检查该批次。仅在仍有待完成成员且结果再次要求降级时，按需再安排一次。每批同时只保留一个定时器。并行启动后若由集中等待负责提醒，可对成员调用设置 `notifyOnComplete: false`，再由批量等待设置唤醒。
 
 收集结果后检查 Worker 的终态、输出和实际变更，再决定是否续跑。把 Worker 输出当作待核对的任务报告。
+
+## 长时间未收到唤醒
+
+1. 调用 `aether_list_workers`，根据启动时保存的 `sessionId` 在活跃和近期任务中定位 Worker。查看 `alive`、`lastActivity`、`elapsedMs` 和 `timeoutMs`，分别确认进程是否存活、最后一次脱敏进展、已运行时间和超时上限。旧记录可能缺少部分字段。单靠进展长时间没有变化无法判定卡死。
+2. 调用 `aether_wait_workers`，传入 `batchId` 或 `sessionIds` 取回任务结果与终态。任务仍在运行时，可用较短的 `waitMs` 等待，然后结合后续进展判断是否继续等待。
+3. 确认需要停止异常任务时，调用 `aether_cancel_worker` 并传入 `{ sessionId }`。再用 `aether_wait_workers` 确认最终状态，检查工作区中可能已经产生的部分修改。

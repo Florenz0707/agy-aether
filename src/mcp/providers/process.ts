@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { constants, accessSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 const BASE_ENV = [
   'PATH',
@@ -55,6 +56,7 @@ interface ProcessOptions {
   maxOutputBytes: number;
   signal?: AbortSignal | undefined;
   onSpawn?: ((pid: number) => void) | undefined;
+  onOutput?: ((chunk: string, stream: 'stdout' | 'stderr') => void) | undefined;
 }
 
 export interface ProcessResult {
@@ -136,6 +138,8 @@ export function runProcess(
     });
     const stdout = createTail(options.maxOutputBytes);
     const stderr = createTail(options.maxOutputBytes);
+    const stdoutDecoder = options.onOutput ? new StringDecoder('utf8') : undefined;
+    const stderrDecoder = options.onOutput ? new StringDecoder('utf8') : undefined;
     let code: number | null = null;
     let status: ProcessResult['status'] = 'exited';
     let stopping = false;
@@ -179,6 +183,8 @@ export function runProcess(
       options.signal?.removeEventListener('abort', abort);
       child.stdout.off('data', onStdout);
       child.stderr.off('data', onStderr);
+      reportOutput(stdoutDecoder?.end(), 'stdout');
+      reportOutput(stderrDecoder?.end(), 'stderr');
       const out = stdout.finish();
       const err = stderr.finish();
       resolveResult({
@@ -224,11 +230,22 @@ export function runProcess(
     function onStdout(data: Buffer) {
       stdout.append(data);
       activity();
+      reportOutput(stdoutDecoder?.write(data), 'stdout');
     }
 
     function onStderr(data: Buffer) {
       stderr.append(data);
       activity();
+      reportOutput(stderrDecoder?.write(data), 'stderr');
+    }
+
+    function reportOutput(chunk: string | undefined, stream: 'stdout' | 'stderr') {
+      if (!chunk) return;
+      try {
+        options.onOutput?.(chunk, stream);
+      } catch {
+        // Progress reporting must not affect subprocess execution.
+      }
     }
 
     options.signal?.addEventListener('abort', abort, { once: true });

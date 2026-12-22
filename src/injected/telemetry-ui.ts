@@ -1,4 +1,5 @@
 import type { AetherConfig } from '../shared/config.ts';
+import type { WorkerSummary } from '../shared/subagents.ts';
 import {
   formatDuration,
   formatModelShortName,
@@ -39,6 +40,7 @@ import {
 import {
   attachTooltip,
   createButton,
+  createPopConfirm,
   createProgressBar,
   createStackedBar,
   ensureUiKitStyle,
@@ -140,6 +142,16 @@ ${Object.entries(quotaColors)
   display: grid; gap: 8px; min-inline-size: 0; padding: 10px 11px; border-radius: 11px;
   background: var(--aether-ui-card); border: 1px solid var(--aether-telemetry-quiet);
   box-shadow: 0 1px 3px light-dark(#16223e10, #0004);
+}
+.aether-telemetry .aether-telemetry-workers-trigger {
+  min-block-size: 22px; padding: 0 5px; white-space: nowrap;
+  color: var(--aether-ui-muted); font: inherit;
+}
+.aether-telemetry-worker-activity {
+  color: var(--aether-ui-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.aether-telemetry-worker + .aether-telemetry-worker {
+  border-block-start: 1px solid var(--aether-telemetry-quiet); padding-block-start: 8px;
 }
 .aether-telemetry-quota-group, .aether-telemetry-meter { display: grid; gap: 4px; min-inline-size: 0; }
 .aether-telemetry-quota-group + .aether-telemetry-quota-group {
@@ -324,6 +336,8 @@ function summary(turn: TurnMetrics, { turnFooterFields: fields, tokenUnit }: Tel
     .filter(Boolean)
     .join(' · ');
 }
+
+const workerBackendLabels = { codex: 'Codex', claude: 'Claude', 'direct-api': 'Direct API' };
 
 export function createTelemetryUi(
   doc: Document,
@@ -527,6 +541,159 @@ export function createTelemetryUi(
 
     let timer: ReturnType<typeof setInterval> | undefined;
     let countdowns: { node: HTMLElement; resetAt: number }[] = [];
+    let workerTimer: ReturnType<typeof setInterval> | undefined;
+    let runningWorkers: WorkerSummary[] = [];
+    let workerTrigger: HTMLButtonElement | undefined;
+    let workerLabel: HTMLElement | undefined;
+    let workerCard: HTMLElement | undefined;
+    let confirmation: ReturnType<typeof createPopConfirm> | undefined;
+    let confirmingId: string | undefined;
+    let openedByWorker = false;
+    const workerRows = new Map<string, ReturnType<typeof createWorkerRow>>();
+
+    function createWorkerRow({ id: sessionId, runId, createdAt }: WorkerSummary) {
+      const node = styled('div', 'worker');
+      const label = element('h4');
+      const duration = styled('p', 'note');
+      const activity = styled('p', 'worker-activity');
+      const cancel = createButton(doc, {
+        label: '中止任务',
+        variant: 'ghost',
+        size: 'sm',
+        signal,
+        onClick: () => {
+          confirmation?.close();
+          confirmingId = sessionId;
+          confirmation = createPopConfirm(doc, {
+            anchor: cancel.element,
+            container: node,
+            title: '中止外部任务？',
+            confirmLabel: '中止任务',
+            tone: 'danger',
+            onConfirm: async () => {
+              cancel.setLoading(true);
+              try {
+                const worker = await context.bridge.call('subagents:cancelWorker', { sessionId });
+                if (!worker || worker.status === 'running') throw new Error('任务尚未中止');
+                cancel.setDisabled(true);
+              } finally {
+                cancel.setLoading(false);
+              }
+            },
+          });
+        },
+      });
+      node.append(row(label, cancel.element), duration, activity);
+      return { node, label, duration, activity, runId, createdAt };
+    }
+
+    function tickWorkers() {
+      const now = Date.now();
+      const first = runningWorkers[0];
+      if (!first || !workerLabel) return;
+      const elapsed = (worker: WorkerSummary) =>
+        footerDuration(Math.max(0, now - worker.createdAt));
+      const status =
+        runningWorkers.length === 1
+          ? `${workerBackendLabels[first.kind]} 运行中`
+          : `${runningWorkers.length} 个外部任务运行中`;
+      const label = `${status} · ${elapsed(first)}`;
+      if (workerLabel.textContent !== label) workerLabel.textContent = label;
+      for (const worker of runningWorkers) {
+        const item = workerRows.get(worker.id);
+        if (!item) continue;
+        const limit = worker.timeoutMs === undefined ? '—' : footerDuration(worker.timeoutMs);
+        const duration = `已运行 ${elapsed(worker)} / 超时上限 ${limit}`;
+        if (item.duration.textContent !== duration) item.duration.textContent = duration;
+      }
+    }
+
+    function clearWorkerDetails() {
+      confirmation?.close();
+      confirmation = undefined;
+      confirmingId = undefined;
+      workerRows.clear();
+      workerCard?.remove();
+      workerCard = undefined;
+    }
+
+    function clearWorkers() {
+      clearInterval(workerTimer);
+      workerTimer = undefined;
+      runningWorkers = [];
+      workerTrigger?.remove();
+      workerTrigger = undefined;
+      workerLabel = undefined;
+      clearWorkerDetails();
+      if (openedByWorker) setOpen(false);
+    }
+
+    function syncWorkerDetails() {
+      if (details.hidden || !runningWorkers.length) return;
+      if (!workerCard) {
+        workerCard = card('外部子智能体');
+        workerCard.setAttribute('data-aether-ui', 'telemetry-workers');
+        details.insertBefore(workerCard, details.firstChild?.nextSibling ?? null);
+      }
+      const current = new Map(runningWorkers.map((worker) => [worker.id, worker]));
+      for (const [id, item] of workerRows) {
+        const worker = current.get(id);
+        if (worker && worker.runId === item.runId && worker.createdAt === item.createdAt) continue;
+        if (confirmingId === id) {
+          confirmation?.close();
+          confirmation = undefined;
+          confirmingId = undefined;
+        }
+        item.node.remove();
+        workerRows.delete(id);
+      }
+      for (const worker of runningWorkers) {
+        let item = workerRows.get(worker.id);
+        if (!item) {
+          item = createWorkerRow(worker);
+          workerRows.set(worker.id, item);
+          workerCard.append(item.node);
+        }
+        const backend = workerBackendLabels[worker.kind];
+        const label = worker.role ? `${worker.role} · ${backend}` : backend;
+        if (item.label.textContent !== label) item.label.textContent = label;
+        const activity = worker.lastActivity ?? '尚无进展';
+        if (item.activity.textContent !== activity) {
+          item.activity.textContent = activity;
+          item.activity.title = activity;
+        }
+      }
+    }
+
+    function syncWorkers() {
+      if (doc.hidden || blurred || !(doc.hasFocus?.() ?? true)) {
+        clearWorkers();
+        return;
+      }
+      runningWorkers = state.workers?.filter(({ status }) => status === 'running') ?? [];
+      if (!runningWorkers.length) {
+        clearWorkers();
+        return;
+      }
+      if (!workerTrigger) {
+        workerLabel = element('span');
+        workerTrigger = createButton(doc, {
+          variant: 'ghost',
+          size: 'sm',
+          icon: workerLabel,
+          signal,
+          onClick: () => setOpen(details.hidden, true),
+        }).element;
+        workerTrigger.className += ' aether-telemetry-workers-trigger';
+        workerTrigger.setAttribute('data-aether-ui', 'telemetry-workers-trigger');
+        workerTrigger.setAttribute('aria-controls', details.id);
+        workerTrigger.setAttribute('aria-expanded', String(!details.hidden));
+        root.append(workerTrigger);
+      }
+      syncWorkerDetails();
+      tickWorkers();
+      workerTimer ??= setInterval(tickWorkers, 1_000);
+    }
 
     function tick() {
       if (doc.hidden) return;
@@ -665,12 +832,11 @@ export function createTelemetryUi(
         contextCard.append(styled('p', 'note', '暂无会话数据'));
       }
 
-      details.replaceChildren(
-        row(element('h2', dashboardTitle), badge),
-        quotas,
-        contextCard,
-        performance,
-      );
+      for (const child of Array.from(details.children)) {
+        if (child !== workerCard) child.remove();
+      }
+      details.insertBefore(row(element('h2', dashboardTitle), badge), workerCard ?? null);
+      details.append(quotas, contextCard, performance);
       tick();
     }
 
@@ -685,21 +851,27 @@ export function createTelemetryUi(
       details.style.bottom = `${win.innerHeight - anchor.top + 8}px`;
     }
 
-    function setOpen(open: string | boolean) {
+    function setOpen(open: boolean, fromWorker = false) {
       if (open === !details.hidden) return;
       tooltip.hide();
       details.hidden = !open;
       button.setAttribute('aria-expanded', String(open));
+      workerTrigger?.setAttribute('aria-expanded', String(open));
       if (open) {
+        openedByWorker = fromWorker;
         (doc.body ?? doc.documentElement).append(details);
         doc.documentElement.setAttribute('data-aether-telemetry-open', '');
         retryActivation();
         renderDetails();
+        syncWorkerDetails();
+        tickWorkers();
         fitPopover();
         timer = setInterval(tick, 1_000);
         const { showQuota5h, showQuotaWeekly } = state.config.telemetry;
         if (!showQuota5h && !showQuotaWeekly) void context.refreshQuota().catch(() => {});
       } else {
+        openedByWorker = false;
+        clearWorkerDetails();
         details.remove();
         doc.documentElement.removeAttribute('data-aether-telemetry-open');
         clearInterval(timer);
@@ -722,7 +894,7 @@ export function createTelemetryUi(
       (event) => {
         if (event.defaultPrevented || event.key !== 'Escape' || details.hidden) return;
         event.preventDefault();
-        button.focus();
+        (openedByWorker ? (workerTrigger ?? button) : button).focus();
         setOpen(false);
       },
       { signal },
@@ -812,8 +984,11 @@ export function createTelemetryUi(
     return {
       root,
       render,
+      syncWorkers,
+      clearWorkers,
       close() {
         lifecycle.abort();
+        clearWorkers();
         setOpen(false);
         root.remove();
       },
@@ -1184,6 +1359,7 @@ export function createTelemetryUi(
         )
           parent.insertBefore(view.root, before);
         if (created || dataChanged || switched) view.render();
+        view.syncWorkers();
       } else if (view) {
         view.close();
         view = undefined;
@@ -1212,6 +1388,7 @@ export function createTelemetryUi(
         () => {
           blurred = true;
           stopTurnTimer();
+          view?.clearWorkers();
         },
         { signal },
       );
@@ -1228,6 +1405,7 @@ export function createTelemetryUi(
         () => {
           if (doc.hidden) {
             stopTurnTimer();
+            view?.clearWorkers();
             return;
           }
           onRoute();
@@ -1357,6 +1535,7 @@ export function createTelemetryUi(
         activeId === undefined)
     )
       sync(true);
+    else if (previous?.workers !== next.workers) view?.syncWorkers();
   }
 
   return {

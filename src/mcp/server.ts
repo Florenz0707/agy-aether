@@ -31,6 +31,7 @@ const SHUTDOWN_LOG_GRACE_MS = 50;
 
 interface ToolManager {
   listWorkers(): unknown;
+  cancelWorker(sessionId: string): unknown;
   ask(input: AskInput): unknown;
   runWorker(input: RunWorkerInput): unknown;
   waitWorkers(input: WaitWorkersInput): unknown;
@@ -100,6 +101,13 @@ const tools = [
     {},
     {},
     (manager) => manager.listWorkers(),
+  ),
+  tool<{ sessionId: string }>(
+    'aether_cancel_worker',
+    'Safely stop an active worker by its Aether session ID and return its final status.',
+    { sessionId: identifier },
+    { required: ['sessionId'] },
+    (manager, { sessionId }) => manager.cancelWorker(sessionId),
   ),
   tool<AskInput>(
     'aether_ask',
