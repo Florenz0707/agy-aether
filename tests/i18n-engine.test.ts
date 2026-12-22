@@ -1109,3 +1109,38 @@ test('localizes split empty-state and delete labels, retaining each native text 
   assert.equal(deleteVerb.data, 'Delete ');
   assert.equal(deleteNoun.data, 'Project');
 });
+
+test('localizes SessionStart chrome while preserving identical Markdown, code and terminal text', (t) => {
+  const dom = rendererDom();
+  const { doc } = dom;
+  const caption = 'Hook Json SessionStart';
+  const notice = 'The following system message was injected by a SessionStart hook';
+  const header = doc.createElement('div');
+  header.setAttribute('data-testid', 'cascade-system-message-toolbar');
+  const name = doc.createElement('span');
+  name.append(doc.createTextNode(caption));
+  const description = doc.createElement('p');
+  description.append(doc.createTextNode(notice), doc.createTextNode(':'));
+  header.append(name, description);
+  doc.body.append(header);
+  const markdown = doc.createElement('div');
+  markdown.setAttribute('data-markdown-root', '');
+  const code = doc.createElement('code');
+  const terminal = doc.createElement('div');
+  terminal.className = 'xterm';
+  for (const node of [markdown, code, terminal]) {
+    node.append(doc.createTextNode(caption), doc.createTextNode(notice + ':'));
+    doc.body.append(node);
+  }
+
+  const engine = createI18nEngine(dom.document);
+  engine.mount(original);
+  t.after(() => engine.unmount());
+  dom.flushFrame();
+  assert.equal(name.innerText, 'SessionStart 钩子 JSON');
+  assert.equal(description.innerText, '以下系统消息由 SessionStart 钩子注入：');
+  for (const node of [markdown, code, terminal])
+    assert.equal(node.innerText, caption + notice + ':');
+  engine.unmount();
+  assert.equal(description.innerText, notice + ':');
+});

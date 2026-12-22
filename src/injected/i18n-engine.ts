@@ -1,8 +1,9 @@
 import { isRecord } from '../shared/protocol.ts';
-import { translateI18n } from './i18n-dict.ts';
+import { sessionStartLabel, translateI18n } from './i18n-dict.ts';
 import type { RendererModule, RendererState } from './index.ts';
 import {
   changesI18nClassProtection,
+  chat,
   i18nProtectedRoots,
   i18nReplyMenuRoots,
   i18nReplyRoots,
@@ -349,7 +350,15 @@ export function createI18nEngine(doc: Document) {
       if (!batch.actions.has(action)) batch.actions.set(action, translateAction(action));
       if (batch.actions.get(action)) return;
     }
-    const label = i18nSplitLabel(parent);
+    let label = i18nSplitLabel(parent);
+    if (!label && parent.closest(chat.systemToolbar)) {
+      const fragments = Array.from(parent.childNodes).filter(isText);
+      const original = fragments
+        .map((part) => hostValue(part.data, textCache.get(part)))
+        .join('')
+        .trim();
+      if (fragments.length > 1 && sessionStartLabel.test(original)) label = original;
+    }
     if (!label) {
       const original = hostValue(node.data, textCache.get(node));
       const applied = action ? localizeAction(parent, original) : localize(parent, original);

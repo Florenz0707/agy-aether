@@ -760,7 +760,7 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
     ['Token 速率', 'showSpeed'],
     ['缓存命中率', 'showCacheHit'],
     ['显示每轮回复指标', 'showTurnFooter'],
-    ['回复顶部耗时与工具明细', 'showTurnTiming'],
+    ['回复顶部工具明细', 'showTurnTiming'],
   ] as const) {
     const control = f.control(label);
     assert.equal(checked(control), true);

@@ -985,7 +985,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       group(
         telemetryToggle('enabled', '启用遥测'),
         telemetryToggle('showTurnFooter', '显示每轮回复指标'),
-        telemetryToggle('showTurnTiming', '回复顶部耗时与工具明细'),
+        telemetryToggle('showTurnTiming', '回复顶部工具明细'),
       ),
       group(
         telemetryToggle('showQuota5h', '5 小时配额'),

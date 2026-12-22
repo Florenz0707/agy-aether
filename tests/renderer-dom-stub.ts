@@ -82,6 +82,11 @@ class DomNode extends EventTarget {
     this.nodeType = nodeType;
   }
 
+  [Symbol.for('nodejs.util.inspect.custom')]() {
+    const ui = this.attributes.get('data-aether-ui');
+    return `<DomNode ${this.tag}${ui ? ` data-aether-ui="${ui}"` : ''}>`;
+  }
+
   get ownerDocument() {
     return this.document;
   }
@@ -96,6 +101,10 @@ class DomNode extends EventTarget {
 
   get parentElement(): DomNode | null {
     return this.parentNode?.nodeType === 1 ? this.parentNode : null;
+  }
+
+  get firstChild(): DomNode | null {
+    return this.children[0] ?? null;
   }
 
   get lastChild(): DomNode | null {
