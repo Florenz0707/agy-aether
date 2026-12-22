@@ -401,3 +401,11 @@ test('translates all built-in slash command descriptions and host labels contain
   assert.match(translateI18n(skill), /\p{Script=Han}.*\/automation/u);
   assert.equal(translateI18n('2/5 steps', { '2/5 steps': '两步' }), '两步');
 });
+
+test('translates SessionStart hook labels with either colon form', () => {
+  const notice = 'The following system message was injected by a SessionStart hook';
+  assert.equal(translateI18n('Hook Json SessionStart'), 'SessionStart 钩子 JSON');
+  assert.equal(translateI18n(notice), '以下系统消息由 SessionStart 钩子注入');
+  assert.equal(translateI18n(` ${notice}: \n`), ' 以下系统消息由 SessionStart 钩子注入： \n');
+  assert.equal(translateI18n(`${notice}：`), '以下系统消息由 SessionStart 钩子注入：');
+});

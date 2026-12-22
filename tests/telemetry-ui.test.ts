@@ -5,13 +5,14 @@ import { setImmediate as flush } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { createBridge } from '../src/injected/bridge.ts';
 import type { RendererState } from '../src/injected/index.ts';
-import { createTelemetryUi } from '../src/injected/telemetry-ui.ts';
+import { aggregateTurnTools, createTelemetryUi } from '../src/injected/telemetry-ui.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { BINDING, decodeRequest, type RpcRequest } from '../src/shared/protocol.ts';
 import {
   EMPTY_QUOTA,
   type QuotaSnapshot,
   type TelemetrySnapshot,
+  type TurnToolCall,
 } from '../src/shared/telemetry.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
 
@@ -173,6 +174,12 @@ function fixture() {
 }
 
 const footer = "[data-aether-ui='turn-metrics']";
+const timing = "[data-aether-ui='turn-timing']";
+const toolList = "[data-aether-ui='turn-timing-list']";
+
+function toolCall(name: string, durationMs: number | null): TurnToolCall {
+  return { name, status: 'done', durationMs, summary: null };
+}
 
 test('ignores observed attributes inside Aether UI while still syncing host attributes', (t) => {
   const f = fixture();
@@ -339,14 +346,14 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.equal(f.conversation.querySelector(footer), null);
   f.reply(request, telemetry());
   await Promise.resolve();
-  assert.match(first.querySelector(footer)?.innerText ?? '', /250 Token · 缓存 66\.7% · 2 s/);
+  assert.match(first.querySelector(footer)?.innerText ?? '', /250 Token · 2 秒 · 缓存 66\.7%/);
   assert.match(
     second.querySelector(footer)?.innerText ?? '',
-    /984 Token · 缓存 82\.4% · 4 s · 子智能体 35 Token/,
+    /984 Token · 4 秒 · 缓存 82\.4% · 子智能体 35 Token/,
   );
   assert.match(
     second.querySelector(footer)?.title ?? '',
-    /新输入 150 · 缓存读取 700 · 输出 134 · 合计 984 · TTFT — · 工具调用 2/,
+    /新输入 150 · 缓存读取 700 · 输出 134 · 合计 984 · TTFT — · 模型/,
   );
   assert.equal(nonTurn.querySelector(footer), null);
   assert.equal(first.querySelector('p')?.textContent, 'Native response');
@@ -437,7 +444,7 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.ok(updatedTurn);
   updatedTurn.toolCalls = 4;
   f.ui.update({ ...f.state, telemetry: updated });
-  assert.match(second.querySelector(footer)?.title ?? '', /工具调用 4/);
+  assert.equal(second.querySelector(timing)?.innerText, '4 工具');
   toolbar.dispatchEvent(new Event('pointerleave'));
   assert.equal(details.hidden, false);
   f.pointer(f.conversation, 'pointerdown');
@@ -655,6 +662,7 @@ test('reacts to late anchors, switches conversations without leaking prior turns
         showQuotaWeekly: false,
         showContext: false,
         showTurnFooter: false,
+        showTurnTiming: false,
       },
     },
   });
@@ -722,60 +730,298 @@ test('reserves exact step matches before ordinal matches and bounds positional f
   assert.equal(duplicateOrdinal.querySelector(footer), null);
 });
 
-test('renders per-turn timing and keeps expanded access across telemetry updates and remounts', (t) => {
+test('ticks only the active footer and stops on blur, visibility, completion, settings and navigation', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 10_000 });
   const f = fixture();
   t.after(f.close);
   const first = f.response(3);
   const second = f.response(7);
   f.attach();
   f.mount();
+  const live = telemetry();
+  const turn = live.turns[1]!;
+  turn.durationMs = null;
+  f.push(live);
+  const label = () => second.querySelector(footer)?.innerText ?? '';
+  assert.match(label(), /984 Token · 0 秒/);
+  t.mock.timers.tick(2_000);
+  assert.match(label(), /984 Token · 2 秒/);
+  assert.match(first.querySelector(footer)?.innerText ?? '', /250 Token · 2 秒/);
+  f.setFocus(false);
+  t.mock.timers.tick(3_000);
+  assert.match(label(), /984 Token · 2 秒/);
+  f.setFocus(true);
+  assert.match(label(), /984 Token · 5 秒/);
+  f.setHidden(true);
+  t.mock.timers.tick(3_000);
+  assert.match(label(), /984 Token · 5 秒/);
+  f.setHidden(false);
+  assert.match(label(), /984 Token · 8 秒/);
+  const complete = structuredClone(live);
+  complete.turns[1]!.durationMs = 62_000;
+  f.push(complete);
+  t.mock.timers.tick(3_000);
+  assert.match(label(), /984 Token · 1 分 2 秒/);
+  f.ui.update({
+    ...f.state,
+    telemetry: live,
+    config: {
+      ...f.state.config,
+      telemetry: { ...f.state.config.telemetry, showTurnFooter: false },
+    },
+  });
+  t.mock.timers.tick(2_000);
+  assert.equal(label(), '');
+  assert.equal(second.querySelector(timing)?.innerText, '2 工具');
+  f.window.history.pushState(null, '', '/c/chat-b');
+  f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(label(), '');
+  assert.equal(second.querySelector(timing), null);
+  f.ui.unmount();
+  t.mock.timers.tick(1_000);
+  assert.equal(label(), '');
+});
+
+test('starts a clock for a streaming reply before its first telemetry update', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 10_000 });
+  const f = fixture();
+  t.after(f.close);
+  const previous = f.response(3);
+  const user = f.doc.createElement('div');
+  user.setAttribute('data-testid', 'user-input-step');
+  f.conversation.append(user);
+  const response = f.response(7);
+  response.setAttribute('data-streaming', 'true');
+  f.attach();
+  f.mount();
+  assert.equal(previous.querySelector(footer), null);
+  assert.equal(response.querySelector(footer)?.innerText, '0 秒');
+  t.mock.timers.tick(2_000);
+  assert.equal(response.querySelector(footer)?.innerText, '2 秒');
   const snapshot = telemetry();
-  const turn = snapshot.turns[1];
-  assert.ok(turn);
-  turn.durationMs = 12_400;
-  turn.tools = [
-    { name: 'search', status: 'done', durationMs: 500, summary: '参数：query（值已隐藏）' },
-    { name: '<check>', status: 'running', durationMs: null, summary: null },
+  snapshot.turns[1]!.durationMs = null;
+  f.push(snapshot);
+  assert.match(response.querySelector(footer)?.innerText ?? '', /984 Token · 2 秒/);
+  response.removeAttribute('data-streaming');
+  f.push(telemetry());
+  t.mock.timers.tick(8_000);
+  assert.match(response.querySelector(footer)?.innerText ?? '', /984 Token · 4 秒/);
+});
+
+test('aggregates adjacent tool calls without changing their input', () => {
+  const calls = [
+    toolCall('command', null),
+    toolCall('command', 500),
+    toolCall('command', 1000),
+    toolCall('check', null),
+    toolCall('check', null),
+    toolCall('command', 0),
   ];
-  const timing = '[data-aether-ui="turn-timing"]';
-  const tools = '[data-aether-ui="turn-timing-list"]';
-  const refresh = (showTurnTiming = true) =>
+  const original = structuredClone(calls);
+  assert.deepEqual(aggregateTurnTools(calls), [
+    { name: 'command', count: 3, durationMs: 1500 },
+    { name: 'check', count: 2, durationMs: null },
+    { name: 'command', count: 1, durationMs: 0 },
+  ]);
+  assert.deepEqual(calls, original);
+  assert.deepEqual(aggregateTurnTools([]), []);
+});
+
+test('formats tool totals and uses a static summary when details are unavailable', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const response = f.response(7);
+  f.attach();
+  f.mount();
+  const snapshot = telemetry();
+  const turn = snapshot.turns[1]!;
+  turn.toolCalls = 3;
+  for (const [duration, label] of [
+    [null, '3 工具'],
+    [0, '3 工具 总用时 <1 秒'],
+    [999, '3 工具 总用时 <1 秒'],
+    [1000, '3 工具 总用时 1 秒'],
+    [1999, '3 工具 总用时 1 秒'],
+    [60000, '3 工具 总用时 1 分钟 0 秒'],
+  ] as const) {
+    turn.tools = [toolCall('command', duration)];
+    f.push(structuredClone(snapshot));
+    assert.equal(
+      response.querySelector(timing)?.querySelector('button')?.getAttribute('aria-label'),
+      label,
+    );
+  }
+  for (const details of [[], undefined]) {
+    if (details) turn.tools = details;
+    else delete turn.tools;
+    f.push(structuredClone(snapshot));
+    const header = response.querySelector(timing);
+    assert.ok(header);
+    assert.equal(header.innerText, '3 工具');
+    assert.equal(header.querySelector('button'), null);
+    assert.equal(response.querySelector(toolList), null);
+  }
+});
+
+test('mounts tools before the reply and keeps metrics after late native actions and timestamp', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const second = f.response(7);
+  const body = second.firstChild;
+  f.attach();
+  f.mount();
+  const snapshot = telemetry();
+  const turn = snapshot.turns[1]!;
+  turn.tools = [
+    { ...toolCall('command', 500), summary: '参数：query（值已隐藏）' },
+    toolCall('command', null),
+    toolCall('command', 1000),
+    { ...toolCall('<check>', null), status: 'pending' },
+    toolCall('<check>', null),
+    toolCall('read', 1000),
+    toolCall('write', 1500),
+    { ...toolCall('build', 65_000), status: 'error' },
+    toolCall('command', 500),
+    ...Array.from({ length: 7 }, (_, index) => toolCall(`Tool ${index + 1}`, 100)),
+  ];
+  const refresh = (showTurnTiming = true, enabled = true) =>
     f.ui.update({
       ...f.state,
       telemetry: structuredClone(snapshot),
-      config: { ...f.state.config, telemetry: { ...f.state.config.telemetry, showTurnTiming } },
+      config: {
+        ...f.state.config,
+        telemetry: { ...f.state.config.telemetry, showTurnTiming, enabled },
+      },
     });
   refresh();
-  const strip = second.querySelector(timing);
-  assert.equal(second.firstElementChild, strip);
-  const button = strip?.querySelector('button');
-  const list = strip?.querySelector(tools);
-  assert.ok(button && list);
-  assert.equal(first.querySelector(timing)?.querySelector('button')?.hidden, true);
-  assert.equal(button.getAttribute('aria-label'), '用时 12.4 s · 2 次工具调用');
+  const strip = second.querySelector(footer);
+  const header = second.querySelector(timing);
+  const button = header?.querySelector('button');
+  const list = second.querySelector(toolList);
+  assert.ok(strip && header && button && list);
+  assert.equal(second.firstChild, header);
+  assert.equal(header.nextSibling, list);
+  assert.equal(list.nextSibling, body);
+  assert.equal(strip.parentElement, second);
+  assert.equal(strip.querySelector('button'), null);
+  assert.equal(button.getAttribute('aria-label'), '16 工具 总用时 1 分钟 10 秒');
+  assert.match(button.innerText, / ▸$/);
+  const toolbar = f.doc.createElement('div');
+  toolbar.className = 'flex';
+  toolbar.setAttribute('data-testid', 'response-actions');
+  const copy = f.doc.createElement('button');
+  copy.setAttribute('aria-label', 'Copy');
+  const branch = f.doc.createElement('button');
+  branch.setAttribute('data-aether-ui', 'branch-action');
+  toolbar.append(copy, branch);
+  f.conversation.append(toolbar);
+  f.mutation({ type: 'childList', target: f.conversation, addedNodes: [toolbar] });
+  f.deliver();
+  assert.equal(strip.parentElement, toolbar);
+  assert.equal(strip.previousSibling, branch);
+  assert.equal(strip.hasAttribute('data-after-meta'), false);
+  assert.equal(list.previousSibling, header);
+
+  const row = f.doc.createElement('div');
+  row.className = 'flex';
+  const meta = f.doc.createElement('div');
+  meta.className = 'flex ml-auto';
+  const timestamp = f.doc.createElement('span');
+  timestamp.textContent = '3 分钟前';
+  meta.append(timestamp);
+  row.append(toolbar, meta);
+  f.conversation.append(row);
+  f.mutation({ type: 'childList', target: f.conversation, addedNodes: [row] });
+  f.deliver();
+  assert.equal(strip.parentElement, meta);
+  assert.equal(strip.previousSibling, timestamp);
+  assert.equal(strip.getAttribute('data-after-meta'), '');
+  assert.equal(strip.querySelector('button'), null);
+  assert.equal(list.previousSibling, header);
+
+  const css = f.doc.querySelector("[data-aether-ui='telemetry-styles']")?.textContent ?? '';
+  for (const role of ['turn-metrics', 'turn-timing', 'turn-timing-list']) {
+    assert.match(css, new RegExp(`data-aether-ui='${role}'[^}]*font-weight: 400`));
+  }
+  assert.match(css, /turn-timing-list'\] \.aether-button \{[^}]*font-weight: 400/);
+  assert.match(css, /\.aether-telemetry-tool-actions \{ display: flex; gap: 8px; \}/);
+  assert.match(
+    css,
+    /aria-expanded="true".*aether-telemetry-chevron \{\s*transform: rotate\(90deg\)/,
+  );
   assert.equal(button.getAttribute('aria-controls'), list.id);
   assert.equal(button.getAttribute('aria-expanded'), 'false');
   assert.equal(list.hidden, true);
   button.click();
   assert.equal(button.getAttribute('aria-expanded'), 'true');
   assert.equal(list.hidden, false);
-  assert.match(list.innerText, /search已完成500 ms参数：query（值已隐藏）<check>运行中/);
-  turn.tools[1] = { name: '<check>', status: 'error', durationMs: 620, summary: null };
+  const items = list.querySelectorAll('.aether-telemetry-tool');
+  assert.equal(items.length, 10);
+  assert.deepEqual(
+    items.slice(0, 6).map((item) => item.children.map((child) => child.textContent)),
+    [
+      ['command *3', '1.5s'],
+      ['<check> *2'],
+      ['read', '1s'],
+      ['write', '1.5s'],
+      ['build', '1 分 5 秒'],
+      ['command', '<1s'],
+    ],
+  );
+  for (const surface of [header, strip, list]) assert.equal(surface.querySelector('strong'), null);
+  assert.equal(list.querySelector('[data-status]'), null);
+  assert.doesNotMatch(list.innerText, /参数/);
+  const [collapse, more] = list.querySelectorAll('button');
+  assert.ok(collapse && more);
+  assert.equal(collapse.parentElement?.tag, 'li');
+  assert.equal(collapse.nextSibling, more);
+  assert.equal(collapse.innerText, '收起');
+  assert.equal(more.innerText, '展开其余 3 条');
+  for (const action of [collapse, more]) assert.equal(action.getAttribute('data-variant'), 'ghost');
+  more.click();
+  assert.equal(list.querySelectorAll('.aether-telemetry-tool').length, 13);
+  assert.equal(more.innerText, '仅显示前 10 条');
+  turn.tools[3] = toolCall('<check>', 620);
   refresh();
-  assert.equal(second.querySelector(timing)?.querySelector('button'), button);
-  assert.equal(list.hidden, false);
-  assert.match(list.innerText, /<check>出错620 ms/);
-  button.click();
+  assert.equal(header.querySelector('button'), button);
+  assert.equal(strip.previousSibling, timestamp);
+  assert.equal(list.querySelectorAll('.aether-telemetry-tool').length, 13);
+  assert.match(list.innerText, /<check> \*2<1s/);
+  more.click();
+  assert.equal(list.querySelectorAll('.aether-telemetry-tool').length, 10);
+  more.click();
+  collapse.click();
   assert.equal(list.hidden, true);
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(f.doc.activeElement, button);
+  button.click();
+  assert.equal(list.querySelectorAll('.aether-telemetry-tool').length, 10);
+
+  for (const removed of [header, list]) {
+    removed.remove();
+    f.mutation({ type: 'childList', target: second, removedNodes: [removed] });
+    f.deliver();
+    assert.equal(second.firstChild, header);
+    assert.equal(list.previousSibling, header);
+    assert.equal(list.nextSibling, body);
+    assert.equal(list.hidden, false);
+  }
   refresh(false);
   assert.equal(f.doc.querySelector(timing), null);
-  assert.equal(f.doc.querySelector(tools), null);
-  assert.ok(second.querySelector(footer));
+  assert.equal(f.doc.querySelector(toolList), null);
+  assert.equal(meta.querySelector(footer), strip);
   refresh();
-  assert.ok(second.querySelector(timing));
+  assert.equal(second.querySelector(toolList)?.hidden, true);
+  second.querySelector(timing)?.querySelector('button')?.click();
+  refresh(true, false);
+  assert.equal(f.doc.querySelector(timing), null);
+  assert.equal(f.doc.querySelector(toolList), null);
+  assert.equal(f.doc.querySelector(footer), null);
+  refresh();
+  assert.equal(second.querySelector(toolList)?.hidden, true);
   f.ui.unmount();
   assert.equal(f.doc.querySelector(timing), null);
-  assert.equal(f.doc.querySelector(tools), null);
+  assert.equal(f.doc.querySelector(toolList), null);
   assert.equal(f.doc.querySelector(footer), null);
 });
 
@@ -813,7 +1059,7 @@ test('updates footer fields, token units and quota style across all telemetry su
   assert.match(toolbar.innerText, /速度 2\.5K tok\/s/);
   assert.match(
     response.querySelector(footer)?.innerText ?? '',
-    /18\.2K Token · 缓存 82\.4% · 4 s · GEMINI FLASH · 子智能体 35 Token/,
+    /18\.2K Token · 4 秒 · 缓存 82\.4% · GEMINI FLASH · 子智能体 35 Token/,
   );
   assert.match(
     dashboard.innerText,
@@ -858,6 +1104,18 @@ test('updates footer fields, token units and quota style across all telemetry su
     /新输入 150.*合计 1\.8万 · TTFT 610 ms.*模型 GEMINI FLASH/,
   );
   update({
+    turnFooterFields: {
+      tokens: false,
+      cacheHit: false,
+      duration: false,
+      model: false,
+      subagent: false,
+    },
+  });
+  assert.equal(response.querySelector(footer), null);
+  assert.equal(response.querySelector(timing)?.innerText, '2 工具');
+  update({
+    showTurnTiming: false,
     turnFooterFields: {
       tokens: false,
       cacheHit: false,

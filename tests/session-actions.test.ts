@@ -1070,3 +1070,33 @@ test('feature toggles and unmount restore hidden state, disconnect the observer,
   assert.equal(f.content.parentElement, f.bubble);
   assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), [f.footer]);
 });
+
+test('removes the fallback for a native branch control and restores it when the control disappears', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  const original = f.ui('branch-action');
+  assert.ok(original);
+  const native = f.element('button', 'native-action');
+  const icon = f.doc.createElement('svg');
+  icon.setAttribute('data-lucide', 'git-branch');
+  native.append(icon);
+  f.toolbar.append(native);
+  f.mutation({ type: 'childList', target: f.toolbar, addedNodes: [native] });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.equal(f.ui('branch-action'), null);
+  assert.equal(native.parentElement, f.toolbar);
+
+  icon.removeAttribute('data-lucide');
+  native.setAttribute('data-tooltip', 'Fork conversation');
+  f.mutation({ type: 'attributes', target: native, attributeName: 'data-tooltip' });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.equal(f.ui('branch-action'), null);
+
+  native.remove();
+  f.mutation({ type: 'childList', target: f.toolbar, removedNodes: [native] });
+  f.deliver();
+  t.mock.timers.tick(25);
+  assert.equal(f.ui('branch-action')?.parentElement, f.toolbar);
+});

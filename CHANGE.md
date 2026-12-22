@@ -10,6 +10,11 @@
 
 ### 新增
 
+- **聊天底栏遥测整合、分支智能避让与 `SessionStart` 汉化**：
+  - 重构 `src/injected/telemetry-ui.ts` 与 `src/injected/selectors.ts`：每轮回复指标挂载至底部功能按钮栏原生时间戳之后。进行中的最新回复每秒更新回复耗时，完成、失焦、隐藏、切换会话或卸载时停止计时；
+  - 升级 `src/injected/session-actions.ts` 与 `src/injected/selectors.ts`：探测到回复操作栏已存在 Antigravity 原生分支按钮时自动避让隐藏 Aether 分支按钮，未探测到时继续兜底挂载，完整保留 `branch-session` Skill；
+  - 补充 `src/injected/i18n-dict.ts` 与 `src/injected/i18n-engine.ts` 对 `Hook Json SessionStart`（`SessionStart 钩子 JSON`）及 `The following system message was injected by a SessionStart hook`（`以下系统消息由 SessionStart 钩子注入`）的翻译（兼容冒号后缀与系统工具栏拆分文本节点，严格保护正文与代码块）。
+
 - 完成 **M5.6** 桌宠 2.0（12 套 MIT 原创像素角色 + 本地精灵包热加载 + 静音动作/微符号表达 + 自然巡逻与抛接球）：
   - 扩充 `src/shared/mascot-sprites.ts` 至 **12 个原创 MIT 像素角色**（在既有螃蟹 `crab`、小猫 `cat`、小鲸鱼 `whale`、白龙 `dragon` 基础上，新增柴犬 `dog`、赤狐 `fox`、橡皮鸭 `duck`、鸡尾鹦鹉 `cockatiel`、绿史莱姆 `slime`、像素机器人 `bot`、小乌龟 `turtle`、垂耳兔 `bunny`），补齐全部角色 10 态动画（新增 `typing` 专注倾听输入与 `resting` 刚完工舒展歇息）及 `walk` 行走帧，移除文字话术并新增根目录 `THIRD_PARTY_LICENSES.md` 声明合规来源；
   - 扩展 `src/shared/effects.ts` 与 `src/injected/activity-signal.ts`：新增 `typing`（聊天框/原位编辑框真实输入触发，保持 `2.2s`）与 `resting`（`completed` 庆祝后进入 `12s` 放松过渡），沉睡判定改为仅在页面与聊天框连续 `45s` 无任何用户操作后才切入 `sleeping`，任意键鼠/输入/滚轮操作立即延后沉睡或唤醒沉睡桌宠；
@@ -44,6 +49,7 @@
 
 ### 修复
 
+- 每轮回复顶部显示工具调用数和已记录的工具总用时。明细按连续同名调用聚合，默认显示前 10 条，可查看其余条目或直接收起。设置开关更名为「回复顶部工具明细」，工具与回复指标均使用常规字重。
 - 修复 M5.4 模型行与配额对齐、搜索聚焦样式和思考强度徽标换行及重复显示。过滤宿主配额操作和推广入口，补齐共享配额及当前模型匹配，关闭面板或切换模式后仍可复制最近的打开与应用诊断。
 - 修复文件右键菜单将页内焦点切换误判为窗口失焦而立即关闭的问题。
 - 修复宿主设置页及 Aether 或宿主弹窗打开时背景微光消失的问题。微光继续避让侧栏，字符波纹仅在可交互的主页或对话页启用。

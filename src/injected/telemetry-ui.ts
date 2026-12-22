@@ -11,6 +11,7 @@ import {
   type QuotaSnapshot,
   type TelemetrySnapshot,
   type TurnMetrics,
+  type TurnToolCall,
   type TokenUnit,
   type QuotaTone,
 } from '../shared/telemetry.ts';
@@ -19,9 +20,19 @@ import {
   findActiveConversationId,
   findAssistantResponseAnchors,
   findComposerTelemetryPlacement,
+  findResponseToolbar,
+  findResponseToolbarRow,
+  isConversationStreaming,
+  isCurrentAssistantReply,
+  isHorizontalFlex,
+  isResponseArea,
+  responseLabelAttributes,
+  responseControlSelector,
+  responseToolbarSelector,
   resolveAssistantResponseStepIndex,
   getResponseTurnIndex,
-  telemetryAnchorAttributes,
+  sessionAnchorAttributes,
+  sessionAnchorSelector,
   telemetryAnchorSelector,
 } from './selectors.ts';
 
@@ -56,13 +67,6 @@ const quotaColors = {
   warning: 'var(--aether-telemetry-amber)',
   critical: 'var(--aether-ui-danger)',
 } satisfies Record<QuotaTone, string>;
-const toolStatusLabels = {
-  pending: '未执行',
-  done: '已完成',
-  error: '出错',
-  running: '运行中',
-} as const;
-
 const css = `
 .aether-telemetry {
   --aether-telemetry-quiet: color-mix(in srgb, var(--aether-ui-muted) 17%, transparent);
@@ -151,35 +155,89 @@ ${Object.entries(quotaColors)
 .aether-telemetry-rate { font-size: 15px; font-weight: 600; }
 .aether-telemetry-sparkline { width: 82px; height: 24px; color: var(--aether-telemetry-cyan); }
 .aether-telemetry-sparkline[data-empty] { color: var(--aether-ui-muted); opacity: .55; }
-[data-aether-ui='turn-metrics'] {
-  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  margin-block: 4px 2px; color: var(--muted-foreground, GrayText);
-  font: 11px/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+.aether-ui[data-aether-ui='turn-metrics'] {
+  display: inline-flex; align-items: center; min-inline-size: 0;
+  margin-inline-start: auto; white-space: nowrap; color: var(--aether-ui-muted, GrayText);
+  font: 11px/1.45 system-ui, sans-serif; font-weight: 400; font-variant-numeric: tabular-nums;
 }
-[data-aether-ui='turn-timing'] {
-  color: var(--aether-ui-muted); font: 11px/1.45 system-ui, sans-serif;
-  margin-block: 2px 6px; font-variant-numeric: tabular-nums;
+.aether-ui[data-aether-ui='turn-metrics'][data-after-meta] { margin-inline-start: 8px; }
+[data-aether-ui='turn-metrics'] > span {
+  min-inline-size: 0; overflow: hidden; text-overflow: ellipsis;
 }
-[data-aether-ui='turn-timing'] .aether-button {
-  min-block-size: 22px; padding: 0 4px; color: inherit; font: inherit;
+.aether-ui[data-aether-ui='turn-timing'] {
+  color: var(--aether-ui-muted, GrayText);
+  font: 11px/1.45 system-ui, sans-serif; font-weight: 400;
 }
+.aether-ui[data-aether-ui='turn-timing'] .aether-button,
+.aether-ui[data-aether-ui='turn-timing-list'] .aether-button {
+  flex: none; min-block-size: 22px; padding: 0 4px;
+  color: var(--aether-ui-muted, GrayText); font: inherit;
+  font-weight: 400;
+}
+.aether-telemetry-chevron { display: inline-block; white-space: pre; }
 [data-aether-ui='turn-timing'] .aether-button[aria-expanded="true"] .aether-telemetry-chevron {
   transform: rotate(90deg);
 }
-[data-aether-ui='turn-timing-list'] {
-  margin: 3px 0 0; padding: 3px 0 3px 8px; list-style: none;
+.aether-ui[data-aether-ui='turn-timing-list'] {
+  display: grid; gap: 4px; margin: 4px 0 6px; padding: 4px 0 4px 10px; list-style: none;
   border-inline-start: 1px solid var(--aether-ui-border);
+  color: var(--aether-ui-muted, GrayText); font: 13px/1.55 system-ui, sans-serif;
+  font-weight: 400; font-variant-numeric: tabular-nums;
 }
-[data-aether-ui='turn-timing-list'][hidden], [data-aether-ui='turn-timing'] .aether-button[hidden] {
+.aether-ui[data-aether-ui='turn-metrics'] *,
+.aether-ui[data-aether-ui='turn-timing'] *,
+.aether-ui[data-aether-ui='turn-timing-list'] * {
+  font-weight: 400;
+}
+[data-aether-ui='turn-timing-list'][hidden] {
   display: none;
 }
 .aether-telemetry-tool { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
-.aether-telemetry-tool strong { color: var(--aether-ui-fg); overflow-wrap: anywhere; }
-.aether-telemetry-tool [data-status="pending"] { color: var(--aether-ui-muted); }
-.aether-telemetry-tool [data-status="error"] { color: var(--aether-ui-danger); }
-.aether-telemetry-tool [data-status="running"] { color: var(--aether-ui-warning); }
+.aether-telemetry-tool-name { font-weight: 400; overflow-wrap: anywhere; }
+.aether-telemetry-tool-actions { display: flex; gap: 8px; }
 
 `;
+
+function formatToolDuration(ms: number) {
+  if (ms < 1_000) return '<1s';
+  if (ms < 60_000) return `${Math.min(59.9, Number((ms / 1_000).toFixed(1)))}s`;
+  return formatDuration(ms);
+}
+
+type AggregatedTool = { name: string; count: number; durationMs: number | null };
+
+export function aggregateTurnTools(tools: TurnToolCall[]): AggregatedTool[] {
+  const groups: AggregatedTool[] = [];
+  for (const { name, durationMs } of tools) {
+    const previous = groups.at(-1);
+    if (previous?.name === name) {
+      previous.count++;
+      if (durationMs !== null) previous.durationMs = (previous.durationMs ?? 0) + durationMs;
+    } else {
+      groups.push({ name, count: 1, durationMs });
+    }
+  }
+  return groups;
+}
+
+function formatTotalToolDuration(ms: number) {
+  if (ms < 1_000) return '<1 秒';
+  const seconds = Math.floor(ms / 1_000);
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分钟 ${seconds % 60} 秒`;
+}
+
+function lastNativeChild(parent: Element) {
+  return Array.from(parent.children).findLast((child) => !child.matches(own));
+}
+
+function hasNativeResponseControl(element: Element) {
+  return (
+    element.matches(responseControlSelector) ||
+    Array.from(element.querySelectorAll(responseControlSelector)).some(
+      (control) => !control.closest(own),
+    )
+  );
+}
 
 function recentSpeed(value: number | null, unit: TokenUnit) {
   return value === null ? '— tok/s' : `${formatTokens(value, unit)} tok/s`;
@@ -246,12 +304,19 @@ function matchedTurns(anchors: Element[], turns: TurnMetrics[]) {
   });
 }
 
+function footerDuration(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return minutes ? `${minutes} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+}
+
 function summary(turn: TurnMetrics, { turnFooterFields: fields, tokenUnit }: TelemetryFlags) {
+  const model = fields.model && formatModelShortName(turn.model);
   return [
     fields.tokens && `${formatTokens(turn.totalTokens, tokenUnit)} Token`,
-    fields.cacheHit && `缓存 ${formatPercent(turn.cacheHitRate)}`,
-    fields.duration && turn.durationMs !== null && formatDuration(turn.durationMs),
-    fields.model && formatModelShortName(turn.model),
+    fields.duration && turn.durationMs !== null && footerDuration(turn.durationMs),
+    fields.cacheHit && `缓存 ${(turn.cacheHitRate * 100).toFixed(1)}%`,
+    model && `${model}`,
     fields.subagent &&
       turn.subagentTokens > 0 &&
       `子智能体 ${formatTokens(turn.subagentTokens, tokenUnit)} Token`,
@@ -280,7 +345,20 @@ export function createTelemetryUi(
   const footers = new Map<Element, ReturnType<typeof createFooter>>();
   const timings = new Map<Element, ReturnType<typeof createTiming>>();
   const expandedSteps = new Set<number>();
+  const fullToolSteps = new Set<number>();
   let timingId = 0;
+  let clock:
+    | { anchor: Element; stepIndex: number | null; startedAt: number; initialDuration: number }
+    | undefined;
+  let turnTimer: ReturnType<typeof setInterval> | undefined;
+  let tickTurn: (() => void) | undefined;
+  let blurred = false;
+
+  function stopTurnTimer() {
+    clearInterval(turnTimer);
+    turnTimer = undefined;
+    tickTurn = undefined;
+  }
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, value = '') {
     const node = doc.createElement(tag);
@@ -607,7 +685,7 @@ export function createTelemetryUi(
       details.style.bottom = `${win.innerHeight - anchor.top + 8}px`;
     }
 
-    function setOpen(open: boolean) {
+    function setOpen(open: string | boolean) {
       if (open === !details.hidden) return;
       tooltip.hide();
       details.hidden = !open;
@@ -743,7 +821,13 @@ export function createTelemetryUi(
   }
 
   function setActive(conversationId: string | null) {
-    if (activeId !== conversationId) expandedSteps.clear();
+    if (activeId !== conversationId) {
+      stopTurnTimer();
+      clock = undefined;
+      clearTimings();
+      for (const footer of footers.values()) footer.remove();
+      footers.clear();
+    }
     activeId = conversationId;
     snapshot =
       (managedActivation && !conversationId) || stateTelemetry?.conversationId === conversationId
@@ -777,15 +861,21 @@ export function createTelemetryUi(
     if (conversationId) setActive(conversationId);
   }
 
-  function createFooter() {
+  function createFooter(stepIndex: number | null) {
     const node = element('div');
+    node.className = 'aether-ui';
     node.setAttribute('data-aether-ui', 'turn-metrics');
-    node.setAttribute('tabindex', '0');
+    if (stepIndex !== null) node.setAttribute('tabindex', '0');
+    const label = element('span');
     const tooltip = attachTooltip(doc, node, { text: '', placement: 'top' });
+    node.append(label);
     return {
       node,
-      update(label: string, title: string) {
-        if (node.textContent !== label) node.textContent = label;
+      stepIndex,
+      setLabel(value: string) {
+        if (label.textContent !== value) label.textContent = value;
+      },
+      update(title: string) {
         if (node.title !== title) {
           node.title = title;
           tooltip.update({ text: title });
@@ -798,109 +888,224 @@ export function createTelemetryUi(
     };
   }
 
+  function clearTimings() {
+    for (const timing of timings.values()) timing.remove();
+    timings.clear();
+    expandedSteps.clear();
+    fullToolSteps.clear();
+  }
+
   function createTiming(stepIndex: number) {
     const lifecycle = new AbortController();
+    const { signal } = lifecycle;
     const node = element('div');
-    node.className = 'aether-ui aether-telemetry-timing';
+    node.className = 'aether-ui';
     node.setAttribute('data-aether-ui', 'turn-timing');
+    const staticLabel = element('span');
     const list = element('ul');
+    list.className = 'aether-ui';
     list.id = `aether-turn-tools-${++timingId}`;
     list.setAttribute('data-aether-ui', 'turn-timing-list');
     list.setAttribute('aria-label', '本轮工具调用');
-    const text = element('span');
-    const icon = styled('span', 'chevron', ' ▸');
+
+    const count = element('span');
+    const icon = styled('span', 'chevron');
     icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = ' ▸';
     const content = element('span');
-    content.append(text, icon);
+    content.append(count, icon);
     const { element: button } = createButton(doc, {
       icon: content,
       size: 'sm',
       variant: 'ghost',
-      signal: lifecycle.signal,
+      signal,
       onClick() {
         if (expandedSteps.has(stepIndex)) expandedSteps.delete(stepIndex);
         else expandedSteps.add(stepIndex);
-        syncExpanded();
+        syncTools();
       },
     });
     button.setAttribute('aria-controls', list.id);
-    const plain = element('span');
-    node.append(button, plain, list);
+    const moreRow = styled('li', 'tool-actions');
+    const { element: collapseButton } = createButton(doc, {
+      label: '收起',
+      size: 'sm',
+      variant: 'ghost',
+      signal,
+      onClick() {
+        expandedSteps.delete(stepIndex);
+        fullToolSteps.delete(stepIndex);
+        syncTools();
+        button.focus();
+      },
+    });
+    const moreLabel = element('span');
+    const { element: moreButton } = createButton(doc, {
+      icon: moreLabel,
+      size: 'sm',
+      variant: 'ghost',
+      signal,
+      onClick() {
+        if (fullToolSteps.has(stepIndex)) fullToolSteps.delete(stepIndex);
+        else fullToolSteps.add(stepIndex);
+        syncTools();
+        moreButton.focus();
+      },
+    });
+    moreRow.append(collapseButton, moreButton);
 
-    function syncExpanded() {
-      const open = expandedSteps.has(stepIndex) && !button.hidden;
+    let details: TurnMetrics['tools'];
+    let tools: AggregatedTool[] = [];
+    let total: number | null = null;
+    let renderedTools: AggregatedTool[] | undefined;
+    let renderedCount = 0;
+    const toolLimit = 10;
+
+    function syncTools() {
+      const open = expandedSteps.has(stepIndex) && tools.length > 0;
       if (button.getAttribute('aria-expanded') !== String(open))
         button.setAttribute('aria-expanded', String(open));
       if (list.hidden === open) list.hidden = !open;
+      if (!open) return;
+      const full = fullToolSteps.has(stepIndex);
+      const shown = full ? tools.length : Math.min(toolLimit, tools.length);
+      if (renderedTools === tools && renderedCount === shown) return;
+      renderedTools = tools;
+      renderedCount = shown;
+      list.replaceChildren(
+        ...tools.slice(0, shown).map((tool) => {
+          const item = styled('li', 'tool');
+          const name = tool.count > 1 ? `${tool.name} *${tool.count}` : tool.name;
+          item.append(styled('span', 'tool-name', name));
+          if (tool.durationMs !== null)
+            item.append(element('span', formatToolDuration(tool.durationMs)));
+          return item;
+        }),
+      );
+      if (tools.length > toolLimit) {
+        moreLabel.textContent = full ? '仅显示前 10 条' : `展开其余 ${tools.length - toolLimit} 条`;
+        moreButton.setAttribute('aria-expanded', String(full));
+        list.append(moreRow);
+      }
     }
 
-    let previousTools: TurnMetrics['tools'];
     return {
       node,
       stepIndex,
-      update(turn: TurnMetrics, label: string) {
-        const tools = turn.tools;
-        const interactive = !!tools?.length;
-        if (button.hidden === interactive) button.hidden = !interactive;
-        if (plain.hidden !== interactive) plain.hidden = interactive;
-        if (text.textContent !== label) text.textContent = label;
-        if (plain.textContent !== label) plain.textContent = label;
-        if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
-        if (tools !== previousTools) {
-          previousTools = tools;
-          list.replaceChildren(
-            ...(tools ?? []).map((tool) => {
-              const item = styled('li', 'tool');
-              const status = element('span', toolStatusLabels[tool.status]);
-              status.setAttribute('data-status', tool.status);
-              item.append(element('strong', tool.name), status);
-              if (tool.durationMs !== null)
-                item.append(element('span', formatDuration(tool.durationMs)));
-              if (tool.summary) item.append(element('span', tool.summary));
-              return item;
-            }),
-          );
+      isDisconnected() {
+        return !node.isConnected || (tools.length > 0 && !list.isConnected);
+      },
+      update(anchor: Element, turn: TurnMetrics, toolCount: number) {
+        if (details !== turn.tools) {
+          details = turn.tools;
+          tools = aggregateTurnTools(details ?? []);
+          total = null;
+          for (const { durationMs } of tools) {
+            if (durationMs !== null) total = (total ?? 0) + durationMs;
+          }
         }
-        syncExpanded();
+        const label =
+          total === null
+            ? `${toolCount} 工具`
+            : `${toolCount} 工具 总用时 ${formatTotalToolDuration(total)}`;
+        const trigger = tools.length ? button : staticLabel;
+        if (node.firstChild !== trigger) node.replaceChildren(trigger);
+        const text = tools.length ? count : staticLabel;
+        if (text.textContent !== label) text.textContent = label;
+        if (tools.length && button.getAttribute('aria-label') !== label)
+          button.setAttribute('aria-label', label);
+        if (anchor.firstChild !== node) anchor.insertBefore(node, anchor.firstChild);
+        if (tools.length) {
+          if (list.parentNode !== anchor || list.previousSibling !== node)
+            anchor.insertBefore(list, node.nextSibling);
+        } else {
+          list.remove();
+          expandedSteps.delete(stepIndex);
+          fullToolSteps.delete(stepIndex);
+        }
+        syncTools();
       },
       remove() {
         lifecycle.abort();
         node.remove();
+        list.remove();
       },
     };
   }
 
+  function mountFooter(anchor: Element, stepIndex: number | null) {
+    let footer = footers.get(anchor);
+    if (footer && footer.stepIndex !== stepIndex) {
+      footer.remove();
+      footer = undefined;
+    }
+    const current = footer ?? createFooter(stepIndex);
+    footers.set(anchor, current);
+    const toolbar = findResponseToolbar(anchor);
+    const row = toolbar ? findResponseToolbarRow(anchor, toolbar.parent) : null;
+    const tail = row ? lastNativeChild(row) : undefined;
+    const metaContainer = tail && isHorizontalFlex(tail) && !hasNativeResponseControl(tail);
+    const parent = metaContainer ? tail : (row ?? toolbar?.parent ?? anchor);
+    const previous = metaContainer ? lastNativeChild(parent) : tail;
+    const hasMeta = !!previous && !hasNativeResponseControl(previous);
+    if (current.node.hasAttribute('data-after-meta') !== hasMeta) {
+      if (hasMeta) current.node.setAttribute('data-after-meta', '');
+      else current.node.removeAttribute('data-after-meta');
+    }
+    if (current.node.parentNode !== parent || parent.lastChild !== current.node)
+      parent.append(current.node);
+    return current;
+  }
+
   function renderTurns() {
     const flags = state.config.telemetry;
-    const matches =
-      snapshot && activeId && (flags.showTurnFooter || flags.showTurnTiming)
-        ? matchedTurns(findAssistantResponseAnchors(doc), snapshot.turns)
-        : [];
+    const enabled = flags.showTurnFooter || flags.showTurnTiming;
+    const anchors = activeId && enabled ? findAssistantResponseAnchors(doc) : [];
+    const turns = snapshot?.turns ?? [];
+    const matches = matchedTurns(anchors, turns);
+    const latest = anchors.at(-1);
+    const latestTurn = matches.find(([anchor]) => anchor === latest)?.[1];
+    const live =
+      latest &&
+      flags.showTurnFooter &&
+      flags.turnFooterFields.duration &&
+      isCurrentAssistantReply(doc, latest) &&
+      (isConversationStreaming(doc) ||
+        (latestTurn &&
+          latestTurn === turns.at(-1) &&
+          (latestTurn.durationMs === null ||
+            latestTurn.tools?.some(({ status }) => status === 'running'))));
+    if (live && latest) {
+      const stepIndex = latestTurn?.stepIndex ?? null;
+      if (
+        !clock ||
+        (clock.anchor !== latest && (stepIndex === null || clock.stepIndex !== stepIndex)) ||
+        (clock.stepIndex !== null && clock.stepIndex !== stepIndex)
+      ) {
+        clock = {
+          anchor: latest,
+          stepIndex,
+          startedAt: Date.now(),
+          initialDuration: latestTurn?.durationMs ?? 0,
+        };
+      } else {
+        clock.anchor = latest;
+        clock.stepIndex = stepIndex;
+      }
+    } else clock = undefined;
+    const currentClock = clock;
+    const elapsed =
+      currentClock && (() => currentClock.initialDuration + Date.now() - currentClock.startedAt);
+    let tick: (() => void) | undefined;
     const activeFooters = new Set<Element>();
     const activeTimings = new Set<Element>();
+    if (!flags.showTurnTiming) clearTimings();
     for (const [anchor, turn] of matches) {
       const unit = flags.tokenUnit;
-      const label = flags.showTurnFooter ? summary(turn, flags) : '';
-      if (label) {
-        activeFooters.add(anchor);
-        const footer = footers.get(anchor) ?? createFooter();
-        footers.set(anchor, footer);
-        footer.update(
-          label,
-          [
-            `新输入 ${formatTokens(turn.inputTokens, unit)}`,
-            `缓存读取 ${formatTokens(turn.cacheReadTokens, unit)}`,
-            `输出 ${formatTokens(turn.outputTokens, unit)}`,
-            `合计 ${formatTokens(turn.totalTokens, unit)}`,
-            `TTFT ${formatDuration(turn.ttftMs ?? null)}`,
-            `工具调用 ${turn.toolCalls}`,
-            `模型 ${formatModelShortName(turn.model) ?? '—'}`,
-          ].join(' · '),
-        );
-        if (footer.node.parentNode !== anchor) anchor.append(footer.node);
-      }
-      const toolCount = Math.max(turn.toolCalls, turn.tools?.length ?? 0);
-      if (flags.showTurnTiming && (turn.durationMs !== null || toolCount > 0)) {
+      const toolCount = flags.showTurnTiming
+        ? Math.max(turn.toolCalls, turn.tools?.length ?? 0)
+        : 0;
+      if (toolCount > 0) {
         activeTimings.add(anchor);
         let timing = timings.get(anchor);
         if (timing && timing.stepIndex !== turn.stepIndex) {
@@ -909,18 +1114,40 @@ export function createTelemetryUi(
         }
         timing ??= createTiming(turn.stepIndex);
         timings.set(anchor, timing);
-        timing.update(
-          turn,
-          [
-            turn.durationMs !== null ? `用时 ${formatDuration(turn.durationMs)}` : '',
-            toolCount ? `${toolCount} 次工具调用` : '',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-        );
-        const first = anchor.childNodes[0] ?? null;
-        if (first !== timing.node) anchor.insertBefore(timing.node, first);
+        timing.update(anchor, turn, toolCount);
       }
+      if (!flags.showTurnFooter) continue;
+      const liveElapsed = anchor === latest ? elapsed : undefined;
+      function getLabel() {
+        const durationMs = liveElapsed
+          ? Math.max(turn.durationMs ?? 0, liveElapsed())
+          : turn.durationMs;
+        return summary({ ...turn, durationMs }, flags);
+      }
+      const label = getLabel();
+      if (!label) continue;
+      activeFooters.add(anchor);
+      const current = mountFooter(anchor, turn.stepIndex);
+      current.setLabel(label);
+      current.update(
+        [
+          `新输入 ${formatTokens(turn.inputTokens, unit)}`,
+          `缓存读取 ${formatTokens(turn.cacheReadTokens, unit)}`,
+          `输出 ${formatTokens(turn.outputTokens, unit)}`,
+          `合计 ${formatTokens(turn.totalTokens, unit)}`,
+          `TTFT ${formatDuration(turn.ttftMs ?? null)}`,
+          `模型 ${formatModelShortName(turn.model) ?? '—'}`,
+        ].join(' · '),
+      );
+
+      if (liveElapsed) tick = () => current.setLabel(getLabel());
+    }
+    if (latest && elapsed && !latestTurn) {
+      activeFooters.add(latest);
+      const footer = mountFooter(latest, null);
+      footer.update('');
+      tick = () => footer.setLabel(footerDuration(elapsed()));
+      tick();
     }
     for (const [anchor, footer] of footers) {
       if (activeFooters.has(anchor)) continue;
@@ -932,6 +1159,13 @@ export function createTelemetryUi(
       timing.remove();
       timings.delete(anchor);
     }
+    if (tick && !doc.hidden && !blurred && (doc.hasFocus?.() ?? true)) {
+      tickTurn = tick;
+      turnTimer ??= setInterval(() => {
+        if (findActiveConversationId(doc) !== activeId) sync();
+        else tickTurn?.();
+      }, 1000);
+    } else stopTurnTimer();
   }
 
   function sync(dataChanged = false, conversationId = findActiveConversationId(doc)) {
@@ -973,10 +1207,29 @@ export function createTelemetryUi(
     if (win) {
       win.addEventListener('popstate', onRoute, { signal });
       win.addEventListener('hashchange', onRoute, { signal });
+      win.addEventListener(
+        'blur',
+        () => {
+          blurred = true;
+          stopTurnTimer();
+        },
+        { signal },
+      );
+      win.addEventListener(
+        'focus',
+        () => {
+          blurred = false;
+          onRoute();
+        },
+        { signal },
+      );
       doc.addEventListener(
         'visibilitychange',
         () => {
-          if (doc.hidden) return;
+          if (doc.hidden) {
+            stopTurnTimer();
+            return;
+          }
           onRoute();
           retryActivation();
         },
@@ -989,10 +1242,17 @@ export function createTelemetryUi(
     }
     const Observer = doc.defaultView?.MutationObserver;
     if (!Observer) return;
+    const anchorChanges = [
+      telemetryAnchorSelector,
+      sessionAnchorSelector,
+      responseToolbarSelector,
+      responseControlSelector,
+    ].join(', ');
     observer = new Observer((changes) => {
       const disconnected =
         (view && !view.root.isConnected) ||
-        [...footers.values(), ...timings.values()].some(({ node }) => !node.isConnected);
+        [...footers.values()].some(({ node }) => !node.isConnected) ||
+        [...timings.values()].some((timing) => timing.isDisconnected());
       const hostChanges = changes.filter(({ target, type, addedNodes, removedNodes }) => {
         const node = target.nodeType === 1 ? (target as Element) : target.parentElement;
         if (node?.closest(own)) return false;
@@ -1008,17 +1268,17 @@ export function createTelemetryUi(
       if (
         disconnected ||
         activeId !== conversationId ||
-        hostChanges.some(({ target, type, addedNodes, removedNodes }) => {
-          if (type === 'attributes') return true;
+        hostChanges.some(({ target, type, attributeName, addedNodes, removedNodes }) => {
+          if (type === 'attributes' && sessionAnchorAttributes.includes(attributeName ?? ''))
+            return true;
           const host = target.nodeType === 1 ? (target as Element) : target.parentElement;
-          if (host?.closest("[data-testid='agent-response']")) return true;
+          if (host && isResponseArea(host)) return true;
           return [...addedNodes, ...removedNodes].some((node) => {
             if (node.nodeType !== 1) return false;
             const element = node as Element;
             return (
               !element.matches(own) &&
-              (element.matches(telemetryAnchorSelector) ||
-                element.querySelector(telemetryAnchorSelector))
+              (element.matches(anchorChanges) || element.querySelector(anchorChanges))
             );
           });
         })
@@ -1029,7 +1289,7 @@ export function createTelemetryUi(
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: telemetryAnchorAttributes,
+      attributeFilter: [...new Set([...sessionAnchorAttributes, ...responseLabelAttributes])],
     });
   }
 
@@ -1058,9 +1318,10 @@ export function createTelemetryUi(
     view = undefined;
     for (const footer of footers.values()) footer.remove();
     footers.clear();
-    for (const timing of timings.values()) timing.remove();
-    timings.clear();
-    expandedSteps.clear();
+    stopTurnTimer();
+    clock = undefined;
+    blurred = false;
+    clearTimings();
     activeId = undefined;
     stateTelemetry = undefined;
     snapshot = null;

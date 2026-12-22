@@ -9,6 +9,12 @@ import {
   findComposerTelemetryAnchor,
   findHostSessionServices,
   findUserStepAnchors,
+  findResponseToolbar,
+  hasNativeBranchAction,
+  isResponseArea,
+  responseLabelAttributes,
+  responseControlSelector,
+  responseToolbarSelector,
   forkConversationUrl,
   getAssistantStepIndex,
   getResponseTurnIndex,
@@ -16,6 +22,7 @@ import {
   getUserStepIndex,
   hasUserMessageAttachments,
   isConversationStreaming,
+  isCurrentAssistantReply,
   readUserMessagePayload,
   replaceUserMessageText,
   sessionAnchorAttributes,
@@ -38,30 +45,7 @@ const uiStyleSelector = 'style[data-aether-ui="ui-kit-style"]';
 const EDIT_HIDDEN = 'data-aether-edit-hidden';
 const EDITING_BUBBLE = 'data-aether-editing-bubble';
 const SYNC_DELAY = 25;
-const responseControlSelector = 'button, [role="button"]';
-const responseToolbarSelector = [
-  '[role="toolbar"]',
-  '[data-testid="response-actions"]',
-  '[data-testid="message-actions"]',
-  '.response-actions',
-  '.message-actions',
-].join(', ');
 const responseToolbarContent = `${responseControlSelector}, ${responseToolbarSelector}`;
-const responseLabelAttributes = [
-  'aria-label',
-  'aria-describedby',
-  'title',
-  'data-tooltip',
-  'data-tooltip-content',
-  'data-testid',
-  'role',
-  'class',
-  'style',
-  'data-lucide',
-  'data-icon',
-];
-const responseBoundary = [chat.response, chat.userStep, chat.composer].join(', ');
-const codeBlock = 'pre, code, [data-testid="code-block"], .code-block, .monaco-editor';
 const editOverrides = `
 [${EDITING_BUBBLE}] {
   inline-size: 100% !important; width: 100% !important;
@@ -122,8 +106,6 @@ interface AnchorButton {
   tooltip: Tooltip;
 }
 
-type ResponseAction = 'copy' | 'like' | 'dislike';
-
 interface Draft {
   conversationId: string;
   text: string;
@@ -171,137 +153,6 @@ function touchesAnchors(node: Node) {
   if (node.nodeType !== 1 || injected(node)) return false;
   const element = node as Element;
   return element.matches(sessionAnchorSelector) || !!element.querySelector(sessionAnchorSelector);
-}
-
-function responseAction(button: Element): ResponseAction | undefined {
-  if (injected(button) || button.closest(codeBlock)) return;
-  const descriptions = button.getAttribute('aria-describedby')?.trim().split(/\s+/) ?? [];
-  const values = [
-    button.getAttribute('aria-label'),
-    button.getAttribute('title'),
-    button.getAttribute('data-tooltip'),
-    button.getAttribute('data-tooltip-content'),
-    button.getAttribute('data-testid'),
-    button.textContent,
-    ...descriptions.map((id) => button.ownerDocument.getElementById(id)?.textContent),
-  ];
-  for (const svg of button.querySelectorAll('svg')) {
-    values.push(
-      svg.getAttribute('class'),
-      svg.getAttribute('data-lucide'),
-      svg.getAttribute('data-icon'),
-      svg.getAttribute('aria-label'),
-      svg.querySelector('title')?.textContent,
-    );
-  }
-  for (const value of values) {
-    const label =
-      value
-        ?.trim()
-        .toLowerCase()
-        .replace(/[\s_]+/g, '-') ?? '';
-    if (
-      /不喜欢|不佳的回复|差评|踩|差回复|无帮助|不满意|\b(?:thumbs?-down|dislike|downvote|not-helpful|negative-feedback|bad)\b/.test(
-        label,
-      )
-    )
-      return 'dislike';
-    if (
-      /喜欢|优质回复|好评|赞|好回复|有帮助|满意|\b(?:thumbs?-up|like|upvote|helpful|positive-feedback|good)\b/.test(
-        label,
-      )
-    )
-      return 'like';
-    if (/复制|\b(?:copy|lucide-check)\b/.test(label)) return 'copy';
-  }
-}
-
-function scopeBoundary(element: Element) {
-  return element.matches(responseBoundary) || !!element.querySelector(responseBoundary);
-}
-
-function responseScopes(anchor: Element) {
-  const scopes = [anchor];
-  for (let node = anchor.nextSibling; node; node = node.nextSibling) {
-    if (node.nodeType !== 1) continue;
-    const sibling = node as Element;
-    if (scopeBoundary(sibling)) break;
-    if (!injected(sibling)) scopes.push(sibling);
-  }
-  return scopes;
-}
-
-function isVerticalToolbar(element: Element, style?: CSSStyleDeclaration) {
-  return (
-    style?.flexDirection?.startsWith('column') || element.matches('.flex-col, .flex-col-reverse')
-  );
-}
-
-function findResponseToolbar(anchor: Element): Placement {
-  let placement: Placement = { parent: anchor, before: null };
-  let bestScore = 0;
-  for (const scope of responseScopes(anchor)) {
-    const candidates = new Map<Element, { actions: Set<ResponseAction>; last: Element }>();
-    for (const button of scope.querySelectorAll(responseControlSelector)) {
-      const boundary = button.closest(responseBoundary);
-      if (boundary && boundary !== anchor) continue;
-      const action = responseAction(button);
-      if (!action) continue;
-      for (let child: Element = button; child !== scope;) {
-        const parent = child.parentElement;
-        if (!parent) break;
-        const entry = candidates.get(parent) ?? { actions: new Set(), last: child };
-        entry.actions.add(action);
-        entry.last = child;
-        candidates.set(parent, entry);
-        if (
-          parent.matches(responseToolbarSelector) &&
-          !isVerticalToolbar(parent, parent.ownerDocument.defaultView?.getComputedStyle?.(parent))
-        )
-          break;
-        child = parent;
-      }
-    }
-    for (const [parent, { actions, last }] of candidates) {
-      const style = parent.ownerDocument.defaultView?.getComputedStyle?.(parent);
-      if (isVerticalToolbar(parent, style)) continue;
-      const toolbar = parent.matches(responseToolbarSelector);
-      const horizontal = style?.display?.includes('flex') || parent.matches('.flex, .inline-flex');
-      const score = 4 * actions.size + (horizontal ? 2 : 0) + (toolbar ? 1 : 0);
-      if (score > bestScore || (score === bestScore && placement.parent.contains(parent))) {
-        let tail = last;
-        for (let next = tail.nextSibling; next; next = next.nextSibling) {
-          if (next.nodeType !== 1) continue;
-          const sibling = next as Element;
-          if (injected(sibling)) continue;
-          if (
-            sibling.matches(responseControlSelector) ||
-            sibling.querySelector(responseControlSelector)
-          ) {
-            tail = sibling;
-            continue;
-          }
-          break;
-        }
-        bestScore = score;
-        placement = { parent, before: tail.nextSibling };
-      }
-    }
-  }
-  return placement;
-}
-
-function isResponseArea(target: Element) {
-  const boundary = target.closest(responseBoundary);
-  if (boundary) return boundary.matches(chat.response);
-  for (let element: Element | null = target; element; element = element.parentElement) {
-    for (let node = element.previousSibling; node; node = node.previousSibling) {
-      if (node.nodeType !== 1) continue;
-      const sibling = node as Element;
-      if (scopeBoundary(sibling)) return sibling.matches(chat.response);
-    }
-  }
-  return false;
 }
 
 function relevantMutation(mutation: MutationRecord) {
@@ -482,7 +333,7 @@ export function createSessionActions(doc: Document): RendererModule & {
     buttons: Map<Element, AnchorButton>,
     anchors: Element[],
     kind: 'branch' | 'edit',
-    place: (anchor: Element) => Placement,
+    place: (anchor: Element) => Placement | null,
     action: (anchor: Element, control: ActionButton) => void,
   ) {
     const live = new Set(anchors);
@@ -492,8 +343,14 @@ export function createSessionActions(doc: Document): RendererModule & {
       buttons.delete(anchor);
     }
     for (const anchor of anchors) {
-      const { parent, before } = place(anchor);
+      const placement = place(anchor);
       const existing = buttons.get(anchor);
+      if (!placement) {
+        if (existing) removeButton(existing);
+        buttons.delete(anchor);
+        continue;
+      }
+      const { parent, before } = placement;
       if (existing) {
         const { element } = existing.control;
         if (
@@ -647,15 +504,7 @@ export function createSessionActions(doc: Document): RendererModule & {
       (node) => !node.closest(OWN_UI) && !node.parentElement?.closest(chat.response),
     );
     const last = anchors.at(-1);
-    if (last && isConversationStreaming(doc)) {
-      const messages = Array.from(
-        (doc.querySelector(chat.conversation) ?? doc).querySelectorAll(
-          `${chat.response}, ${chat.userStep}, ${chat.userMessage}, ${chat.userBubble}`,
-        ),
-      );
-      const latestUser = messages.findLastIndex((node) => !node.matches(chat.response));
-      if (latestUser < messages.indexOf(last)) anchors.pop();
-    }
+    if (last && isConversationStreaming(doc) && isCurrentAssistantReply(doc, last)) anchors.pop();
     return anchors;
   }
 
@@ -1049,7 +898,19 @@ export function createSessionActions(doc: Document): RendererModule & {
         branchButtons,
         branch && conversationId ? branchAnchors() : [],
         'branch',
-        findResponseToolbar,
+        (anchor) => {
+          const toolbar = findResponseToolbar(anchor);
+          if (toolbar && hasNativeBranchAction(toolbar.parent)) return null;
+          return (
+            toolbar ?? {
+              parent: anchor,
+              before:
+                Array.from(anchor.children).find((child) =>
+                  child.matches('[data-aether-ui="turn-metrics"]'),
+                ) ?? null,
+            }
+          );
+        },
         showBranch,
       );
       syncButtons(
