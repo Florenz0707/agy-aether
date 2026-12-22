@@ -81,6 +81,8 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   let completed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let batch: ReturnType<typeof setTimeout> | undefined;
+  const lifecycle = new AbortController();
+  const { signal } = lifecycle;
   let disposed = false;
   let snapshot: ActivitySnapshot = {
     phase: 'idle',
@@ -170,6 +172,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   }
 
   function interaction(event: Event) {
+    if (disposed) return;
     const now = Date.now();
     lastInteractionAt = now;
     const isTypingEvent = typingEvents.some((type) => event.type === type);
@@ -240,15 +243,15 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     attributes: true,
     attributeFilter: effectActivityAttributes,
   });
-  doc.addEventListener('visibilitychange', visibility);
+  doc.addEventListener('visibilitychange', visibility, { signal });
   for (const type of interactionEvents)
-    doc.addEventListener(type, interaction, { capture: true, passive: true });
-  win?.addEventListener('focus', focus);
-  win?.addEventListener('blur', blur);
-  win?.addEventListener('popstate', refresh);
-  win?.addEventListener('hashchange', refresh);
+    doc.addEventListener(type, interaction, { capture: true, passive: true, signal });
+  win?.addEventListener('focus', focus, { signal });
+  win?.addEventListener('blur', blur, { signal });
+  win?.addEventListener('popstate', refresh, { signal });
+  win?.addEventListener('hashchange', refresh, { signal });
   const navigation = (win as (Window & { navigation?: EventTarget }) | null)?.navigation;
-  navigation?.addEventListener('currententrychange', refresh);
+  navigation?.addEventListener('currententrychange', refresh, { signal });
   let href = win?.location?.href;
   const routeTimer =
     !navigation && win?.location
@@ -296,13 +299,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
       clearTimeout(timer);
       clearTimeout(batch);
       clearInterval(routeTimer);
-      doc.removeEventListener('visibilitychange', visibility);
-      for (const type of interactionEvents) doc.removeEventListener(type, interaction, true);
-      win?.removeEventListener('focus', focus);
-      win?.removeEventListener('blur', blur);
-      win?.removeEventListener('popstate', refresh);
-      win?.removeEventListener('hashchange', refresh);
-      navigation?.removeEventListener('currententrychange', refresh);
+      lifecycle.abort();
       motion?.removeEventListener('change', visibilityChanged);
     },
   };
