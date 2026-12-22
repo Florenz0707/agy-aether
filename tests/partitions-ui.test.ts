@@ -349,7 +349,7 @@ test('keeps a failed group edit open for retry and removes overlays on teardown'
   assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
 });
 
-test('gives grouped headers and native rows the same inset border box and clips long titles', (t) => {
+test('styles grouped headers, projects and conversations as three levels within the same card', (t) => {
   const f = fixture();
   t.after(f.close);
   f.mount();
@@ -371,6 +371,7 @@ test('gives grouped headers and native rows the same inset border box and clips 
     'overflow-x: clip',
     'margin-inline: 4px',
     'border-inline: 1px solid var(--aether-partition-edge)',
+    'border-inline-start: 2px solid color-mix(in srgb, var(--foreground, CanvasText) 18%, transparent)',
   ]) {
     assert.ok(sizing.includes(` ${declaration};`), declaration);
   }
@@ -378,6 +379,43 @@ test('gives grouped headers and native rows the same inset border box and clips 
     css,
     /\[data-aether-partition-member\]\[data-aether-partition-pos\]\s+:is\([^\n]+\)\s*\{[^}]*min-inline-size: 0;[^}]*text-overflow: ellipsis;/,
   );
+  assert.match(
+    css,
+    /\.aether-partition-toggle \{[^}]*font-size: 13\.5px; font-weight: 700; color: var\(--foreground, CanvasText\)/,
+  );
+  assert.match(
+    css,
+    /:where\([^\n]*sidebar[^\n]*\) :is\([^\n]*project-header-container[^\n]*\) \{[^}]*background-color: color-mix\(in srgb, var\(--foreground, CanvasText\) 6%, transparent\) !important;[^}]*font-size: 13px !important;/,
+  );
+  assert.match(
+    css,
+    /:where\([^\n]*sidebar[^\n]*\) :is\([^\n]*conversation-row-sidebar[^\n]*\)[^{]*\{[^}]*font-size: 12px !important;/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-partition-member\]\[data-aether-partition-pos\] :is\([^\n]*project-header-container[^\n]*\) \{[^}]*background-color: transparent !important;/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-partition-member\]\[data-aether-partition-pos\] \{[^}]*padding-inline-start: 0;/,
+  );
+  assert.match(
+    css,
+    /:is\([^\n]*conversation-row-sidebar[^\n]*\) \{[^}]*margin-inline-start: 16px; max-inline-size: calc\(100% - 16px\);/,
+  );
+  assert.match(
+    css,
+    /&::before \{[^}]*border-inline-start: 1px solid color-mix\(in srgb, var\(--foreground, CanvasText\) 12%, transparent\)/,
+  );
+  assert.match(
+    css,
+    /:is\([^\n]*conversation-row-sidebar[^\n]*\) \{[^}]*color: var\(--muted-foreground, GrayText\)/,
+  );
+  assert.match(
+    css,
+    /&:is\(:hover, :focus-within, \[aria-selected='true'\][^\n]*\),\s*&:has\([^\n]+\) \{\s*color: var\(--foreground, CanvasText\)/,
+  );
+  assert.match(css, /padding: var\(--aether-partition-header-padding, 4px\) 3px/);
 });
 
 test('mounting and editing partitions settles native DOM mutations without another render', async (t) => {
@@ -982,6 +1020,9 @@ test('groups Antigravity virtual project blocks through the menu, context menu a
     ['middle', 'middle', 'middle', 'last'],
   );
   assert.equal(f.aether.item.getAttribute('data-aether-partition-pos'), null);
+  assert.ok(f.marketChat.matches('[data-aether-partition-member][data-aether-partition-pos]'));
+  assert.equal(f.aetherChat.getAttribute('data-aether-partition-member'), null);
+  assert.equal(f.standaloneChat.getAttribute('data-aether-partition-member'), null);
   assert.equal(f.list.querySelector("[data-aether-ui='partition-divider']")?.style.order, '20008');
   f.click('编辑 Beta');
   const edit = f.groupModal();

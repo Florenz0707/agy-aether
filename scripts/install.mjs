@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   accessSync,
   constants,
@@ -55,6 +56,44 @@ function installHooks(staging) {
   });
 }
 
+function notifySidecar() {
+  const dataDir =
+    process.env.AGY_AETHER_DATA_DIR ||
+    join(homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-aether');
+  let pid;
+  try {
+    pid = Number(readFileSync(resolve(dataDir, 'sidecar.pid'), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return;
+  // Keep command validation in sync with core/atomic-fs.ts. Signaling requires a verified PID.
+  try {
+    process.kill(pid, 0);
+    const command = execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
+      encoding: 'utf8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const args = command
+      .trim()
+      .match(
+        /^(?:\/.*\/)?(?:node(?:js|\d+)?|agy-node|Antigravity Helper)(?:\s+--[\w-]+(?:=\S+)?)*\s+(?!-)(.+)$/,
+      )?.[1];
+    const script = args?.match(/^["']?(.+?\.(?:[cm]?[jt]s))["']?(?:\s|$)/)?.[1];
+    if (script === undefined || !/(?:^|\/)sidecar\/main\.(?:mjs|ts)$/.test(script)) return;
+  } catch {
+    return;
+  }
+  try {
+    process.kill(pid, 'SIGTERM');
+    log(`Requested Sidecar restart (PID ${pid}, SIGTERM)`);
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+
 export function install(dev) {
   mkdirSync(plugins, { recursive: true });
   const current = lstatSync(destination, { throwIfNoEntry: false });
@@ -109,6 +148,7 @@ export function install(dev) {
     if (retainPrevious) log(`Previous install retained at ${previous}`);
     else rmSync(staging, { recursive: true, force: true });
   }
+  notifySidecar();
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) install(false);

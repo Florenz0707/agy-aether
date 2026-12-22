@@ -1,3 +1,14 @@
+import { isSafeMascotPackId } from './mascot-pack.ts';
+import {
+  DEFAULT_QUOTA_COLORS,
+  DEFAULT_QUOTA_THRESHOLDS,
+  normalizeHexColor,
+  sanitizeQuotaThresholds,
+  type IndicatorTone,
+  type QuotaColors,
+  type QuotaThresholds,
+  type TokenUnit,
+} from './telemetry.ts';
 import {
   parseTarget,
   REASONING_EFFORTS,
@@ -6,12 +17,30 @@ import {
   type SubagentPermission,
 } from './subagents.ts';
 
-export type MascotId = 'crab' | 'cat' | 'whale' | 'dragon';
+export const BUILTIN_MASCOT_IDS = [
+  'crab',
+  'cat',
+  'whale',
+  'dragon',
+  'dog',
+  'fox',
+  'duck',
+  'cockatiel',
+  'slime',
+  'bot',
+  'turtle',
+  'bunny',
+] as const;
+export type BuiltinMascotId = (typeof BUILTIN_MASCOT_IDS)[number];
+export type MascotId = BuiltinMascotId | `custom:${string}`;
+export type MascotScale = 'auto' | 'compact' | 'normal';
 export type MascotMode = 'off' | 'single' | 'dual';
 export type ConvRippleLevel = 'off' | 'subtle' | 'medium';
 export type RippleTriggerMode = 'click-only' | 'click-and-move';
 export type ComposerGlowStyle = 'aurora' | 'cobalt' | 'emerald' | 'amber' | 'rose' | 'mono';
 export type SidebarGlowStyle = 'sweep' | 'inner-pulse' | 'outer-pulse';
+export type UserBubblePreset = 'accent' | 'slate' | 'ocean' | 'sage' | 'sand' | 'plum' | 'custom';
+export type SidebarGlowColor = 'sync' | ComposerGlowStyle;
 
 export interface AetherConfig {
   configVersion: number;
@@ -21,6 +50,9 @@ export interface AetherConfig {
   compactChat: boolean;
   compactSidebar: boolean;
   userBubbleTint: boolean;
+  userBubblePreset: UserBubblePreset;
+  userBubbleColor: string;
+  userBubbleStrength: number;
   customCssEnabled: boolean;
   fonts: {
     latin: string;
@@ -30,6 +62,7 @@ export interface AetherConfig {
   };
   effects: {
     homeGlow: boolean;
+    convGlow: boolean;
     ambientIntensity: number;
     homeRipple: boolean;
     rippleTrigger: RippleTriggerMode;
@@ -37,14 +70,25 @@ export interface AetherConfig {
     composerGlow: boolean;
     composerGlowStyle: ComposerGlowStyle;
     composerGlowSpeed: number;
+    composerGlowThickness: number;
     sidebarGlow: boolean;
     sidebarGlowStyle: SidebarGlowStyle;
+    sidebarGlowColor: SidebarGlowColor;
+    sidebarGlowSpeed: number;
+    sidebarHideNativeSpinner: boolean;
+    smoothCaret: boolean;
+    smoothCaretWidth: number;
+    smoothCaretDamping: number;
+    smoothCaretTrail: boolean;
+    smoothCaretColor: string;
   };
   mascot: {
     mode: MascotMode;
     primary: MascotId;
     secondary: MascotId;
     interactive: boolean;
+    patrol: boolean;
+    scale: MascotScale;
   };
   telemetry: {
     enabled: boolean;
@@ -54,11 +98,28 @@ export interface AetherConfig {
     showCacheHit: boolean;
     showContext: boolean;
     showTurnFooter: boolean;
+    showTurnTiming: boolean;
+    turnFooterFields: {
+      tokens: boolean;
+      cacheHit: boolean;
+      duration: boolean;
+      model: boolean;
+      subagent: boolean;
+    };
+    tokenUnit: TokenUnit;
+    indicatorTone: IndicatorTone;
+    quotaThresholds: QuotaThresholds;
+    quotaColors: QuotaColors;
   };
   workflow: {
+    modelPickerEnhanced: boolean;
     projectPartitions: boolean;
     branchSession: boolean;
     messageEdit: boolean;
+    sidebarProjectLimit: number;
+    turnOutline: boolean;
+    taskbarUnreadBadge: boolean;
+    fileContextMenu: boolean;
   };
   subagents: {
     enabled: boolean;
@@ -84,6 +145,9 @@ export const DEFAULT_CONFIG: AetherConfig = {
   compactChat: true,
   compactSidebar: false,
   userBubbleTint: false,
+  userBubblePreset: 'accent',
+  userBubbleColor: '#6482f6',
+  userBubbleStrength: 20,
   customCssEnabled: false,
   fonts: {
     latin: '',
@@ -93,6 +157,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
   },
   effects: {
     homeGlow: true,
+    convGlow: true,
     ambientIntensity: 70,
     homeRipple: true,
     rippleTrigger: 'click-and-move',
@@ -100,14 +165,25 @@ export const DEFAULT_CONFIG: AetherConfig = {
     composerGlow: true,
     composerGlowStyle: 'aurora',
     composerGlowSpeed: 1,
+    composerGlowThickness: 1.5,
     sidebarGlow: true,
     sidebarGlowStyle: 'sweep',
+    sidebarGlowColor: 'sync',
+    sidebarGlowSpeed: 1,
+    sidebarHideNativeSpinner: true,
+    smoothCaret: true,
+    smoothCaretWidth: 2,
+    smoothCaretDamping: 1,
+    smoothCaretTrail: true,
+    smoothCaretColor: '',
   },
   mascot: {
     mode: 'single',
     primary: 'crab',
     secondary: 'cat',
     interactive: true,
+    patrol: true,
+    scale: 'auto',
   },
   telemetry: {
     enabled: true,
@@ -117,11 +193,22 @@ export const DEFAULT_CONFIG: AetherConfig = {
     showCacheHit: true,
     showContext: true,
     showTurnFooter: true,
+    showTurnTiming: true,
+    turnFooterFields: { tokens: true, cacheHit: true, duration: true, model: true, subagent: true },
+    tokenUnit: 'compact',
+    indicatorTone: 'semantic',
+    quotaThresholds: { ...DEFAULT_QUOTA_THRESHOLDS },
+    quotaColors: { ...DEFAULT_QUOTA_COLORS },
   },
   workflow: {
+    modelPickerEnhanced: true,
     projectPartitions: true,
     branchSession: true,
     messageEdit: true,
+    sidebarProjectLimit: 0,
+    turnOutline: true,
+    taskbarUnreadBadge: true,
+    fileContextMenu: true,
   },
   subagents: {
     enabled: true,
@@ -158,7 +245,14 @@ function asEnum<T extends string>(value: unknown, allowed: readonly T[], fallbac
     : fallback;
 }
 
-const MASCOT_IDS: readonly MascotId[] = ['crab', 'cat', 'whale', 'dragon'];
+function asMascotId(value: unknown, fallback: MascotId): MascotId {
+  if (typeof value === 'string' && value.startsWith('custom:')) {
+    const id = value.slice(7);
+    if (isSafeMascotPackId(id)) return `custom:${id}`;
+  }
+  return BUILTIN_MASCOT_IDS.find((id) => id === value) ?? fallback;
+}
+const MASCOT_SCALES: readonly MascotScale[] = ['auto', 'compact', 'normal'];
 const MASCOT_MODES: readonly MascotMode[] = ['off', 'single', 'dual'];
 const CONV_RIPPLE_LEVELS: readonly ConvRippleLevel[] = ['off', 'subtle', 'medium'];
 const COMPOSER_GLOW_STYLES: readonly ComposerGlowStyle[] = [
@@ -170,6 +264,22 @@ const COMPOSER_GLOW_STYLES: readonly ComposerGlowStyle[] = [
   'mono',
 ];
 const SIDEBAR_GLOW_STYLES: readonly SidebarGlowStyle[] = ['sweep', 'inner-pulse', 'outer-pulse'];
+const SIDEBAR_GLOW_COLORS: readonly SidebarGlowColor[] = ['sync', ...COMPOSER_GLOW_STYLES];
+const USER_BUBBLE_PRESETS: readonly UserBubblePreset[] = [
+  'accent',
+  'slate',
+  'ocean',
+  'sage',
+  'sand',
+  'plum',
+  'custom',
+];
+
+function objectFields(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
 
 export function sanitizeConfig(raw: unknown): AetherConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -183,6 +293,9 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     obj.telemetry && typeof obj.telemetry === 'object'
       ? (obj.telemetry as Record<string, unknown>)
       : {};
+  const footer = objectFields(telemetry.turnFooterFields);
+  const colors = objectFields(telemetry.quotaColors);
+  const defaults = DEFAULT_CONFIG.telemetry;
   const workflow =
     obj.workflow && typeof obj.workflow === 'object'
       ? (obj.workflow as Record<string, unknown>)
@@ -196,7 +309,7 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
 
   const defaultTarget = asString(subagents.defaultTarget, DEFAULT_CONFIG.subagents.defaultTarget);
   function telemetryFlag(
-    key: keyof AetherConfig['telemetry'],
+    key: 'showQuota5h' | 'showQuotaWeekly' | 'showSpeed' | 'showCacheHit' | 'showContext',
     legacyKey: 'showQuotaRing' | 'showContextRing' | 'showSpeedAndCache',
   ): boolean {
     return asBoolean(
@@ -216,6 +329,15 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     compactChat: asBoolean(obj.compactChat, DEFAULT_CONFIG.compactChat),
     compactSidebar: asBoolean(obj.compactSidebar, DEFAULT_CONFIG.compactSidebar),
     userBubbleTint: asBoolean(obj.userBubbleTint, DEFAULT_CONFIG.userBubbleTint),
+    userBubblePreset: asEnum(
+      obj.userBubblePreset,
+      USER_BUBBLE_PRESETS,
+      DEFAULT_CONFIG.userBubblePreset,
+    ),
+    userBubbleColor: normalizeHexColor(obj.userBubbleColor) || DEFAULT_CONFIG.userBubbleColor,
+    userBubbleStrength: Math.round(
+      clampNumber(obj.userBubbleStrength, 10, 60, DEFAULT_CONFIG.userBubbleStrength),
+    ),
     customCssEnabled: asBoolean(obj.customCssEnabled, DEFAULT_CONFIG.customCssEnabled),
     fonts: {
       latin: asString(fonts.latin, DEFAULT_CONFIG.fonts.latin),
@@ -225,6 +347,7 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
     },
     effects: {
       homeGlow: asBoolean(effects.homeGlow, DEFAULT_CONFIG.effects.homeGlow),
+      convGlow: asBoolean(effects.convGlow, DEFAULT_CONFIG.effects.convGlow),
       ambientIntensity: clampNumber(
         effects.ambientIntensity,
         0,
@@ -250,18 +373,61 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
         2,
         DEFAULT_CONFIG.effects.composerGlowSpeed,
       ),
+      composerGlowThickness:
+        Math.round(
+          clampNumber(
+            effects.composerGlowThickness,
+            1,
+            3,
+            DEFAULT_CONFIG.effects.composerGlowThickness,
+          ) * 2,
+        ) / 2,
       sidebarGlow: asBoolean(effects.sidebarGlow, DEFAULT_CONFIG.effects.sidebarGlow),
       sidebarGlowStyle: asEnum(
         effects.sidebarGlowStyle,
         SIDEBAR_GLOW_STYLES,
         DEFAULT_CONFIG.effects.sidebarGlowStyle,
       ),
+      sidebarGlowColor: asEnum(
+        effects.sidebarGlowColor,
+        SIDEBAR_GLOW_COLORS,
+        DEFAULT_CONFIG.effects.sidebarGlowColor,
+      ),
+      sidebarGlowSpeed: clampNumber(
+        effects.sidebarGlowSpeed,
+        0.25,
+        2,
+        DEFAULT_CONFIG.effects.sidebarGlowSpeed,
+      ),
+      sidebarHideNativeSpinner: asBoolean(
+        effects.sidebarHideNativeSpinner,
+        DEFAULT_CONFIG.effects.sidebarHideNativeSpinner,
+      ),
+      smoothCaret: asBoolean(effects.smoothCaret, DEFAULT_CONFIG.effects.smoothCaret),
+      smoothCaretWidth:
+        Math.round(
+          clampNumber(effects.smoothCaretWidth, 1.5, 4, DEFAULT_CONFIG.effects.smoothCaretWidth) *
+            2,
+        ) / 2,
+      smoothCaretDamping: clampNumber(
+        effects.smoothCaretDamping,
+        0.5,
+        2,
+        DEFAULT_CONFIG.effects.smoothCaretDamping,
+      ),
+      smoothCaretTrail: asBoolean(
+        effects.smoothCaretTrail,
+        DEFAULT_CONFIG.effects.smoothCaretTrail,
+      ),
+      smoothCaretColor: normalizeHexColor(effects.smoothCaretColor),
     },
     mascot: {
       mode: asEnum(mascot.mode, MASCOT_MODES, DEFAULT_CONFIG.mascot.mode),
-      primary: asEnum(mascot.primary, MASCOT_IDS, DEFAULT_CONFIG.mascot.primary),
-      secondary: asEnum(mascot.secondary, MASCOT_IDS, DEFAULT_CONFIG.mascot.secondary),
+      primary: asMascotId(mascot.primary, DEFAULT_CONFIG.mascot.primary),
+      secondary: asMascotId(mascot.secondary, DEFAULT_CONFIG.mascot.secondary),
       interactive: asBoolean(mascot.interactive, DEFAULT_CONFIG.mascot.interactive),
+      patrol: asBoolean(mascot.patrol, DEFAULT_CONFIG.mascot.patrol),
+      scale: asEnum(mascot.scale, MASCOT_SCALES, DEFAULT_CONFIG.mascot.scale),
     },
     telemetry: {
       enabled: asBoolean(telemetry.enabled, DEFAULT_CONFIG.telemetry.enabled),
@@ -270,15 +436,50 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       showSpeed: telemetryFlag('showSpeed', 'showSpeedAndCache'),
       showCacheHit: telemetryFlag('showCacheHit', 'showSpeedAndCache'),
       showContext: telemetryFlag('showContext', 'showContextRing'),
-      showTurnFooter: asBoolean(telemetry.showTurnFooter, DEFAULT_CONFIG.telemetry.showTurnFooter),
+      showTurnFooter: asBoolean(telemetry.showTurnFooter, defaults.showTurnFooter),
+      showTurnTiming: asBoolean(telemetry.showTurnTiming, defaults.showTurnTiming),
+      turnFooterFields: {
+        tokens: asBoolean(footer.tokens, defaults.turnFooterFields.tokens),
+        cacheHit: asBoolean(footer.cacheHit, defaults.turnFooterFields.cacheHit),
+        duration: asBoolean(footer.duration, defaults.turnFooterFields.duration),
+        model: asBoolean(footer.model, defaults.turnFooterFields.model),
+        subagent: asBoolean(footer.subagent, defaults.turnFooterFields.subagent),
+      },
+      tokenUnit: asEnum(telemetry.tokenUnit, ['compact', 'zh'], defaults.tokenUnit),
+      indicatorTone: asEnum(telemetry.indicatorTone, ['semantic', 'muted'], defaults.indicatorTone),
+      quotaThresholds: sanitizeQuotaThresholds(telemetry.quotaThresholds),
+      quotaColors: {
+        healthy: normalizeHexColor(colors.healthy),
+        normal: normalizeHexColor(colors.normal),
+        warning: normalizeHexColor(colors.warning),
+        critical: normalizeHexColor(colors.critical),
+      },
     },
     workflow: {
+      modelPickerEnhanced: asBoolean(
+        workflow.modelPickerEnhanced,
+        DEFAULT_CONFIG.workflow.modelPickerEnhanced,
+      ),
       projectPartitions: asBoolean(
         workflow.projectPartitions,
         DEFAULT_CONFIG.workflow.projectPartitions,
       ),
       branchSession: asBoolean(workflow.branchSession, DEFAULT_CONFIG.workflow.branchSession),
       messageEdit: asBoolean(workflow.messageEdit, DEFAULT_CONFIG.workflow.messageEdit),
+      sidebarProjectLimit: Math.round(
+        clampNumber(
+          workflow.sidebarProjectLimit,
+          -1,
+          10,
+          DEFAULT_CONFIG.workflow.sidebarProjectLimit,
+        ),
+      ),
+      turnOutline: asBoolean(workflow.turnOutline, DEFAULT_CONFIG.workflow.turnOutline),
+      taskbarUnreadBadge: asBoolean(
+        workflow.taskbarUnreadBadge,
+        DEFAULT_CONFIG.workflow.taskbarUnreadBadge,
+      ),
+      fileContextMenu: asBoolean(workflow.fileContextMenu, DEFAULT_CONFIG.workflow.fileContextMenu),
     },
     subagents: {
       enabled: asBoolean(subagents.enabled, DEFAULT_CONFIG.subagents.enabled),

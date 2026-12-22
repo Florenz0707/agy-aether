@@ -84,6 +84,7 @@ test('migrates old telemetry flags to the independent settings', () => {
     };
     const { telemetry } = sanitizeConfig({ telemetry: old });
     assert.deepEqual(telemetry, {
+      ...DEFAULT_CONFIG.telemetry,
       enabled: true,
       showQuota5h: enabled,
       showQuotaWeekly: enabled,
@@ -111,6 +112,7 @@ test('preserves independent current telemetry flags and fills missing flags from
     },
   });
   assert.deepEqual(config.telemetry, {
+    ...DEFAULT_CONFIG.telemetry,
     enabled: false,
     showQuota5h: true,
     showQuotaWeekly: false,
@@ -124,6 +126,42 @@ test('preserves independent current telemetry flags and fills missing flags from
     sanitizeConfig({ telemetry: { showQuotaRing: 'false', showContext: 0 } }).telemetry,
     DEFAULT_CONFIG.telemetry,
   );
+});
+
+test('sanitizes telemetry customizations without losing valid adjacent fields', () => {
+  const { telemetry } = sanitizeConfig({
+    telemetry: {
+      showTurnTiming: false,
+      turnFooterFields: { duration: false, cacheHit: 'false', unknown: true },
+      tokenUnit: 'zh',
+      indicatorTone: 'muted',
+      quotaThresholds: { healthy: 92.4, warning: 51, critical: -4 },
+      quotaColors: { healthy: ' #ABCDEF ', normal: '#12345', warning: 42, critical: '#123456' },
+    },
+  });
+  assert.equal(telemetry.showTurnTiming, false);
+  assert.deepEqual(telemetry.turnFooterFields, {
+    ...DEFAULT_CONFIG.telemetry.turnFooterFields,
+    duration: false,
+  });
+  assert.equal(telemetry.tokenUnit, 'zh');
+  assert.equal(telemetry.indicatorTone, 'muted');
+  assert.deepEqual(telemetry.quotaThresholds, { healthy: 92, warning: 51, critical: 0 });
+  assert.deepEqual(telemetry.quotaColors, {
+    healthy: '#abcdef',
+    normal: '',
+    warning: '',
+    critical: '#123456',
+  });
+  const invalid = sanitizeConfig({
+    telemetry: {
+      showTurnTiming: 0,
+      tokenUnit: 'si',
+      indicatorTone: 'bright',
+      quotaThresholds: { healthy: 2, warning: 70, critical: 100 },
+    },
+  });
+  assert.deepEqual(invalid.telemetry, DEFAULT_CONFIG.telemetry);
 });
 
 test('subagent configuration preserves legacy flags and validates the new defaults', () => {
@@ -152,4 +190,209 @@ test('subagent configuration preserves legacy flags and validates the new defaul
     }).subagents,
     DEFAULT_CONFIG.subagents,
   );
+});
+
+test('Wave 1 options default correctly for existing config files', () => {
+  const config = sanitizeConfig({
+    configVersion: 1,
+    userBubbleTint: true,
+    effects: { composerGlowStyle: 'mono', sidebarGlow: false },
+    workflow: { messageEdit: false },
+  });
+  assert.equal(config.userBubbleTint, true);
+  assert.equal(config.userBubblePreset, 'accent');
+  assert.equal(config.userBubbleColor, '#6482f6');
+  assert.equal(config.userBubbleStrength, 20);
+  assert.deepEqual(config.effects, {
+    ...DEFAULT_CONFIG.effects,
+    composerGlowStyle: 'mono',
+    sidebarGlow: false,
+    composerGlowThickness: 1.5,
+    sidebarGlowColor: 'sync',
+    sidebarGlowSpeed: 1,
+    sidebarHideNativeSpinner: true,
+  });
+  assert.deepEqual(config.workflow, {
+    modelPickerEnhanced: true,
+    projectPartitions: true,
+    branchSession: true,
+    messageEdit: false,
+    sidebarProjectLimit: 0,
+    turnOutline: true,
+    taskbarUnreadBadge: true,
+    fileContextMenu: true,
+  });
+});
+
+test('sanitizes Wave 1 appearance and workflow settings', () => {
+  const valid = sanitizeConfig({
+    userBubblePreset: 'custom',
+    userBubbleColor: ' #A1B2c3 ',
+    userBubbleStrength: 35.7,
+    workflow: {
+      sidebarProjectLimit: -1,
+      turnOutline: false,
+      taskbarUnreadBadge: false,
+      fileContextMenu: false,
+      modelPickerEnhanced: false,
+    },
+    effects: {
+      composerGlowThickness: 1.75,
+      sidebarGlowColor: 'rose',
+      sidebarGlowSpeed: 0.6,
+      sidebarHideNativeSpinner: false,
+    },
+  });
+  assert.equal(valid.userBubblePreset, 'custom');
+  assert.equal(valid.userBubbleColor, '#a1b2c3');
+  assert.equal(valid.userBubbleStrength, 36);
+  assert.equal(valid.effects.composerGlowThickness, 2);
+  assert.equal(valid.effects.sidebarGlowColor, 'rose');
+  assert.equal(valid.effects.sidebarGlowSpeed, 0.6);
+  assert.equal(valid.effects.sidebarHideNativeSpinner, false);
+  assert.equal(DEFAULT_CONFIG.workflow.modelPickerEnhanced, true);
+  assert.equal(
+    sanitizeConfig({ workflow: { modelPickerEnhanced: 0 } }).workflow.modelPickerEnhanced,
+    true,
+  );
+  assert.deepEqual(valid.workflow, {
+    ...DEFAULT_CONFIG.workflow,
+    modelPickerEnhanced: false,
+    sidebarProjectLimit: -1,
+    turnOutline: false,
+    taskbarUnreadBadge: false,
+    fileContextMenu: false,
+  });
+
+  const low = sanitizeConfig({
+    userBubbleColor: '',
+    userBubblePreset: 'pink',
+    userBubbleStrength: 3,
+    workflow: { sidebarProjectLimit: -9, turnOutline: 'false', taskbarUnreadBadge: 0 },
+    effects: { composerGlowThickness: 0, sidebarGlowColor: 'pink', sidebarGlowSpeed: 0 },
+  });
+  assert.equal(low.userBubblePreset, 'accent');
+  assert.equal(low.userBubbleColor, '#6482f6');
+  assert.equal(low.userBubbleStrength, 10);
+  assert.equal(low.workflow.sidebarProjectLimit, -1);
+  assert.equal(low.workflow.turnOutline, true);
+  assert.equal(low.workflow.taskbarUnreadBadge, true);
+  assert.equal(low.effects.composerGlowThickness, 1);
+  assert.equal(low.effects.sidebarGlowColor, 'sync');
+  assert.equal(low.effects.sidebarGlowSpeed, 0.25);
+
+  const high = sanitizeConfig({
+    userBubbleColor: 'rgb(0 0 0)',
+    userBubbleStrength: 80,
+    workflow: { sidebarProjectLimit: 15, fileContextMenu: 'false' },
+    effects: { composerGlowThickness: 4, sidebarGlowSpeed: 8, sidebarHideNativeSpinner: 0 },
+  });
+  assert.equal(high.userBubbleColor, '#6482f6');
+  assert.equal(high.userBubbleStrength, 60);
+  assert.equal(high.workflow.sidebarProjectLimit, 10);
+  assert.equal(high.workflow.fileContextMenu, true);
+  assert.equal(high.effects.composerGlowThickness, 3);
+  assert.equal(high.effects.sidebarGlowSpeed, 2);
+  assert.equal(high.effects.sidebarHideNativeSpinner, true);
+  assert.equal(
+    sanitizeConfig({ workflow: { sidebarProjectLimit: '4' } }).workflow.sidebarProjectLimit,
+    0,
+  );
+  assert.equal(
+    sanitizeConfig({ workflow: { sidebarProjectLimit: 6 } }).workflow.sidebarProjectLimit,
+    6,
+  );
+});
+
+test('conversation glow defaults on in old configs and accepts only booleans', () => {
+  assert.equal(DEFAULT_CONFIG.effects.convGlow, true);
+  for (const value of [undefined, null, 'false', 0, {}]) {
+    const { effects } = sanitizeConfig({ effects: { homeGlow: false, convGlow: value } });
+    assert.equal(effects.homeGlow, false);
+    assert.equal(effects.convGlow, true);
+  }
+  assert.equal(sanitizeConfig({ effects: { convGlow: false } }).effects.convGlow, false);
+  assert.equal(sanitizeConfig({ effects: { convGlow: true } }).effects.convGlow, true);
+});
+
+test('smooth caret defaults and strictly normalizes effects from older or malformed configs', () => {
+  const keys = [
+    'smoothCaret',
+    'smoothCaretWidth',
+    'smoothCaretDamping',
+    'smoothCaretTrail',
+    'smoothCaretColor',
+  ] as const;
+  const values = (effects: typeof DEFAULT_CONFIG.effects) => keys.map((key) => effects[key]);
+  assert.deepEqual(values(DEFAULT_CONFIG.effects), [true, 2, 1, true, '']);
+  assert.deepEqual(values(sanitizeConfig({ effects: {} }).effects), [true, 2, 1, true, '']);
+  assert.deepEqual(
+    values(
+      sanitizeConfig({
+        effects: {
+          smoothCaret: false,
+          smoothCaretWidth: 2.26,
+          smoothCaretDamping: 0.55,
+          smoothCaretTrail: false,
+          smoothCaretColor: ' #A1B2c3 ',
+        },
+      }).effects,
+    ),
+    [false, 2.5, 0.55, false, '#a1b2c3'],
+  );
+  assert.deepEqual(
+    values(
+      sanitizeConfig({
+        effects: {
+          smoothCaret: 'false',
+          smoothCaretWidth: '4',
+          smoothCaretDamping: Infinity,
+          smoothCaretTrail: 0,
+          smoothCaretColor: 'red; color: blue',
+        },
+      }).effects,
+    ),
+    [true, 2, 1, true, ''],
+  );
+  for (const [width, damping, expectedWidth, expectedDamping] of [
+    [0, 4, 1.5, 2],
+    [10, 0, 4, 0.5],
+  ]) {
+    const { effects } = sanitizeConfig({
+      effects: { smoothCaretWidth: width, smoothCaretDamping: damping },
+    });
+    assert.equal(effects.smoothCaretWidth, expectedWidth);
+    assert.equal(effects.smoothCaretDamping, expectedDamping);
+  }
+});
+
+test('mascot preferences preserve legacy choices and validate custom IDs and size', () => {
+  assert.deepEqual(sanitizeConfig({ mascot: { mode: 'dual', primary: 'dragon' } }).mascot, {
+    ...DEFAULT_CONFIG.mascot,
+    mode: 'dual',
+    primary: 'dragon',
+    patrol: true,
+    scale: 'auto',
+  });
+  for (const scale of ['auto', 'compact', 'normal']) {
+    const { mascot } = sanitizeConfig({
+      mascot: { primary: 'custom:my_pet-2', secondary: 'cockatiel', patrol: false, scale },
+    });
+    assert.equal(mascot.primary, 'custom:my_pet-2');
+    assert.equal(mascot.secondary, 'cockatiel');
+    assert.equal(mascot.patrol, false);
+    assert.equal(mascot.scale, scale);
+  }
+  for (const primary of [
+    'custom:',
+    'custom:../crab',
+    'custom:Foo',
+    'custom:pet\n',
+    `custom:${'x'.repeat(49)}`,
+  ]) {
+    assert.deepEqual(
+      sanitizeConfig({ mascot: { primary, patrol: 'false', scale: 'large' } }).mascot,
+      DEFAULT_CONFIG.mascot,
+    );
+  }
 });

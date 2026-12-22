@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { resolvePaths } from '../src/core/paths.ts';
 import { createTranscriptParser } from '../src/core/transcript-parser.ts';
-import { generation, openConversation } from './conversation-db-fixture.ts';
+import { generation, openConversation, stepMetadata } from './conversation-db-fixture.ts';
 import { tempDir } from './helpers.ts';
 
 const session = '6f17935b-d1e2-4990-bf93-3d78c2d36263';
@@ -119,6 +119,9 @@ test('transcript aggregates context, tool usage, sessions and individual turns',
       cacheHitRate: 114 / 342,
       toolCalls: 1,
       subagentTokens: 11,
+      model: 'gemini-3.1-pro-preview',
+      ttftMs: 200,
+      tools: [{ name: 'spawn_agent', status: 'done', durationMs: null, summary: '参数值已隐藏' }],
     },
     {
       stepIndex: 6,
@@ -130,9 +133,145 @@ test('transcript aggregates context, tool usage, sessions and individual turns',
       cacheHitRate: 0.4,
       toolCalls: 0,
       subagentTokens: 0,
+      model: 'MODEL_CLAUDE_4_5_SONNET',
+      ttftMs: 500,
+      tools: [],
     },
   ]);
   assert.equal(await reader.read(session), snapshot);
+});
+
+function toolResult(step_index: number, value: unknown) {
+  return {
+    type: 'GENERIC',
+    step_index,
+    content:
+      'Created At: 2026-12-21T08:00:00Z\nCompleted At: 2026-12-21T08:00:34Z\nDuration: 34s\n' +
+      JSON.stringify(value, null, 2),
+  };
+}
+
+test('transcript counts a wrapped MCP call with a prefixed GENERIC result', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    line(
+      planner(1, {
+        tool_calls: [{ name: 'call_mcp_tool', args: { ToolName: '"aether_worker_run"' } }],
+      }),
+    ) +
+      line(
+        toolResult(2, {
+          runId: 'run-1',
+          kind: 'codex',
+          target: 'codex::gpt-6.2-sol',
+          output: 'A quote " and brace } in the output.',
+          usage: {
+            inputTokens: 19679,
+            outputTokens: 15,
+            cachedInputTokens: 11264,
+            totalTokens: 19694,
+          },
+        }),
+      ),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.equal(snapshot?.turns[0]?.subagentTokens, 19694);
+  assert.equal(snapshot?.turns[0]?.totalTokens, 170);
+});
+
+test('transcript counts ask and wait usage and deduplicates worker runs across turns', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const worker = {
+    runId: 'worker-1',
+    kind: 'codex',
+    target: 'codex::gpt-6.2-sol',
+    usage: { totalTokens: 21 },
+  };
+  const otherWorker = {
+    runId: 'worker-2',
+    kind: 'direct-api',
+    target: 'direct-api::model',
+    usage: { inputTokens: 28, outputTokens: 4, cachedInputTokens: 10 },
+  };
+  const ask = {
+    kind: 'claude',
+    target: 'claude::sonnet',
+    usage: { totalTokens: 15 },
+  };
+  writeFileSync(
+    path,
+    [
+      planner(1, {
+        tool_calls: [
+          { name: 'mcp_aether_aether_worker_run', result: worker },
+          { name: 'aether_ask', output: JSON.stringify(ask) + '\ntrailing metadata' },
+          { name: 'aether_wait_workers' },
+        ],
+      }),
+      toolResult(2, { workers: [worker, otherWorker] }),
+      { type: 'USER_INPUT', step_index: 3 },
+      planner(4, {
+        tool_calls: [
+          {
+            function: {
+              name: 'call_mcp_tool',
+              arguments: JSON.stringify({ ToolName: 'external_wait_workers' }),
+            },
+          },
+        ],
+      }),
+      toolResult(5, {
+        workers: [worker, otherWorker, { ...otherWorker, runId: 'worker-3' }],
+      }),
+      planner(6, { tool_calls: [{ name: 'aether_wait_workers' }] }),
+      toolResult(7, { workers: [worker, otherWorker] }),
+      toolResult(8, ask),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.deepEqual(
+    snapshot?.turns.map((turn) => turn.subagentTokens),
+    [68, 32],
+  );
+});
+
+test('transcript ignores read_file JSON and clears pending external calls at a new turn', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const usage = { totalTokens: 1000 };
+  const worker = { kind: 'codex', target: 'codex::gpt-6.2-sol', usage };
+  writeFileSync(
+    path,
+    [
+      planner(1, { tool_calls: [{ name: 'read_file' }] }),
+      toolResult(2, worker),
+      planner(3, {
+        tool_calls: [{ name: 'external_ask' }, { name: 'read_file' }],
+      }),
+      toolResult(4, { usage }),
+      toolResult(5, { ...worker, kind: 'unknown' }),
+      toolResult(6, { ...worker, usage: { totalTokens: 17 } }),
+      planner(7, { tool_calls: [{ name: 'aether_worker_run' }] }),
+      { type: 'USER_INPUT', step_index: 8 },
+      planner(9, { tool_calls: [{ name: 'read_file' }] }),
+      toolResult(10, worker),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.deepEqual(
+    snapshot?.turns.map((turn) => turn.subagentTokens),
+    [17, 0],
+  );
 });
 
 test('transcript consumes only the append, tolerates invalid rows and joins split UTF-8 bytes', async (t) => {
@@ -294,6 +433,11 @@ test('builds a complete telemetry snapshot from SQLite when the brain directory 
         cacheHitRate: 0.75,
         toolCalls: 1,
         subagentTokens: 0,
+        model: 'Gemini 3.1 Pro (High)',
+        ttftMs: 350,
+        tools: [
+          { name: 'search', status: 'done', durationMs: 4500, summary: '参数：query（值已隐藏）' },
+        ],
       },
     ],
   });
@@ -333,7 +477,7 @@ test('fuses authoritative DB context and speed with transcript turns without dou
   assert.equal(snapshot.speedTokensPerSec, 50);
   assert.equal(snapshot.latestTtftMs, 350);
   assert.equal(snapshot.compactions, 2);
-  assert.equal(snapshot.totalTokens, 170);
+  assert.equal(snapshot.totalTokens, 900);
   assert.equal(snapshot.turns[0]?.toolCalls, 2);
   assert.equal(snapshot.turns[0]?.durationMs, 100);
 
@@ -342,6 +486,256 @@ test('fuses authoritative DB context and speed with transcript turns without dou
     line({ type: 'CHECKPOINT', step_index: 9 }) + line({ type: 'CHECKPOINT', step_index: 10 }),
   );
   assert.equal((await parser.read(session))?.compactions, 3);
+});
+
+test('fuses zero-token JSONL turns with SQLite generations, tool steps and an unlogged latest turn', async (t) => {
+  const conversations = tempDir(t);
+  const brain = tempDir(t);
+  const path = transcript(brain, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const zero = { input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 };
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0, created_at: 100 },
+      planner(2, {
+        ...zero,
+        model: 'Requested A',
+        ttft_ms: 10,
+        tool_calls: [
+          {
+            id: 'read-1',
+            function: { name: 'read', arguments: '{"path":"/private/config","token":"secret"}' },
+            status: 'running',
+            subagent_tokens: 10,
+          },
+        ],
+      }),
+      planner(5, {
+        ...zero,
+        completed_at: 105,
+        tool_calls: [
+          { id: 'read-1', name: 'read', status: 'error' },
+          {
+            id: 'search-1',
+            name: 'search',
+            status: 'done',
+            duration_ms: 125,
+            args: { query: 'private query' },
+          },
+        ],
+      }),
+      { type: 'USER_INPUT', step_index: 10, created_at: 110 },
+      planner(14, { ...zero, model: 'Requested B', ttft_ms: 680, duration_ms: 470 }),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const db = openConversation(conversations, session);
+  db.exec('DELETE FROM gen_metadata; DELETE FROM steps; ALTER TABLE steps ADD COLUMN status TEXT');
+  const step = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+  step.run(0, 14, stepMetadata({ created: 100_000 }), null);
+  step.run(2, 15, null, null);
+  step.run(
+    3,
+    24,
+    stepMetadata({
+      started: 101_000,
+      completed: 102_250,
+      tool: {
+        id: 'read-1',
+        name: 'read',
+      },
+    }),
+    'failed',
+  );
+  step.run(4, 24, stepMetadata({ tool: { id: 'search-1', name: 'search' } }), null);
+  step.run(5, 15, stepMetadata({ completed: 105_000 }), null);
+  step.run(10, 14, stepMetadata({ created: 110_000 }), null);
+  step.run(14, 15, null, null);
+  step.run(20, 14, stepMetadata({ created: 120_000 }), null);
+  step.run(24, 15, stepMetadata({ completed: 123_000 }), null);
+  const add = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+  add.run(
+    0,
+    generation({
+      stepIndices: [2, 3],
+      input: 40,
+      cache: 60,
+      output: 20,
+      modelName: 'First A',
+      ttftMs: 110,
+    }),
+  );
+  add.run(
+    1,
+    generation({
+      stepIndices: [5],
+      input: 20,
+      cache: 80,
+      output: 30,
+      modelName: 'Actual A',
+      ttftMs: 210,
+    }),
+  );
+  add.run(
+    2,
+    generation({
+      stepIndices: [14],
+      input: 50,
+      cache: 50,
+      output: 10,
+      modelName: null,
+      ttftMs: null,
+    }),
+  );
+  add.run(
+    3,
+    generation({
+      stepIndices: [24],
+      input: 25,
+      cache: 75,
+      output: 5,
+      modelName: 'Actual C',
+      ttftMs: 300,
+    }),
+  );
+  db.close();
+
+  const snapshot = await createTranscriptParser(brain, conversations).read(session);
+  assert.ok(snapshot);
+  assert.deepEqual(snapshot.turns, [
+    {
+      stepIndex: 5,
+      inputTokens: 60,
+      cacheReadTokens: 140,
+      outputTokens: 50,
+      totalTokens: 250,
+      cacheHitRate: 0.7,
+      model: 'Actual A',
+      ttftMs: 110,
+      durationMs: 5_000,
+      toolCalls: 2,
+      subagentTokens: 10,
+      tools: [
+        { name: 'read', status: 'error', durationMs: 1250, summary: '参数：path（值已隐藏）' },
+        { name: 'search', status: 'done', durationMs: 125, summary: '参数：query（值已隐藏）' },
+      ],
+    },
+    {
+      stepIndex: 14,
+      inputTokens: 50,
+      cacheReadTokens: 50,
+      outputTokens: 10,
+      totalTokens: 110,
+      cacheHitRate: 0.5,
+      model: 'Requested B',
+      ttftMs: 680,
+      durationMs: 470,
+      toolCalls: 0,
+      subagentTokens: 0,
+      tools: [],
+    },
+    {
+      stepIndex: 24,
+      inputTokens: 25,
+      cacheReadTokens: 75,
+      outputTokens: 5,
+      totalTokens: 105,
+      cacheHitRate: 0.75,
+      model: 'Actual C',
+      ttftMs: 300,
+      durationMs: 3000,
+      toolCalls: 0,
+      subagentTokens: 0,
+      tools: [],
+    },
+  ]);
+  assert.equal(snapshot.totalTokens, 465);
+  assert.equal(snapshot.cacheHitRate, 265 / 400);
+  assert.equal(snapshot.model, 'Actual C');
+  assert.equal(snapshot.latestTtftMs, 300);
+  assert.doesNotMatch(JSON.stringify(snapshot), /\/private\/|secret|private query|read-1/);
+  const pureDb = await createTranscriptParser(join(conversations, 'absent'), conversations).read(
+    session,
+  );
+  assert.deepEqual(
+    pureDb?.turns.map(({ stepIndex, totalTokens }) => [stepIndex, totalTokens]),
+    [
+      [5, 250],
+      [14, 110],
+      [24, 105],
+    ],
+  );
+});
+
+test('uses transcript step intervals when SQLite lacks user boundaries and retains JSONL-only token usage', async (t) => {
+  const conversations = tempDir(t);
+  const brain = tempDir(t);
+  const path = transcript(brain, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(5),
+      { type: 'USER_INPUT', step_index: 8 },
+      planner(12, { input_tokens: 90 }),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const db = openConversation(conversations, session, { minimalSteps: true });
+  db.exec('DELETE FROM gen_metadata');
+  const add = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+  add.run(0, generation({ stepIndices: [2], input: 10, cache: 30, output: 15 }));
+  add.run(1, generation({ stepIndices: [5], input: 20, cache: 20, output: 5 }));
+  add.run(2, generation({ stepIndices: [10], input: 0, cache: 0, output: 0 }));
+  add.run(3, generation({ stepIndices: [19], input: 10, cache: 10, output: 10 }));
+  db.close();
+  const snapshot = await createTranscriptParser(brain, conversations).read(session);
+  assert.ok(snapshot);
+  assert.deepEqual(
+    snapshot.turns.map(({ stepIndex, totalTokens }) => [stepIndex, totalTokens]),
+    [
+      [5, 100],
+      [12, 160],
+      [19, 30],
+    ],
+  );
+  assert.equal(snapshot.totalTokens, 290);
+  assert.equal(snapshot.cacheHitRate, 110 / 240);
+});
+
+test('aligns complete disjoint step numbering by turn order', async (t) => {
+  const conversations = tempDir(t);
+  const brain = tempDir(t);
+  const path = transcript(brain, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(3),
+      { type: 'USER_INPUT', step_index: 4 },
+      planner(7),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const db = openConversation(conversations, session, { minimalSteps: true });
+  const add = db.prepare('INSERT OR REPLACE INTO gen_metadata VALUES (?, ?)');
+  add.run(0, generation({ stepIndices: [23], modelName: 'Actual A' }));
+  add.run(1, generation({ stepIndices: [27], modelName: 'Actual B' }));
+  db.close();
+  const snapshot = await createTranscriptParser(brain, conversations).read(session);
+  assert.deepEqual(
+    snapshot?.turns.map(({ stepIndex, model }) => [stepIndex, model]),
+    [
+      [3, 'Actual A'],
+      [7, 'Actual B'],
+    ],
+  );
 });
 
 test('uses provider input when a DB-only context window omits its used token count', async (t) => {
@@ -585,4 +979,137 @@ test('transcript infers 1M context window for Gemini 4 models', async (t) => {
   const snapshot = await createTranscriptParser(root).read(session);
   assert.ok(snapshot);
   assert.equal(snapshot.contextMaxTokens, 1_048_576);
+});
+
+test('parses pending and running tool aliases and keeps later stages on stale updates', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const pending = ['pending', 'queued', 'waiting', 'not_started', 'todo', 'unstarted'];
+  const running = ['running', 'in_progress', 'started', 'executing'];
+  const tool = (name: string, status: string) => ({ id: name, name, status });
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(1, {
+        tool_calls: [
+          ...pending.map((status) => tool(status, status)),
+          ...running.map((status) => tool(status, status)),
+          tool('finished', 'done'),
+          tool('failed', 'error'),
+          tool('starts', 'queued'),
+        ],
+      }),
+      planner(2, {
+        tool_calls: [
+          tool('running', 'queued'),
+          tool('finished', 'executing'),
+          tool('failed', 'waiting'),
+          tool('starts', 'executing'),
+        ],
+      }),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.deepEqual(
+    snapshot?.turns[0]?.tools?.map(({ name, status }) => [name, status]),
+    [
+      ...pending.map((name) => [name, 'pending']),
+      ...running.map((name) => [name, 'running']),
+      ['finished', 'done'],
+      ['failed', 'error'],
+      ['starts', 'running'],
+    ],
+  );
+});
+
+test('keeps JSONL tools in the current user turn before and after its planner response', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(2, { tool_calls: [{ name: 'previous', status: 'done' }] }),
+      { type: 'USER_INPUT', step_index: 3 },
+      {
+        type: 'GENERIC',
+        step_index: 4,
+        tool_calls: [{ id: 'live', name: 'current', status: 'running' }],
+      },
+    ]
+      .map(line)
+      .join(''),
+  );
+  const parser = createTranscriptParser(root);
+  const toolsByTurn = async () =>
+    (await parser.read(session))?.turns.map(({ stepIndex, tools }) => [
+      stepIndex,
+      tools?.map(({ name, status }) => [name, status]),
+    ]);
+  assert.deepEqual(await toolsByTurn(), [
+    [2, [['previous', 'done']]],
+    [4, [['current', 'running']]],
+  ]);
+  appendFileSync(
+    path,
+    line(
+      planner(5, {
+        tool_calls: [{ id: 'live', name: 'current', status: 'done' }],
+      }),
+    ),
+  );
+  assert.deepEqual(await toolsByTurn(), [
+    [2, [['previous', 'done']]],
+    [5, [['current', 'done']]],
+  ]);
+});
+
+test('fuses sparse JSONL without joining different database user turns and includes unlanded tools', async (t) => {
+  const conversations = tempDir(t);
+  const brain = tempDir(t);
+  const path = transcript(brain, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, line(planner(8, { tool_calls: [{ name: 'logged', status: 'done' }] })));
+  const db = openConversation(conversations, session);
+  t.after(() => db.close());
+  db.exec('DELETE FROM gen_metadata; DELETE FROM steps; ALTER TABLE steps ADD COLUMN status TEXT');
+  const step = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)');
+  const gen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+  step.run(0, 14, null, null);
+  step.run(1, 24, stepMetadata({ tool: { id: 'first', name: 'first' } }), 'done');
+  step.run(2, 15, null, null);
+  gen.run(0, generation({ stepIndices: [1, 2] }));
+  step.run(5, 14, null, null);
+  step.run(6, 24, stepMetadata({ tool: { id: 'second', name: 'second' } }), 'done');
+  step.run(8, 15, null, null);
+  gen.run(1, generation({ stepIndices: [6, 8] }));
+  step.run(10, 14, null, null);
+  step.run(12, 24, stepMetadata({ tool: { id: 'third', name: 'third' } }), 'running');
+
+  const snapshot = await createTranscriptParser(brain, conversations).read(session);
+  assert.deepEqual(
+    snapshot?.turns.map(({ stepIndex, tools }) => [stepIndex, tools?.map(({ name }) => name)]),
+    [
+      [2, ['first']],
+      [8, ['second', 'logged']],
+      [12, ['third']],
+    ],
+  );
+  assert.equal(snapshot?.turns.at(-1)?.tools?.[0]?.status, 'running');
+
+  db.exec('DELETE FROM gen_metadata');
+  const dbOnly = await createTranscriptParser(join(brain, 'missing'), conversations).read(session);
+  assert.deepEqual(
+    dbOnly?.turns.map(({ stepIndex, tools }) => [stepIndex, tools?.map(({ name }) => name)]),
+    [
+      [1, ['first']],
+      [6, ['second']],
+      [12, ['third']],
+    ],
+  );
 });

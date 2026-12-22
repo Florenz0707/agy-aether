@@ -1,7 +1,8 @@
 import { REASONING_EFFORTS, SUBAGENT_PERMISSIONS } from '../shared/subagents.ts';
 import { createSubagentSettings } from './subagent-settings.ts';
 import type { AetherConfig, MascotId } from '../shared/config.ts';
-import { getMascotSprite, MASCOT_LABELS } from '../shared/mascot-sprites.ts';
+import type { MascotPackManifest, MascotPacksSnapshot } from '../shared/mascot-pack.ts';
+import { MASCOT_LABELS } from '../shared/mascot-sprites.ts';
 import {
   VERSION,
   type Asset,
@@ -10,24 +11,35 @@ import {
   type RuntimeStatus,
 } from '../shared/protocol.ts';
 import {
+  DEFAULT_QUOTA_COLORS,
+  DEFAULT_QUOTA_THRESHOLDS,
   formatPercent,
   MAX_PRISM_JSON_BYTES,
+  normalizeHexColor,
   type PrismMigrationResult,
   type PrismMigrationStatus,
+  type QuotaColors,
   type QuotaSnapshot,
+  type QuotaThresholds,
 } from '../shared/telemetry.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
-import { drawMascotFrame } from './mascot-canvas.ts';
+import { createSettingsMascotPreview } from './settings-mascot-preview.ts';
 import { resetMascotPositions } from './mascot-position.ts';
+import { collectUiDiagnostics } from './file-context-menu.ts';
+import { createSettingsPreviews } from './settings-previews.ts';
+import { quotaThemeColors, readableQuotaColor } from './telemetry-ui.ts';
 import { findTitlebar, findTitlebarActions, visibleTitlebarButtons } from './selectors.ts';
 
 import {
   attachTooltip,
   createAetherCrestSvg,
   createButton,
+  createCheckbox,
   createCombobox,
+  createFieldError,
   createInput,
   createPopConfirm,
+  createProgressBar,
   createSegmented,
   createSelect,
   createSlider,
@@ -115,6 +127,7 @@ const assetStatus: Record<Asset<unknown>['status'], string> = {
   invalid: '文件格式无效',
   tooLarge: '文件过大',
   unreadable: '无法读取',
+  symlink: '符号链接，已禁止读取',
 };
 
 const prismStatusText: Record<PrismMigrationStatus['status'], string> = {
@@ -200,6 +213,11 @@ const dialogCss = `
   background: color-mix(in srgb, var(--aether-ui-card) 60%, var(--aether-ui-bg));
 }
 .aether-settings-details h3 { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.aether-settings-mascot-format summary { cursor: pointer; font-weight: 650; }
+.aether-settings-mascot-format pre {
+  padding: 8px; overflow: auto; border-radius: 6px; background: var(--aether-ui-bg);
+}
+.aether-settings-caret-heading { padding: 10px 14px 0; font-size: 13px; font-weight: 650; }
 .aether-settings-row {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 8px 14px; min-width: 0; padding: 10px 14px;
@@ -214,6 +232,24 @@ const dialogCss = `
 .aether-settings-actions > .aether-select { width: min(190px, 100%); }
 .aether-settings-actions > .aether-button { justify-self: start; }
 .aether-settings-row .aether-segmented { flex-wrap: wrap; }
+.aether-settings-color-swatch {
+  inline-size: 16px; block-size: 16px; border-radius: 4px;
+  border: 1px solid var(--aether-ui-border); background: var(--aether-ui-card);
+}
+.aether-settings-quota-color { position: relative; }
+.aether-settings-quota-color input[type='color'] {
+  position: absolute; inset-inline-start: 0; inset-block-end: 0;
+  inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none;
+}
+[data-aether-ui='quota-palette-preview'] {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px;
+  padding: 8px; border: 1px solid var(--aether-ui-border); border-radius: 8px;
+  font: 11px/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+[data-aether-ui='quota-palette-preview'] > div { display: grid; gap: 4px; }
+[data-aether-ui='quota-palette-preview'] strong { font-weight: 600; color: var(--quota-number); }
+[data-aether-ui='quota-palette-preview'] .aether-progress-fill { background: var(--quota-fill); }
+[data-aether-ui='default-target-error'] { flex-basis: 100%; }
 .aether-settings-status {
   min-height: 34px; padding: 8px 20px; border-top: 1px solid var(--aether-ui-border);
   background: color-mix(in srgb, var(--aether-ui-bg) 95%, var(--aether-ui-muted));
@@ -350,6 +386,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     const shadow = host.attachShadow?.({ mode: 'open' });
     const root = shadow ?? host;
     ensureUiKitStyle(doc, shadow);
+    const previews = createSettingsPreviews(doc, root, state.config, signal);
     const style = element('style', dialogCss);
     style.setAttribute('data-aether-ui', 'settings-dialog-style');
     const dialog = element('dialog', '', 'aether-ui aether-settings-dialog');
@@ -462,6 +499,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         if (name === page) tab.setAttribute('aria-current', 'true');
         else tab.removeAttribute('aria-current');
       }
+      previews.setEffectsVisible(page === 'effects');
       if (page === 'fonts' && !fontsLoaded) {
         fontsLoaded = true;
         void listFonts()
@@ -491,14 +529,17 @@ export function createSettingsModal(doc: Document): RendererModule {
       }
       if (page === 'workflow') readPrismStatus();
       if (page === 'subagents') subagentSettings.load();
-      if (page === 'mascot') renderMascotPreview();
+      renderMascotPreview();
       if (page === 'system' && !systemLoaded) {
         systemLoaded = true;
         void bridge
           .call('runtime:status')
           .then(renderRuntime)
           .catch(() => {
-            if (!signal.aborted) runtimeText.textContent = '无法读取运行状态';
+            if (!signal.aborted) {
+              runtimeText.textContent = '无法读取运行状态';
+              maintenanceText.textContent = '无法读取安装模式与 Bundle 哈希';
+            }
           });
         void bridge
           .call('launcher:status')
@@ -559,15 +600,20 @@ export function createSettingsModal(doc: Document): RendererModule {
       readInput: () => T | undefined,
       writeInput: (value: T) => void,
       patch: (value: T) => ConfigPatch,
+      reportError = (message: string) => report(message, 'error'),
     ) {
       let rendered = readConfig(state.config);
       let request = 0;
-      writeInput(rendered);
+      function render(value: T) {
+        writeInput(value);
+        previews.update(patch(value));
+      }
+      render(rendered);
       updateConfig.push((config) => {
         const value = readConfig(config);
         if (rendered !== value) {
           rendered = value;
-          writeInput(value);
+          render(value);
         }
       });
 
@@ -575,8 +621,10 @@ export function createSettingsModal(doc: Document): RendererModule {
         const id = ++request;
         const before = state.config;
         report('');
+        const change = patch(value);
+        previews.update(change);
         void bridge
-          .call('config:patch', patch(value))
+          .call('config:patch', change)
           .then((config) => {
             if (
               !signal.aborted &&
@@ -585,13 +633,13 @@ export function createSettingsModal(doc: Document): RendererModule {
               readInput() === value
             ) {
               rendered = readConfig(config);
-              writeInput(rendered);
+              render(rendered);
             }
           })
           .catch(() => {
             if (!signal.aborted && id === request) {
-              if (readInput() === value) writeInput(readConfig(state.config));
-              report('无法保存设置。', 'error');
+              if (readInput() === value) render(readConfig(state.config));
+              reportError('无法保存设置。');
             }
           });
       }
@@ -658,6 +706,38 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
     }
 
+    function range(
+      label: string,
+      read: (config: AetherConfig) => number,
+      patch: (value: number) => ConfigPatch,
+      min: number,
+      max: number,
+      step: number,
+      format: (value: number) => string,
+      onInput?: (value: number) => void,
+    ) {
+      const control = createSlider(doc, {
+        min,
+        max,
+        step,
+        formatValue: format,
+        ...(onInput ? { onChange: onInput } : {}),
+        ariaLabel: label,
+        signal,
+      });
+      const save = bind(read, control.getValue, control.setValue, patch);
+      const input = control.element.querySelector('input');
+      input?.addEventListener(
+        'change',
+        () => {
+          control.setValue(Number(input.value));
+          save(control.getValue());
+        },
+        { signal },
+      );
+      return row(label, control.element);
+    }
+
     function fileDetails(name: string, target: 'customCss' | 'customI18n') {
       const group = element('div', '', 'aether-settings-details');
       const detail = element('p', '', 'aether-settings-meta');
@@ -720,6 +800,85 @@ export function createSettingsModal(doc: Document): RendererModule {
       ),
       dictionary.group,
     );
+
+    function bubbleColorRows() {
+      const label = '自定义气泡颜色';
+      const error = createFieldError(doc);
+      error.element.id = `${dialog.id}-bubble-color-error`;
+      error.element.setAttribute('data-aether-ui', 'bubble-color-error');
+      const swatch = element('span', '', 'aether-settings-color-swatch');
+      swatch.setAttribute('data-aether-ui', 'bubble-color-preview');
+      swatch.setAttribute('aria-hidden', 'true');
+      const input = createInput(doc, {
+        ariaLabel: label,
+        placeholder: '#RRGGBB',
+        signal,
+        onChange(value) {
+          const color = normalizeHexColor(value);
+          swatch.style.background = color;
+          showError(!color);
+          if (color) saveColor(color);
+        },
+      });
+      input.element.setAttribute('aria-describedby', error.element.id);
+
+      function showError(invalid: boolean) {
+        error.setMessage(invalid ? '请输入 #RRGGBB 格式的颜色。' : '');
+        if (invalid) input.element.setAttribute('aria-invalid', 'true');
+        else input.element.removeAttribute('aria-invalid');
+      }
+
+      const saveColor = bind(
+        (config) => config.userBubbleColor,
+        () => normalizeHexColor(input.getValue()),
+        (color) => {
+          input.setValue(color);
+          swatch.style.background = color;
+          showError(false);
+        },
+        (userBubbleColor) => ({ userBubbleColor }),
+      );
+      const custom = row(label, input.element, { trailing: swatch });
+      custom.firstElementChild?.append(error.element);
+      custom.setAttribute('data-aether-ui', 'bubble-custom-color');
+
+      function showCustom(preset: AetherConfig['userBubblePreset']) {
+        custom.hidden = preset !== 'custom';
+        input.setDisabled(custom.hidden);
+      }
+
+      const preset = setting(
+        '用户气泡配色',
+        (config) => config.userBubblePreset,
+        (userBubblePreset) => ({ userBubblePreset }),
+        (options) => {
+          const control = createSelect(doc, {
+            ...options,
+            options: [
+              { value: 'accent', label: '主题强调色' },
+              { value: 'slate', label: '石板灰' },
+              { value: 'ocean', label: '蔚蓝' },
+              { value: 'sage', label: '鼠尾草' },
+              { value: 'sand', label: '暖沙' },
+              { value: 'plum', label: '梅紫' },
+              { value: 'custom', label: '自定义颜色' },
+            ],
+            onChange(value) {
+              showCustom(value);
+              options.onChange(value);
+            },
+          });
+          return {
+            ...control,
+            setValue(value) {
+              control.setValue(value);
+              showCustom(value);
+            },
+          };
+        },
+      );
+      return [preset, custom];
+    }
 
     const fontPanel = sections.get('fonts')?.panel;
     const fontRows = [
@@ -794,6 +953,18 @@ export function createSettingsModal(doc: Document): RendererModule {
           (config) => config.userBubbleTint,
           (userBubbleTint) => ({ userBubbleTint }),
         ),
+        ...bubbleColorRows(),
+        range(
+          '气泡着色强度',
+          (config) => config.userBubbleStrength,
+          (userBubbleStrength) => ({ userBubbleStrength }),
+          10,
+          60,
+          1,
+          (value) => `${value}%`,
+          (userBubbleStrength) => previews.update({ userBubbleStrength }),
+        ),
+        previews.bubble,
       ),
     );
 
@@ -810,7 +981,18 @@ export function createSettingsModal(doc: Document): RendererModule {
     );
 
     const telemetryPanel = sections.get('telemetry')?.panel;
-    const telemetryToggle = (key: keyof AetherConfig['telemetry'], label: string) =>
+    const telemetryToggle = (
+      key:
+        | 'enabled'
+        | 'showTurnFooter'
+        | 'showTurnTiming'
+        | 'showQuota5h'
+        | 'showQuotaWeekly'
+        | 'showSpeed'
+        | 'showCacheHit'
+        | 'showContext',
+      label: string,
+    ) =>
       toggle(
         label,
         (config) => config.telemetry[key],
@@ -820,6 +1002,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       group(
         telemetryToggle('enabled', '启用遥测'),
         telemetryToggle('showTurnFooter', '显示每轮回复指标'),
+        telemetryToggle('showTurnTiming', '回复顶部工具明细'),
       ),
       group(
         telemetryToggle('showQuota5h', '5 小时配额'),
@@ -828,7 +1011,327 @@ export function createSettingsModal(doc: Document): RendererModule {
         telemetryToggle('showCacheHit', '缓存命中率'),
         telemetryToggle('showContext', '上下文窗口占用'),
       ),
+      group(
+        segmented(
+          'Token 计数单位',
+          (config) => config.telemetry.tokenUnit,
+          (tokenUnit) => ({ telemetry: { tokenUnit } }),
+          [
+            { value: 'compact', label: 'K / M / B' },
+            { value: 'zh', label: '万 / 亿' },
+          ],
+        ),
+        segmented(
+          '聊天栏指标配色',
+          (config) => config.telemetry.indicatorTone,
+          (indicatorTone) => ({ telemetry: { indicatorTone } }),
+          [
+            { value: 'semantic', label: '语义彩色' },
+            { value: 'muted', label: '静谧灰' },
+          ],
+        ),
+      ),
     );
+
+    const footerFields = element('div', '', 'aether-settings-details');
+    footerFields.setAttribute('data-aether-ui', 'telemetry-footer-options');
+    footerFields.append(element('h3', '每轮底栏展示字段'));
+    for (const [key, label] of [
+      ['tokens', 'Token 总量'],
+      ['cacheHit', '缓存命中率'],
+      ['duration', '耗时'],
+      ['model', '实际模型'],
+      ['subagent', '子智能体消耗'],
+    ] as const) {
+      footerFields.append(
+        setting(
+          label,
+          (config) => config.telemetry.turnFooterFields[key],
+          (value) => ({ telemetry: { turnFooterFields: { [key]: value } } }),
+          (options) => createCheckbox(doc, options),
+        ),
+      );
+    }
+    telemetryPanel?.append(footerFields, quotaAppearanceCard());
+
+    function quotaAppearanceCard() {
+      const card = element('div', '', 'aether-settings-details');
+      card.setAttribute('data-aether-ui', 'telemetry-quota-appearance');
+      const error = createFieldError(doc);
+      error.element.id = `${dialog.id}-quota-appearance-error`;
+      const heading = element('h3', '剩余额度阈值与色阶');
+      const actions = element('div', '', 'aether-settings-actions');
+      let rendered = state.config.telemetry;
+      let saving = false;
+      const thresholds = [
+        ['healthy', '健康'],
+        ['warning', '预警'],
+        ['critical', '告急'],
+      ] as const;
+      const colors = [
+        ['healthy', '健康'],
+        ['normal', '正常'],
+        ['warning', '预警'],
+        ['critical', '告急'],
+      ] as const;
+      const preview = element('div');
+      preview.setAttribute('data-aether-ui', 'quota-palette-preview');
+      preview.setAttribute('role', 'group');
+      preview.setAttribute('aria-label', '配额色阶预览');
+      const limits = thresholds.map(([key, label]) => {
+        const input = createInput(doc, {
+          ariaLabel: `${label}阈值（%）`,
+          value: String(rendered.quotaThresholds[key]),
+          signal,
+          onChange: () => renderPreview(),
+        });
+        input.element.setAttribute('inputmode', 'numeric');
+        input.element.setAttribute('aria-describedby', error.element.id);
+        card.append(row(`${label}阈值（%）`, input.element));
+        return { key, label, input };
+      });
+      const palette = colors.map(([key, label]) => {
+        const controls = element('div', '', 'aether-settings-actions aether-settings-quota-color');
+        const swatch = element('span', '', 'aether-settings-color-swatch');
+        swatch.setAttribute('data-aether-ui', 'quota-color-preview');
+        swatch.setAttribute('aria-hidden', 'true');
+        const picker = element('input');
+        picker.type = 'color';
+        picker.tabIndex = -1;
+        picker.setAttribute('aria-hidden', 'true');
+        picker.setAttribute('data-aether-ui', 'quota-color-picker');
+        const themeLabel = element('span', '默认主题色', 'aether-settings-meta');
+        const input = createInput(doc, {
+          ariaLabel: `${label}颜色`,
+          placeholder: '跟随主题',
+          value: rendered.quotaColors[key],
+          signal,
+          onChange: () => renderPreview(),
+        });
+        const choose = createButton(doc, {
+          ariaLabel: `选择${label}颜色`,
+          icon: swatch,
+          variant: 'ghost',
+          size: 'icon',
+          signal,
+          onClick() {
+            if (picker.showPicker) picker.showPicker();
+            else picker.click();
+          },
+        });
+        const clear = createButton(doc, {
+          ariaLabel: `清空${label}颜色，恢复默认主题色`,
+          label: '×',
+          variant: 'ghost',
+          size: 'icon',
+          signal,
+          onClick: () => setColor(''),
+        });
+        function setColor(value: string) {
+          input.setValue(value);
+          renderPreview();
+        }
+        picker.addEventListener('input', () => setColor(picker.value), { signal });
+        picker.addEventListener('change', () => setColor(picker.value), { signal });
+        input.element.setAttribute('aria-describedby', error.element.id);
+        controls.append(choose.element, picker, clear.element, themeLabel);
+        card.append(row(`${label}颜色`, input.element, { trailing: controls }));
+
+        const sample = element('div');
+        sample.setAttribute('data-tone', key);
+        const range = element('span');
+        const number = element('strong');
+        const bar = createProgressBar(doc, { ariaLabel: `${label}剩余配额示例` });
+        sample.append(range, number, bar.element);
+        preview.append(sample);
+        return {
+          key,
+          label,
+          input,
+          swatch,
+          picker,
+          choose,
+          clear,
+          themeLabel,
+          sample,
+          range,
+          number,
+          bar,
+        };
+      });
+      card.prepend(heading);
+      card.append(preview);
+
+      function renderPreview() {
+        const draft = { ...rendered.quotaThresholds };
+        for (const { key, input } of limits) {
+          const value = input.getValue().trim();
+          draft[key] = /^\d{1,3}$/.test(value) ? Number(value) : NaN;
+        }
+        const { critical, warning, healthy } = draft;
+        const valid = critical >= 0 && critical < warning && warning < healthy && healthy <= 100;
+        const ranges = {
+          healthy: [healthy, 100],
+          normal: [warning, healthy - 1],
+          warning: [critical + 1, warning - 1],
+          critical: [0, critical],
+        } as const;
+        for (const {
+          key,
+          label,
+          input,
+          swatch,
+          picker,
+          clear,
+          themeLabel,
+          sample,
+          range,
+          number,
+          bar,
+        } of palette) {
+          const value = input.getValue().trim();
+          const color = normalizeHexColor(value);
+          swatch.style.background = color || quotaThemeColors[key];
+          if (color) picker.value = color;
+          else {
+            const rgb = doc.defaultView
+              ?.getComputedStyle?.(swatch)
+              .backgroundColor?.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
+            if (rgb)
+              picker.value =
+                '#' +
+                rgb
+                  .slice(1)
+                  .map((part) => Number(part).toString(16).padStart(2, '0'))
+                  .join('');
+          }
+          themeLabel.hidden = value !== '';
+          clear.element.hidden = value === '';
+          const fill = color ? readableQuotaColor(color) : quotaThemeColors[key];
+          sample.style.setProperty('--quota-fill', fill);
+          sample.style.setProperty(
+            '--quota-number',
+            rendered.indicatorTone === 'muted' && key !== 'critical'
+              ? 'var(--aether-ui-muted)'
+              : fill,
+          );
+          const [min, max] = ranges[key];
+          const hasRange = valid && min <= max;
+          const bounds = !valid
+            ? '—'
+            : !hasRange
+              ? '无整数档位'
+              : key === 'healthy'
+                ? `≥${min}%`
+                : key === 'critical'
+                  ? `≤${max}%`
+                  : min === max
+                    ? `${min}%`
+                    : `${min}–${max}%`;
+          range.textContent = `${label} ${bounds}`;
+          number.textContent = hasRange
+            ? formatPercent((key === 'healthy' ? min : max) / 100)
+            : '—';
+          bar.setValue(hasRange ? (key === 'healthy' ? min : max) : 0);
+          bar.element.hidden = !hasRange;
+        }
+      }
+      renderPreview();
+
+      function sync(next: AetherConfig['telemetry'], force = false) {
+        for (const { key, input } of limits) {
+          if (force || input.getValue() === String(rendered.quotaThresholds[key]))
+            input.setValue(String(next.quotaThresholds[key]));
+        }
+        for (const { key, input } of palette) {
+          if (force || input.getValue() === rendered.quotaColors[key])
+            input.setValue(next.quotaColors[key]);
+        }
+        rendered = next;
+        renderPreview();
+      }
+      updateConfig.push((config) => sync(config.telemetry));
+
+      async function save(patch: NonNullable<ConfigPatch['telemetry']>) {
+        if (saving) return;
+        saving = true;
+        const before = rendered;
+        error.setMessage();
+        apply.setLoading(true);
+        reset.setDisabled(true);
+        for (const { input } of [...limits, ...palette]) input.setDisabled(true);
+        for (const { choose, clear, picker } of palette) {
+          choose.setDisabled(true);
+          clear.setDisabled(true);
+          picker.disabled = true;
+        }
+        try {
+          const config = await bridge.call('config:patch', { telemetry: patch });
+          if (!signal.aborted) sync(rendered === before ? config.telemetry : rendered, true);
+        } catch {
+          if (!signal.aborted) error.setMessage('无法保存配额阈值与色阶。');
+        } finally {
+          saving = false;
+          apply.setLoading(false);
+          reset.setDisabled(false);
+          for (const { input } of [...limits, ...palette]) input.setDisabled(false);
+          for (const { choose, clear, picker } of palette) {
+            choose.setDisabled(false);
+            clear.setDisabled(false);
+            picker.disabled = false;
+          }
+        }
+      }
+
+      const apply = action(
+        '保存阈值与色阶',
+        () => {
+          const quotaThresholds: QuotaThresholds = { ...rendered.quotaThresholds };
+          const quotaColors: Partial<QuotaColors> = {};
+          for (const { key, label, input } of limits) {
+            const value = input.getValue().trim();
+            if (!/^\d{1,3}$/.test(value) || Number(value) > 100) {
+              error.setMessage(`${label}阈值须为 0 到 100 的整数。`);
+              input.element.focus();
+              return;
+            }
+            quotaThresholds[key] = Number(value);
+          }
+          const { critical, warning, healthy } = quotaThresholds;
+          if (!(critical < warning && warning < healthy)) {
+            error.setMessage('阈值必须满足告急 < 预警 < 健康。');
+            return;
+          }
+          for (const { key, label, input } of palette) {
+            const value = input.getValue().trim();
+            const color = normalizeHexColor(value);
+            if (value && !color) {
+              error.setMessage(`${label}颜色须填写 #RRGGBB，也可留空以跟随主题。`);
+              input.element.focus();
+              return;
+            }
+            if (color !== rendered.quotaColors[key]) quotaColors[key] = color;
+          }
+          void save({ quotaThresholds, quotaColors });
+        },
+        'primary',
+      );
+      const reset = action('恢复默认配色与阈值', () => {
+        confirmAction({
+          anchor: reset.element,
+          title: '恢复默认配额阈值与颜色？',
+          confirmLabel: '恢复默认',
+          onConfirm: () =>
+            save({
+              quotaThresholds: DEFAULT_QUOTA_THRESHOLDS,
+              quotaColors: DEFAULT_QUOTA_COLORS,
+            }),
+        });
+      });
+      actions.append(apply.element, reset.element);
+      card.append(error.element, actions);
+      return card;
+    }
 
     const quotaCard = element('div', '', 'aether-settings-details');
     const quotaStatus = element('p', '正在读取配额状态', 'aether-settings-meta');
@@ -984,6 +1487,33 @@ export function createSettingsModal(doc: Document): RendererModule {
           (config) => config.workflow.messageEdit,
           (messageEdit) => ({ workflow: { messageEdit } }),
         ),
+        select(
+          '项目默认展示会话数',
+          (config) => String(config.workflow.sidebarProjectLimit),
+          (value) => ({ workflow: { sidebarProjectLimit: Number(value) } }),
+          [
+            { value: '0', label: '宿主默认' },
+            ...Array.from({ length: 10 }, (_, index) => ({
+              value: String(index + 1),
+              label: `${index + 1} 条`,
+            })),
+            { value: '-1', label: '全部展开' },
+          ],
+        ),
+        ...(
+          [
+            ['modelPickerEnhanced', '增强模型选择器（2D 分组卡片 + 思考强度滑块）'],
+            ['turnOutline', '左侧常驻轮次目录'],
+            ['taskbarUnreadBadge', '窗口标题未读数提醒'],
+            ['fileContextMenu', '文件右键菜单与导出 Markdown'],
+          ] as const
+        ).map(([key, label]) =>
+          toggle(
+            label,
+            (config) => config.workflow[key],
+            (value) => ({ workflow: { [key]: value } }),
+          ),
+        ),
       ),
       prismCard,
     );
@@ -1020,6 +1550,53 @@ export function createSettingsModal(doc: Document): RendererModule {
     const runtimeText = element('p', '正在读取运行状态', 'aether-settings-meta');
     const runtime = element('div', '', 'aether-settings-details');
     runtime.append(element('h3', '运行状态'), runtimeText);
+    const maintenance = element('div', '', 'aether-settings-details');
+    const maintenanceTitle = element('h3', '热重载与维护');
+    const maintenanceText = element('p', '正在读取安装模式与 Bundle 哈希', 'aether-settings-meta');
+    const maintenanceActions = element('div', '', 'aether-settings-actions');
+    for (const node of [maintenance, maintenanceTitle, maintenanceText, maintenanceActions])
+      node.setAttribute('data-aether-ui', 'runtime-maintenance');
+    const reload = asyncAction('重新加载前端注入', async () => {
+      report('');
+      try {
+        const { reloaded } = await bridge.call('runtime:reloadRenderer');
+        if (reloaded === 0) report('当前没有可重新加载的窗口。', 'info');
+        else report(`已请求重新加载 ${reloaded} 个窗口的前端注入。`, 'success');
+      } catch {
+        report('无法重新加载前端注入。', 'error');
+      }
+    });
+    const restart = asyncAction('重启 Sidecar 服务', async () => {
+      report('');
+      try {
+        const { restarting } = await bridge.call('runtime:restartSidecar');
+        if (restarting) report('Sidecar 正在重启。', 'info');
+        else report('无法重启 Sidecar 服务。', 'error');
+      } catch {
+        report('无法重启 Sidecar 服务。', 'error');
+      }
+    });
+    reload.setAttribute('data-aether-ui', 'runtime-maintenance');
+    restart.setAttribute('data-aether-ui', 'runtime-maintenance');
+    const copyDiagnostics = asyncAction(
+      '复制界面诊断',
+      async () => {
+        report('');
+        try {
+          const clipboard = doc.defaultView?.navigator.clipboard;
+          if (!clipboard) throw new Error('剪贴板不可用');
+          const summary = collectUiDiagnostics(doc, state.config, inertSiblings);
+          await clipboard.writeText(JSON.stringify(summary, null, 2));
+          report('已复制界面诊断摘要（不含聊天内容与路径）。', 'success');
+        } catch {
+          report('无法复制界面诊断摘要。', 'error');
+        }
+      },
+      'ghost',
+    );
+    copyDiagnostics.setAttribute('data-aether-ui', 'runtime-maintenance');
+    maintenanceActions.append(reload, restart, copyDiagnostics);
+    maintenance.append(maintenanceTitle, maintenanceText, maintenanceActions);
     const launcher = element('div', '', 'aether-settings-details');
     const launcherText = element('p', '正在读取启动器状态', 'aether-settings-meta');
     const launcherPath = element('p', '', 'aether-settings-meta');
@@ -1038,10 +1615,11 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     function renderRuntime(value: RuntimeStatus) {
       if (signal.aborted) return;
-      const mode = value.mode === 'dev' ? '开发模式' : '安装模式';
+      const mode = value.mode === 'dev' ? '开发软链模式' : '正式安装目录';
       const connected = value.connected ? 'CDP 已连接' : 'CDP 未连接';
       const circuit = value.circuitOpen ? '自动重启已熔断' : '自动重启未熔断';
-      runtimeText.textContent = `版本 ${value.version} · ${mode} · ${connected} · ${circuit}`;
+      runtimeText.textContent = `版本 ${value.version} · ${connected} · ${circuit}`;
+      maintenanceText.textContent = `${mode} · Bundle ${value.bundleHash.slice(0, 8)}`;
     }
 
     function renderLauncher(value: LauncherStatus) {
@@ -1103,6 +1681,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     resetGroup.append(element('h3', '默认设置'), resetActions);
     sections.get('system')?.panel.append(
       runtime,
+      maintenance,
       group(
         toggle(
           '自动携带调试端口重启',
@@ -1114,27 +1693,27 @@ export function createSettingsModal(doc: Document): RendererModule {
       resetGroup,
     );
 
-    const { element: targetInput } = createInput(doc, { ariaLabel: '默认目标', signal });
     const subagentSettings = createSubagentSettings({
       doc,
       bridge,
       signal,
       report,
       confirmAction,
-      targetInput,
       writeTarget: (value) => saveTarget(value),
     });
-    const targetRow = row('默认目标', targetInput, { trailing: subagentSettings.selector });
+    const { target, targetError, setTargetError } = subagentSettings;
+    targetError.setAttribute('data-aether-ui', 'default-target-error');
+    const targetRow = row('默认目标', target.element, { trailing: targetError });
     const saveTarget = bind(
-      (config) => config.subagents.defaultTarget,
-      () => targetInput.value.trim(),
+      (config) => (config.subagents.defaultTarget === 'auto' ? '' : config.subagents.defaultTarget),
+      () => target.getValue(),
       (value) => {
-        targetInput.value = value;
-        subagentSettings.syncSelector();
+        target.setValue(value);
+        setTargetError();
       },
       (defaultTarget) => ({ subagents: { defaultTarget } }),
+      setTargetError,
     );
-    targetInput.addEventListener('change', () => saveTarget(targetInput.value.trim()), { signal });
     const effortRow = select(
       '默认推理强度',
       (config) => config.subagents.defaultEffort,
@@ -1172,7 +1751,14 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
 
     function effectToggle(
-      key: 'homeGlow' | 'homeRipple' | 'composerGlow' | 'sidebarGlow',
+      key:
+        | 'homeGlow'
+        | 'convGlow'
+        | 'homeRipple'
+        | 'composerGlow'
+        | 'sidebarGlow'
+        | 'smoothCaret'
+        | 'smoothCaretTrail',
       label: string,
     ) {
       return toggle(
@@ -1183,42 +1769,96 @@ export function createSettingsModal(doc: Document): RendererModule {
     }
 
     function effectRange(
-      key: 'ambientIntensity' | 'composerGlowSpeed',
+      key:
+        | 'ambientIntensity'
+        | 'composerGlowSpeed'
+        | 'composerGlowThickness'
+        | 'sidebarGlowSpeed'
+        | 'smoothCaretWidth'
+        | 'smoothCaretDamping',
       label: string,
       min: number,
       max: number,
       step: number,
       format: (value: number) => string,
     ) {
-      const control = createSlider(doc, {
+      return range(
+        label,
+        (config) => config.effects[key],
+        (value) => ({ effects: { [key]: value } }),
         min,
         max,
         step,
-        formatValue: format,
+        format,
+        (value) => previews.update({ effects: { [key]: value } }),
+      );
+    }
+
+    function caretColorRow() {
+      const label = '自定义光标颜色';
+      const error = createFieldError(doc);
+      error.element.id = `${dialog.id}-caret-color-error`;
+      error.element.setAttribute('data-aether-ui', 'caret-color-error');
+      const swatch = element('span', '', 'aether-settings-color-swatch');
+      swatch.setAttribute('data-aether-ui', 'caret-color-swatch');
+      swatch.setAttribute('aria-hidden', 'true');
+      const input = createInput(doc, {
         ariaLabel: label,
         signal,
-      });
-      const save = bind(
-        (config) => config.effects[key],
-        control.getValue,
-        control.setValue,
-        (value) => ({ effects: { [key]: value } }),
-      );
-      const input = control.element.querySelector('input');
-      input?.addEventListener(
-        'change',
-        () => {
-          control.setValue(Number(input.value));
-          save(control.getValue());
+        placeholder: '#RRGGBB',
+        onChange() {
+          const color = readColor();
+          showError(color === undefined);
+          if (color !== undefined) {
+            swatch.style.background = color || 'var(--aether-ui-accent)';
+            saveColor(color);
+          }
         },
-        { signal },
+      });
+      input.element.setAttribute('aria-describedby', error.element.id);
+
+      function readColor() {
+        const value = input.getValue().trim();
+        return value ? normalizeHexColor(value) || undefined : '';
+      }
+
+      function showError(invalid: boolean) {
+        error.setMessage(invalid ? '请输入 #RRGGBB 格式的颜色，或留空。' : '');
+        if (invalid) input.element.setAttribute('aria-invalid', 'true');
+        else input.element.removeAttribute('aria-invalid');
+      }
+
+      const saveColor = bind(
+        (config) => config.effects.smoothCaretColor,
+        readColor,
+        (color) => {
+          input.setValue(color);
+          swatch.style.background = color || 'var(--aether-ui-accent)';
+          showError(false);
+        },
+        (smoothCaretColor) => ({ effects: { smoothCaretColor } }),
       );
-      return row(label, control.element);
+      const colorRow = row(label, input.element, {
+        trailing: swatch,
+        hint: '留空跟随主题强调色。',
+      });
+      colorRow.firstElementChild?.append(error.element);
+      return colorRow;
     }
+
+    const glowColors: readonly UiOption<AetherConfig['effects']['composerGlowStyle']>[] = [
+      { value: 'aurora', label: '极光' },
+      { value: 'cobalt', label: '钴蓝' },
+      { value: 'emerald', label: '翡翠' },
+      { value: 'amber', label: '琥珀' },
+      { value: 'rose', label: '玫瑰' },
+      { value: 'mono', label: '单色' },
+    ];
 
     sections.get('effects')?.panel.append(
       group(
         effectToggle('homeGlow', '主页背景微光'),
+        effectToggle('convGlow', '对话页背景微光'),
         effectRange('ambientIntensity', '背景微光强度', 0, 100, 1, (value) => String(value)),
         effectToggle('homeRipple', '主页字符波纹'),
         segmented(
@@ -1241,6 +1881,7 @@ export function createSettingsModal(doc: Document): RendererModule {
             { value: 'medium', label: '适中' },
           ],
         ),
+        previews.ambient,
       ),
       group(
         effectToggle('composerGlow', '工作输入框流光'),
@@ -1248,14 +1889,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           '流光配色',
           (config) => config.effects.composerGlowStyle,
           (composerGlowStyle) => ({ effects: { composerGlowStyle } }),
-          [
-            { value: 'aurora', label: '极光' },
-            { value: 'cobalt', label: '钴蓝' },
-            { value: 'emerald', label: '翡翠' },
-            { value: 'amber', label: '琥珀' },
-            { value: 'rose', label: '玫瑰' },
-            { value: 'mono', label: '单色' },
-          ],
+          glowColors,
         ),
         effectRange(
           'composerGlowSpeed',
@@ -1265,6 +1899,15 @@ export function createSettingsModal(doc: Document): RendererModule {
           0.05,
           (value) => `${value.toFixed(2)}x`,
         ),
+        effectRange(
+          'composerGlowThickness',
+          '流光边框粗细',
+          1,
+          3,
+          0.5,
+          (value) => `${value.toFixed(1)} px`,
+        ),
+        previews.composer,
       ),
       group(
         effectToggle('sidebarGlow', '侧栏进行中流光'),
@@ -1278,13 +1921,69 @@ export function createSettingsModal(doc: Document): RendererModule {
             { value: 'outer-pulse', label: '外光晕脉冲' },
           ],
         ),
+        select(
+          '侧栏流光配色',
+          (config) => config.effects.sidebarGlowColor,
+          (sidebarGlowColor) => ({ effects: { sidebarGlowColor } }),
+          [{ value: 'sync', label: '跟随输入框流光' }, ...glowColors],
+        ),
+        effectRange(
+          'sidebarGlowSpeed',
+          '侧栏流光速度',
+          0.25,
+          2,
+          0.05,
+          (value) => `${value.toFixed(2)}x`,
+        ),
+        toggle(
+          '流光时隐藏宿主原生转圈',
+          (config) => config.effects.sidebarHideNativeSpinner,
+          (sidebarHideNativeSpinner) => ({ effects: { sidebarHideNativeSpinner } }),
+        ),
+        previews.sidebar,
+      ),
+      group(
+        element('h3', '平滑光标', 'aether-settings-caret-heading'),
+        effectToggle('smoothCaret', '阻尼弹簧平滑光标'),
+        effectRange(
+          'smoothCaretWidth',
+          '光标宽度',
+          1.5,
+          4,
+          0.5,
+          (value) => `${value.toFixed(1)} px`,
+        ),
+        effectRange(
+          'smoothCaretDamping',
+          '阻尼手感倍率',
+          0.5,
+          2,
+          0.05,
+          (value) => `${value.toFixed(2)}x`,
+        ),
+        effectToggle('smoothCaretTrail', '微光拖尾'),
+        caretColorRow(),
+        previews.caret,
       ),
     );
 
-    const mascotChoices = (Object.keys(MASCOT_LABELS) as MascotId[]).map((value) => ({
-      value,
-      label: MASCOT_LABELS[value],
-    }));
+    let mascotPacks = state.mascots;
+    const builtinMascots: UiOption<MascotId>[] = Object.entries(MASCOT_LABELS).map(
+      ([value, label]) => ({ value: value as MascotId, label }),
+    );
+    function mascotChoices(selected?: MascotId) {
+      const options = [
+        ...builtinMascots,
+        ...(mascotPacks?.packs.map(({ id, manifest }): UiOption<MascotId> => ({
+          value: `custom:${id}`,
+          label: `自定义 · ${manifest.name}`,
+        })) ?? []),
+      ];
+      if (selected?.startsWith('custom:') && !options.some(({ value }) => value === selected)) {
+        options.push({ value: selected, label: `自定义 · ${selected.slice(7)}（未加载）` });
+      }
+      return options;
+    }
     const mode = createSegmented<AetherConfig['mascot']['mode']>(doc, {
       ariaLabel: '桌宠显示模式',
       signal,
@@ -1301,7 +2000,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     const primary = createSelect(doc, {
       ariaLabel: '主桌宠',
       signal,
-      options: mascotChoices,
+      options: mascotChoices(),
       onChange(value) {
         savePrimary(value);
       },
@@ -1309,33 +2008,42 @@ export function createSettingsModal(doc: Document): RendererModule {
     const secondary = createSelect(doc, {
       ariaLabel: '副桌宠',
       signal,
-      options: mascotChoices,
+      options: mascotChoices(),
       onChange(value) {
         saveSecondary(value);
       },
     });
+    const scale = createSegmented<AetherConfig['mascot']['scale']>(doc, {
+      ariaLabel: '桌宠尺寸',
+      signal,
+      value: state.config.mascot.scale,
+      options: [
+        { value: 'auto', label: '自动' },
+        { value: 'compact', label: '紧凑' },
+        { value: 'normal', label: '标准' },
+      ],
+      onChange(value) {
+        saveScale(value);
+      },
+    });
     const mascotPreview = element('div', '', 'aether-settings-actions');
     mascotPreview.setAttribute('data-aether-ui', 'mascot-preview');
+    const preview = createSettingsMascotPreview(mascotPreview, signal);
 
     function renderMascotPreview() {
       const display = mode.getValue();
       secondary.setDisabled(display !== 'dual');
-      if (activePage !== 'mascot') return;
+      if (activePage !== 'mascot' || display === 'off') {
+        preview.clear();
+        return;
+      }
       const selected =
-        display === 'off'
-          ? []
-          : display === 'dual'
-            ? [primary.getValue(), secondary.getValue()]
-            : [primary.getValue()];
-      const canvases = selected.flatMap((id) => {
-        if (!id) return [];
-        const canvas = element('canvas');
-        canvas.setAttribute('role', 'img');
-        canvas.setAttribute('aria-label', MASCOT_LABELS[id]);
-        drawMascotFrame(canvas, getMascotSprite(id));
-        return [canvas];
-      });
-      mascotPreview.replaceChildren(...canvases);
+        display === 'dual' ? [primary.getValue(), secondary.getValue()] : [primary.getValue()];
+      preview.show(
+        selected.filter((id) => id !== undefined),
+        mascotPacks,
+        scale.getValue(),
+      );
     }
 
     function bindMascot<K extends keyof AetherConfig['mascot']>(
@@ -1360,26 +2068,124 @@ export function createSettingsModal(doc: Document): RendererModule {
       };
     }
 
+    function syncChoices(control: typeof primary, selected = control.getValue()) {
+      control.setOptions(mascotChoices(selected));
+      control.setValue(selected);
+    }
     const saveMode = bindMascot('mode', mode);
-    const savePrimary = bindMascot('primary', primary);
-    const saveSecondary = bindMascot('secondary', secondary);
+    const saveScale = bindMascot('scale', scale);
+    const savePrimary = bindMascot('primary', {
+      getValue: primary.getValue,
+      setValue: (value) => syncChoices(primary, value),
+    });
+    const saveSecondary = bindMascot('secondary', {
+      getValue: secondary.getValue,
+      setValue: (value) => syncChoices(secondary, value),
+    });
+    const packStatus = element('p', '', 'aether-settings-meta');
+    packStatus.setAttribute('data-aether-ui', 'mascot-pack-status');
+    packStatus.setAttribute('role', 'status');
+    const packErrors = element('ul', '', 'aether-settings-meta');
+    packErrors.setAttribute('data-aether-ui', 'mascot-pack-errors');
+    function renderPackStatus() {
+      packStatus.textContent = mascotPacks
+        ? `已加载 ${mascotPacks.packs.length} 个自定义精灵包`
+        : '正在读取自定义精灵包';
+      packErrors.replaceChildren(
+        ...(mascotPacks?.errors.map((message) => {
+          const item = element('li', message);
+          item.setAttribute('data-aether-ui', 'mascot-pack-error');
+          return item;
+        }) ?? []),
+      );
+      packErrors.hidden = packErrors.children.length === 0;
+    }
+    function updateMascotPacks(next: MascotPacksSnapshot | undefined) {
+      if (mascotPacks === next) return;
+      mascotPacks = next;
+      syncChoices(primary);
+      syncChoices(secondary);
+      renderPackStatus();
+      renderMascotPreview();
+    }
+    renderPackStatus();
+
+    const format = element('details', '', 'aether-settings-details aether-settings-mascot-format');
+    format.setAttribute('data-aether-ui', 'mascot-pack-format');
+    const summary = element('summary', '自定义精灵包格式说明');
+    summary.setAttribute('data-aether-ui', 'mascot-pack-format-toggle');
+    const instructions = element(
+      'p',
+      '每个精灵包使用一个子目录，内含 manifest.json 和图片。子目录名使用 1–48 位小写字母、数字、下划线或连字符，并以字母或数字开头。单个包限 2 MiB，未指定的状态使用 idle。PNG 精灵表的行号从 0 开始，GIF 模式支持 GIF 和 WebP。',
+      'aether-settings-meta',
+    );
+    instructions.setAttribute('data-aether-ui', 'mascot-pack-instructions');
+    format.append(summary, instructions);
+    for (const [label, manifest] of [
+      [
+        'Sprite Sheet · manifest.json',
+        {
+          name: '星星',
+          kind: 'spritesheet',
+          image: 'stars.png',
+          frameWidth: 16,
+          frameHeight: 16,
+          states: { idle: { row: 0, frames: 4, frameMs: 300 }, walk: { row: 1, frames: 4 } },
+        },
+      ],
+      [
+        'GIF · manifest.json',
+        { name: '云朵', kind: 'gif', states: { idle: 'idle.gif', walk: 'walk.webp' } },
+      ],
+    ] satisfies [string, MascotPackManifest][]) {
+      const title = element('h3', label);
+      title.setAttribute('data-aether-ui', 'mascot-pack-example-title');
+      const example = element('pre', JSON.stringify(manifest, null, 2));
+      example.setAttribute('data-aether-ui', 'mascot-pack-example');
+      format.append(title, example);
+    }
+
     const mascotDock = element('div', '', 'aether-settings-row');
     mascotDock.append(
       mascotPreview,
       action('重置停靠位置', () => resetMascotPositions(doc), 'ghost').element,
     );
+    const packFeedback = element('div', '', 'aether-settings-row-info aether-settings-row');
+    packFeedback.setAttribute('data-aether-ui', 'mascot-pack-feedback');
+    packFeedback.append(packStatus, packErrors);
     sections.get('mascot')?.panel.append(
       group(
         row('桌宠显示模式', mode.element),
         row('主桌宠', primary.element),
         row('副桌宠', secondary.element),
+        row('桌宠尺寸', scale.element),
         toggle(
           '点击互动与水平拖拽',
           (config) => config.mascot.interactive,
           (interactive) => ({ mascot: { interactive } }),
         ),
+        toggle(
+          '自主巡逻漫步',
+          (config) => config.mascot.patrol,
+          (patrol) => ({ mascot: { patrol } }),
+        ),
         mascotDock,
       ),
+      group(
+        row(
+          '本地自定义精灵包',
+          asyncAction('打开桌宠目录', async () => {
+            report('');
+            try {
+              await bridge.call('assets:open', { target: 'mascotsDir', action: 'open' });
+            } catch {
+              report('无法打开桌宠目录。', 'error');
+            }
+          }),
+        ),
+        packFeedback,
+      ),
+      format,
     );
 
     layout.append(rail, main);
@@ -1402,7 +2208,9 @@ export function createSettingsModal(doc: Document): RendererModule {
       for (const sibling of hostParent.children) {
         if (
           sibling === host ||
-          sibling.matches('[data-aether-ui="toast-stack"]') ||
+          sibling.matches(
+            '[data-aether-ui="toast-stack"], [data-aether-ui="ambient-glow"], [data-aether-ui="ambient-ripple"]',
+          ) ||
           sibling.hasAttribute('inert')
         )
           continue;
@@ -1420,7 +2228,8 @@ export function createSettingsModal(doc: Document): RendererModule {
     closeButton.focus();
 
     return {
-      update({ config, assets, quota }: RendererState) {
+      update({ config, assets, quota, mascots }: RendererState) {
+        updateMascotPacks(mascots);
         for (const sync of updateConfig) sync(config);
         dictionary.update(assets.customI18n);
         css.update(assets.customCss);
@@ -1438,7 +2247,9 @@ export function createSettingsModal(doc: Document): RendererModule {
       },
       trapTab(event: KeyboardEvent) {
         const controls = Array.from(
-          dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), summary',
+          ),
         ).filter((control) => control.tabIndex !== -1 && !control.closest('[hidden]'));
         const first = controls[0];
         const last = controls.at(-1);

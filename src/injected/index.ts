@@ -1,5 +1,7 @@
+import type { MascotPacksSnapshot } from '../shared/mascot-pack.ts';
 import type { AetherConfig } from '../shared/config.ts';
 import { VERSION, type Assets, type ForkSessionResult } from '../shared/protocol.ts';
+import type { WorkerSummary } from '../shared/subagents.ts';
 import {
   EMPTY_QUOTA,
   type ProjectPartitionsState,
@@ -11,14 +13,21 @@ import { createAmbientBackdrop } from './ambient-backdrop.ts';
 import { createMascotRig } from './mascot-rig.ts';
 import { createWorkingGlow } from './working-glow.ts';
 import { createBridge } from './bridge.ts';
+import { createFileContextMenu } from './file-context-menu.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
+import { createModelPicker } from './model-picker.ts';
 import { createPartitionsUi } from './partitions-ui.ts';
 import { createSessionActions } from './session-actions.ts';
+import { findActiveConversationId } from './selectors.ts';
 import { createSettingsModal } from './settings-modal.ts';
+import { createSidebarEnhancements } from './sidebar-enhancements.ts';
+import { createSmoothCaret } from './smooth-caret.ts';
 import { createStyleEngine } from './style-engine.ts';
 import { createTelemetryUi } from './telemetry-ui.ts';
+import { createTurnOutline } from './turn-outline.ts';
+import { createToastManager } from './ui-kit.ts';
 
 const QUOTA_REFRESH_MS = 60_000;
 const QUOTA_RETRY_MS = 2000;
@@ -26,10 +35,12 @@ const QUOTA_RETRY_MS = 2000;
 export interface RendererState {
   config: AetherConfig;
   assets: Partial<Assets>;
+  mascots?: MascotPacksSnapshot;
   telemetry?: TelemetrySnapshot | null;
   telemetryRevision?: number;
   quota?: QuotaSnapshot;
   partitions?: ProjectPartitionsState;
+  workers?: WorkerSummary[];
 }
 
 export interface RendererContext {
@@ -75,34 +86,49 @@ function startRenderer(host: Window) {
     createStyleEngine(context.document),
     createI18nEngine(context.document),
     createSettingsModal(context.document),
-    createTelemetryUi(context.document),
+    createTelemetryUi(context.document, { managedActivation: true }),
     createPartitionsUi(context.document),
     sessionActions,
   ];
+  if (context.document) {
+    modules.push(
+      createModelPicker(context.document),
+      createTurnOutline(context.document),
+      createFileContextMenu(context.document),
+      createSmoothCaret(context.document),
+    );
+  }
 
   let activity: ActivitySignal | undefined;
+  let telemetrySelection: { conversationId: string | null; pending: boolean } | undefined;
   let effectsModules: RendererModule[] = [];
   let config: AetherConfig | undefined;
   let assets: Partial<Assets> = {};
-  const m2: Pick<RendererState, 'telemetry' | 'telemetryRevision' | 'quota' | 'partitions'> = {};
+  const m2: Pick<
+    RendererState,
+    'telemetry' | 'telemetryRevision' | 'quota' | 'partitions' | 'mascots' | 'workers'
+  > = {};
   let assetRequest = 0;
   let quotaPolling: AbortController | undefined;
   let quotaRequest:
     { force: boolean; promise: Promise<QuotaSnapshot>; controller: AbortController } | undefined;
   let partitionsRequested = false;
+  let workersRequested = false;
   let mounted = false;
   let disposed = false;
+  let notices: ReturnType<typeof createToastManager> | undefined;
 
   function unmount() {
+    resetTelemetry();
     stopQuotaPolling();
     quotaRequest?.controller.abort();
     if (!mounted) return;
     mounted = false;
-    for (const module of effectsModules) module.unmount();
+    for (const module of effectsModules.slice().reverse()) module.unmount();
     effectsModules = [];
     activity?.dispose();
     activity = undefined;
-    for (const module of modules) module.unmount();
+    for (const module of modules.slice().reverse()) module.unmount();
   }
 
   function render() {
@@ -111,15 +137,20 @@ function startRenderer(host: Window) {
       unmount();
       return;
     }
-    const state = { config, assets, ...m2 };
     if (!activity) {
       activity = createActivitySignal(context.document);
+      activity.subscribe(() => {
+        if (syncTelemetry()) render();
+      });
       effectsModules = [
         createAmbientBackdrop(context.document, activity),
         createWorkingGlow(context.document, activity),
         createMascotRig(context.document, activity),
+        createSidebarEnhancements(context.document, activity),
       ];
     }
+    syncTelemetry();
+    const state = { config, assets, ...m2 };
     if (state.telemetryRevision !== undefined) {
       activity.notifyTelemetry(state.telemetry ?? null, state.telemetryRevision);
     }
@@ -130,6 +161,18 @@ function startRenderer(host: Window) {
     mounted = true;
 
     const { telemetry } = config;
+    if (!workersRequested) {
+      workersRequested = true;
+      const initial = m2.workers;
+      void bridge
+        .call('subagents:listWorkers')
+        .then((workers) => {
+          if (disposed || initial !== m2.workers) return;
+          m2.workers = workers;
+          render();
+        })
+        .catch(() => {});
+    }
     if (telemetry.enabled && (telemetry.showQuota5h || telemetry.showQuotaWeekly))
       startQuotaPolling();
     else stopQuotaPolling();
@@ -146,6 +189,62 @@ function startRenderer(host: Window) {
           partitionsRequested = false;
         });
     }
+  }
+
+  function telemetryEnabled() {
+    const flags = config?.telemetry;
+    return Boolean(
+      config?.enabled &&
+      flags?.enabled &&
+      (flags.showQuota5h ||
+        flags.showQuotaWeekly ||
+        flags.showContext ||
+        flags.showSpeed ||
+        flags.showCacheHit ||
+        flags.showTurnFooter ||
+        flags.showTurnTiming),
+    );
+  }
+
+  function setTelemetry(snapshot: TelemetrySnapshot | null) {
+    m2.telemetry = snapshot;
+    m2.telemetryRevision = (m2.telemetryRevision ?? 0) + 1;
+  }
+
+  function resetTelemetry() {
+    telemetrySelection = undefined;
+    if (m2.telemetry) setTelemetry(null);
+  }
+
+  function activeConversation() {
+    return activity?.getSnapshot().isHome ? null : findActiveConversationId(context.document);
+  }
+
+  function syncTelemetry() {
+    if (disposed || !telemetryEnabled()) {
+      resetTelemetry();
+      return;
+    }
+    const conversationId = activeConversation();
+    if (telemetrySelection?.conversationId === conversationId) return;
+    const selection = { conversationId, pending: true };
+    telemetrySelection = selection;
+    setTelemetry(null);
+    const revision = m2.telemetryRevision;
+    void bridge
+      .call('telemetry:setActive', { conversationId })
+      .then((snapshot) => {
+        if (disposed || selection !== telemetrySelection) return;
+        selection.pending = false;
+        if (conversationId !== activeConversation() || revision !== m2.telemetryRevision) return;
+        if (snapshot && conversationId && snapshot.conversationId !== conversationId) return;
+        setTelemetry(snapshot);
+        render();
+      })
+      .catch(() => {
+        if (selection === telemetrySelection) selection.pending = false;
+      });
+    return true;
   }
 
   function refreshQuota(force = false): Promise<QuotaSnapshot> {
@@ -246,7 +345,9 @@ function startRenderer(host: Window) {
       if (disposed) return;
       disposed = true;
       bridge.dispose();
+      notices?.destroy();
       unmount();
+      if (notices) context.document.querySelector('style[data-aether-ui="ui-kit-style"]')?.remove();
       if (host.__aether === runtime) delete host.__aether;
     },
   };
@@ -268,22 +369,44 @@ function startRenderer(host: Window) {
         if (cssEnabled || i18nEnabled) void refreshAssets();
         break;
       }
+      case 'assets:mascotsUpdated':
+        m2.mascots = message.data;
+        break;
       case 'assets:cssUpdated':
         assets = { ...assets, customCss: message.data };
         break;
       case 'assets:i18nUpdated':
         assets = { ...assets, customI18n: message.data };
         break;
-      case 'telemetry:updated':
-        m2.telemetry = message.data;
-        m2.telemetryRevision = (m2.telemetryRevision ?? 0) + 1;
+      case 'telemetry:updated': {
+        const selection = telemetrySelection;
+        if (!telemetryEnabled() || !selection || selection.conversationId !== activeConversation())
+          return;
+        if (selection.pending && (!selection.conversationId || !message.data)) return;
+        if (
+          selection.conversationId &&
+          message.data &&
+          message.data.conversationId !== selection.conversationId
+        )
+          return;
+        setTelemetry(message.data);
         break;
+      }
       case 'quota:updated':
         m2.quota = message.data;
         break;
       case 'partitions:updated':
         m2.partitions = message.data;
         break;
+      case 'subagents:workersUpdated':
+        m2.workers = message.data;
+        break;
+      case 'runtime:notice':
+        notices ??= createToastManager(context.document);
+        notices
+          .show({ ...message.data, key: message.data.message })
+          ?.setAttribute('data-aether-ui', 'runtime-notice');
+        return;
       case 'runtime:teardown':
         runtime.teardown();
         return;
@@ -301,6 +424,14 @@ function startRenderer(host: Window) {
       render();
     });
   void refreshAssets();
+  void bridge
+    .call('mascots:get')
+    .catch(() => undefined)
+    .then((snapshot) => {
+      if (disposed || m2.mascots || !snapshot) return;
+      m2.mascots = snapshot;
+      render();
+    });
 }
 
 startRenderer(window);

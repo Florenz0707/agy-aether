@@ -3,17 +3,21 @@ import {
   isProviderMetadata,
   isSafeModel,
   isSafeProviderId,
+  SUBAGENT_PERMISSIONS,
   type CliBackendStatus,
   type DirectApiProvider,
   type ProviderTestResult,
   type SaveDirectApiProviderInput,
   type SubagentBackendsSnapshot,
   type WakeupStatus,
+  type WorkerSummary,
 } from './subagents.ts';
+import { isMascotPacksSnapshot, type MascotPacksSnapshot } from './mascot-pack.ts';
 import { sanitizeConfig, type AetherConfig } from './config.ts';
 import {
   isConversationId,
   isSafePartitionKey,
+  normalizeHexColor,
   MAX_PRISM_JSON_BYTES,
   type ContextCategory,
   type PrismMigrationResult,
@@ -25,21 +29,20 @@ import {
   type QuotaSnapshot,
   type TelemetrySnapshot,
   type TurnMetrics,
+  type TurnToolCall,
 } from './telemetry.ts';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const BINDING = '__aetherBridge';
 
-export type ConfigPatch = {
-  [K in Exclude<keyof AetherConfig, 'configVersion'>]?: AetherConfig[K] extends object
-    ? Partial<AetherConfig[K]>
-    : AetherConfig[K];
-};
+type DeepPartial<T> = T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
+
+export type ConfigPatch = DeepPartial<Omit<AetherConfig, 'configVersion'>>;
 
 export interface Asset<T> {
   path: string;
   bytes: number;
-  status: 'ready' | 'missing' | 'invalid' | 'tooLarge' | 'unreadable';
+  status: 'ready' | 'missing' | 'invalid' | 'tooLarge' | 'unreadable' | 'symlink';
   content: T;
 }
 export interface Assets {
@@ -48,7 +51,7 @@ export interface Assets {
   customI18n: Asset<Record<string, string>>;
 }
 export interface AssetAction {
-  target: keyof Assets;
+  target: keyof Assets | 'mascotsDir';
   action: 'open' | 'reveal';
 }
 export interface LauncherStatus {
@@ -58,6 +61,7 @@ export interface LauncherStatus {
 }
 export interface RuntimeStatus {
   version: string;
+  bundleHash: string;
   connected: boolean;
   circuitOpen: boolean;
   mode: 'dev' | 'installed';
@@ -82,20 +86,52 @@ export interface ForkSessionResult {
   title: string | null;
 }
 
+export interface WorkspaceEditor {
+  id: 'default' | 'vscode' | 'cursor' | 'zed' | 'antigravity';
+  label: string;
+  command: string;
+  supportsLine: boolean;
+}
+
+export interface OpenFileInput {
+  path: string;
+  editor?: WorkspaceEditor['id'] | 'reveal';
+  line?: number;
+  column?: number;
+}
+
+export interface ExportMarkdownInput {
+  conversationId: string;
+  title?: string;
+  includeTools?: boolean;
+}
+
+export interface ExportMarkdownResult {
+  path: string;
+  bytes: number;
+  turns: number;
+}
+
 export interface RpcResults {
   'config:get': AetherConfig;
   'config:patch': AetherConfig;
   'config:reset': AetherConfig;
   'assets:get': Assets;
+  'mascots:get': MascotPacksSnapshot;
   'assets:open': null;
   'fonts:listSystem': string[];
   'launcher:status': LauncherStatus;
   'launcher:create': LauncherStatus;
   'launcher:remove': LauncherStatus;
   'runtime:status': RuntimeStatus;
+  'runtime:reloadRenderer': { reloaded: number; bundleHash: string };
+  'runtime:restartSidecar': { restarting: boolean };
   'telemetry:get': TelemetrySnapshot | null;
   'telemetry:setActive': TelemetrySnapshot | null;
   'branch:resolveStep': BranchStepResolution | null;
+  'workspace:detectEditors': WorkspaceEditor[];
+  'workspace:openFile': { opened: true };
+  'conversation:exportMarkdown': ExportMarkdownResult;
   'quota:get': QuotaSnapshot;
   'quota:refresh': QuotaSnapshot;
   'quota:report': QuotaSnapshot;
@@ -110,6 +146,8 @@ export interface RpcResults {
   'subagents:testProvider': ProviderTestResult;
   'subagents:detectBackends': SubagentBackendsSnapshot;
   'subagents:wakeupStatus': WakeupStatus;
+  'subagents:listWorkers': WorkerSummary[];
+  'subagents:cancelWorker': WorkerSummary | null;
 }
 
 type Params = {
@@ -117,12 +155,15 @@ type Params = {
   'assets:open': AssetAction;
   'telemetry:setActive': { conversationId: string | null };
   'branch:resolveStep': { conversationId: string; turnNumber?: number };
+  'workspace:openFile': OpenFileInput;
+  'conversation:exportMarkdown': ExportMarkdownInput;
   'quota:report': QuotaSnapshot;
   'partitions:save': ProjectPartitionsState;
   'partitions:importPrismJson': { content: string };
   'subagents:saveProvider': SaveDirectApiProviderInput;
   'subagents:deleteProvider': { id: string };
   'subagents:testProvider': { id: string; model?: string };
+  'subagents:cancelWorker': { sessionId: string };
 };
 type Method = keyof RpcResults;
 type Id = string | number;
@@ -137,10 +178,16 @@ export type RpcResponse<M extends Method = Method> = { id: Id } & (
 export type PushEvent =
   | { event: 'config:updated'; data: AetherConfig }
   | { event: 'assets:cssUpdated'; data: Assets['customCss'] }
+  | { event: 'assets:mascotsUpdated'; data: MascotPacksSnapshot }
   | { event: 'assets:i18nUpdated'; data: Assets['customI18n'] }
   | { event: 'telemetry:updated'; data: TelemetrySnapshot | null }
   | { event: 'quota:updated'; data: QuotaSnapshot }
   | { event: 'partitions:updated'; data: ProjectPartitionsState }
+  | { event: 'subagents:workersUpdated'; data: WorkerSummary[] }
+  | {
+      event: 'runtime:notice';
+      data: { tone: 'info' | 'warning' | 'error' | 'success'; message: string };
+    }
   | { event: 'runtime:teardown' };
 export type Downstream = RpcResponse | PushEvent;
 
@@ -222,6 +269,102 @@ const nonnegative = (value: unknown): value is number =>
 const count = (value: unknown): value is number =>
   nonnegative(value) && Number.isSafeInteger(value);
 const positiveCount = (value: unknown): value is number => count(value) && value > 0;
+
+type WorkerSummaryRequired = Pick<
+  WorkerSummary,
+  'id' | 'kind' | 'target' | 'status' | 'permission' | 'createdAt' | 'finishedAt'
+>;
+
+function isWorkerSummary(value: unknown): value is WorkerSummary {
+  if (!isRecord(value)) return false;
+  const { runId, batchId, role, heartbeatAt, lastActivity, timeoutMs, elapsedMs, alive, ...base } =
+    value;
+  return (
+    fields<WorkerSummaryRequired>(base, {
+      id: isConversationId,
+      kind: (entry) => entry === 'codex' || entry === 'claude' || entry === 'direct-api',
+      target: isString,
+      status: (entry) =>
+        entry === 'queued' ||
+        entry === 'running' ||
+        entry === 'completed' ||
+        entry === 'failed' ||
+        entry === 'aborted' ||
+        entry === 'timeout',
+      permission: (entry) => SUBAGENT_PERMISSIONS.some((permission) => entry === permission),
+      createdAt: count,
+      finishedAt: (entry) => entry === null || count(entry),
+    }) &&
+    (!Object.hasOwn(value, 'runId') || isConversationId(runId)) &&
+    (!Object.hasOwn(value, 'batchId') || isConversationId(batchId)) &&
+    (!Object.hasOwn(value, 'role') || isString(role)) &&
+    (!Object.hasOwn(value, 'heartbeatAt') || count(heartbeatAt)) &&
+    (!Object.hasOwn(value, 'lastActivity') ||
+      (isString(lastActivity) &&
+        lastActivity.length > 0 &&
+        lastActivity.length <= 160 &&
+        !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(lastActivity))) &&
+    (!Object.hasOwn(value, 'timeoutMs') || positiveCount(timeoutMs)) &&
+    (!Object.hasOwn(value, 'elapsedMs') || count(elapsedMs)) &&
+    (!Object.hasOwn(value, 'alive') || isBoolean(alive))
+  );
+}
+
+function isWorkerList(value: unknown): value is WorkerSummary[] {
+  return (
+    arrayOf(value, isWorkerSummary) &&
+    value.length <= 20 &&
+    new Set(value.map(({ id }) => id)).size === value.length
+  );
+}
+
+const editorIds = ['default', 'vscode', 'cursor', 'zed', 'antigravity'];
+const isEditorId = (value: unknown) => isString(value) && editorIds.includes(value);
+const isPath = (value: unknown): value is string =>
+  isString(value) && value.length <= 4096 && !!value.trim() && !/\p{Cc}/u.test(value);
+
+export function isOpenFileInput(value: unknown): value is OpenFileInput {
+  return (
+    isRecord(value) &&
+    Object.hasOwn(value, 'path') &&
+    Object.entries(value).every(([key, entry]) => {
+      switch (key) {
+        case 'path':
+          return isPath(entry);
+        case 'editor':
+          return entry === 'reveal' || isEditorId(entry);
+        case 'line':
+        case 'column':
+          return positiveCount(entry);
+        default:
+          return false;
+      }
+    })
+  );
+}
+
+export function isExportMarkdownInput(value: unknown): value is ExportMarkdownInput {
+  return (
+    isRecord(value) &&
+    Object.hasOwn(value, 'conversationId') &&
+    isConversationId(value.conversationId) &&
+    Object.entries(value).every(
+      ([key, entry]) =>
+        key === 'conversationId' ||
+        (key === 'title' && isString(entry) && !/\p{Cc}/u.test(entry)) ||
+        (key === 'includeTools' && isBoolean(entry)),
+    )
+  );
+}
+
+function isWorkspaceEditor(value: unknown): value is WorkspaceEditor {
+  return fields<WorkspaceEditor>(value, {
+    id: isEditorId,
+    label: isPath,
+    command: isPath,
+    supportsLine: isBoolean,
+  });
+}
 const fraction = (value: unknown) => nonnegative(value) && value <= 1;
 const timestamp = (value: unknown) => value === null || count(value);
 const measurement = (value: unknown) => value === null || nonnegative(value);
@@ -313,14 +456,30 @@ const tokenFields = {
   cacheHitRate: fraction,
 };
 
-function isTurnMetrics(value: unknown): value is TurnMetrics {
-  return fields<TurnMetrics>(value, {
-    ...tokenFields,
-    stepIndex: count,
+function isTurnToolCall(value: unknown): value is TurnToolCall {
+  return fields<TurnToolCall>(value, {
+    name: (entry) => isString(entry) && entry.trim().length > 0,
+    status: (entry) => entry === 'done' || entry === 'error' || entry === 'running',
     durationMs: measurement,
-    toolCalls: count,
-    subagentTokens: count,
+    summary: (entry) => entry === null || (isString(entry) && entry.length <= 120),
   });
+}
+
+function isTurnMetrics(value: unknown): value is TurnMetrics {
+  if (!isRecord(value)) return false;
+  const { model, ttftMs, tools, ...base } = value;
+  return (
+    (!Object.hasOwn(value, 'model') || model === null || isString(model)) &&
+    (!Object.hasOwn(value, 'ttftMs') || measurement(ttftMs)) &&
+    (!Object.hasOwn(value, 'tools') || arrayOf(tools, isTurnToolCall)) &&
+    fields<Omit<TurnMetrics, 'model' | 'ttftMs' | 'tools'>>(base, {
+      ...tokenFields,
+      stepIndex: count,
+      durationMs: measurement,
+      toolCalls: count,
+      subagentTokens: count,
+    })
+  );
 }
 
 function isTelemetry(value: unknown): value is TelemetrySnapshot | null {
@@ -389,15 +548,19 @@ function isPrismMigrationResult(value: unknown): value is PrismMigrationResult {
   });
 }
 
-function matchesPatch(value: unknown, sanitized: Record<string, unknown>): boolean {
+function matchesPatch(value: unknown, sanitized: Record<string, unknown>, hex = false): boolean {
   return (
     isRecord(value) &&
     Object.entries(value).every(([key, entry]) => {
       if (key === 'configVersion' || !Object.hasOwn(sanitized, key)) return false;
       const field = sanitized[key];
-      if (isRecord(field)) return matchesPatch(entry, field);
+      if (isRecord(field)) return matchesPatch(entry, field, key === 'quotaColors');
       if (typeof field === 'number') return Number.isFinite(entry);
-      if (typeof entry === 'string') return entry.trim() === field;
+      if (typeof entry === 'string') {
+        if (hex) return entry.trim() === '' || normalizeHexColor(entry) !== '';
+        if (key === 'userBubbleColor') return /^#[\da-f]{6}$/i.test(entry);
+        return entry.trim() === field;
+      }
       return entry === field;
     })
   );
@@ -426,7 +589,13 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'assets:open': {
       if (!isRecord(params)) return null;
       const { target, action } = params;
-      if (target !== 'dataDir' && target !== 'customCss' && target !== 'customI18n') return null;
+      if (
+        target !== 'dataDir' &&
+        target !== 'customCss' &&
+        target !== 'customI18n' &&
+        target !== 'mascotsDir'
+      )
+        return null;
       if (action !== 'open' && action !== 'reveal') return null;
       return { id, method, params: { target, action } };
     }
@@ -436,6 +605,10 @@ export function decodeRequest(payload: string): RpcRequest | null {
       })
         ? { id, method, params }
         : null;
+    case 'workspace:openFile':
+      return isOpenFileInput(params) ? { id, method, params } : null;
+    case 'conversation:exportMarkdown':
+      return isExportMarkdownInput(params) ? { id, method, params } : null;
     case 'branch:resolveStep': {
       if (!isRecord(params) || !isConversationId(params.conversationId)) return null;
       const { conversationId } = params;
@@ -468,6 +641,10 @@ export function decodeRequest(payload: string): RpcRequest | null {
       return fields<Params['subagents:deleteProvider']>(params, { id: isSafeProviderId })
         ? { id, method, params }
         : null;
+    case 'subagents:cancelWorker':
+      return fields<Params['subagents:cancelWorker']>(params, { sessionId: isConversationId })
+        ? { id, method, params }
+        : null;
     case 'subagents:testProvider':
       if (
         fields<Required<Params['subagents:testProvider']>>(params, {
@@ -479,16 +656,21 @@ export function decodeRequest(payload: string): RpcRequest | null {
         return { id, method, params };
       return null;
     case 'subagents:listProviders':
+    case 'subagents:listWorkers':
     case 'subagents:detectBackends':
     case 'subagents:wakeupStatus':
     case 'config:get':
     case 'config:reset':
     case 'assets:get':
+    case 'mascots:get':
     case 'fonts:listSystem':
     case 'launcher:status':
     case 'launcher:create':
     case 'launcher:remove':
     case 'runtime:status':
+    case 'runtime:reloadRenderer':
+    case 'runtime:restartSidecar':
+    case 'workspace:detectEditors':
     case 'telemetry:get':
     case 'quota:get':
     case 'quota:refresh':
@@ -537,7 +719,8 @@ function isAsset<T>(value: unknown, validateContent: (entry: unknown) => entry i
       entry === 'missing' ||
       entry === 'invalid' ||
       entry === 'tooLarge' ||
-      entry === 'unreadable',
+      entry === 'unreadable' ||
+      entry === 'symlink',
     content: validateContent,
   });
 }
@@ -553,6 +736,7 @@ const resultChecks = {
   'config:reset': isConfig,
   'assets:get': (value) =>
     fields<Assets>(value, { dataDir: isString, customCss: isCss, customI18n: isI18n }),
+  'mascots:get': isMascotPacksSnapshot,
   'assets:open': (value) => value === null,
   'fonts:listSystem': (value) => arrayOf(value, isString),
   'launcher:status': isLauncher,
@@ -561,13 +745,31 @@ const resultChecks = {
   'runtime:status': (value) =>
     fields<RuntimeStatus>(value, {
       version: isString,
+      bundleHash: isString,
       connected: isBoolean,
       circuitOpen: isBoolean,
       mode: (entry) => entry === 'dev' || entry === 'installed',
     }),
+  'runtime:reloadRenderer': (value) =>
+    fields<RpcResults['runtime:reloadRenderer']>(value, {
+      reloaded: count,
+      bundleHash: isString,
+    }),
+  'runtime:restartSidecar': (value) =>
+    fields<RpcResults['runtime:restartSidecar']>(value, { restarting: isBoolean }),
   'telemetry:get': isTelemetry,
   'telemetry:setActive': isTelemetry,
   'branch:resolveStep': isBranchResolution,
+  'workspace:detectEditors': (value) =>
+    arrayOf(value, isWorkspaceEditor) && new Set(value.map(({ id }) => id)).size === value.length,
+  'workspace:openFile': (value) =>
+    fields<{ opened: true }>(value, { opened: (entry) => entry === true }),
+  'conversation:exportMarkdown': (value) =>
+    fields<ExportMarkdownResult>(value, {
+      path: isPath,
+      bytes: positiveCount,
+      turns: positiveCount,
+    }),
   'quota:get': isQuotaSnapshot,
   'quota:refresh': isQuotaSnapshot,
   'quota:report': isReportedQuota,
@@ -577,6 +779,8 @@ const resultChecks = {
   'partitions:migratePrism': isPrismMigrationResult,
   'partitions:importPrismJson': isPrismMigrationResult,
   'subagents:listProviders': isProviderList,
+  'subagents:listWorkers': isWorkerList,
+  'subagents:cancelWorker': (value) => value === null || isWorkerSummary(value),
   'subagents:saveProvider': isProvider,
   'subagents:deleteProvider': isProviderList,
   'subagents:testProvider': (value) =>
@@ -609,9 +813,17 @@ const eventChecks = {
   'config:updated': isConfig,
   'assets:cssUpdated': isCss,
   'assets:i18nUpdated': isI18n,
+  'assets:mascotsUpdated': isMascotPacksSnapshot,
   'telemetry:updated': isTelemetry,
   'quota:updated': isQuotaSnapshot,
   'partitions:updated': isProjectPartitionsState,
+  'subagents:workersUpdated': isWorkerList,
+  'runtime:notice': (value) =>
+    fields<Extract<PushEvent, { event: 'runtime:notice' }>['data']>(value, {
+      tone: (entry) =>
+        entry === 'info' || entry === 'warning' || entry === 'error' || entry === 'success',
+      message: isString,
+    }),
 } satisfies Record<Exclude<PushEvent['event'], 'runtime:teardown'>, Check>;
 
 export function decodePushEvent(value: unknown): PushEvent | null {

@@ -7,14 +7,20 @@ import {
 import type { ActivitySignal } from './activity-signal.ts';
 import type { RendererModule, RendererState } from './index.ts';
 
-const composerAttr = 'data-aether-composer-glow';
-const stateAttr = 'data-aether-glow-state';
-const sidebarAttr = 'data-aether-sidebar-glow';
+export const composerAttr = 'data-aether-composer-glow';
+export const stateAttr = 'data-aether-glow-state';
+export const sidebarAttr = 'data-aether-sidebar-glow';
+export const sidebarStyleAttr = 'data-aether-sidebar-style';
 const anchorAttr = 'data-aether-glow-anchor';
-const compositor = `[${composerAttr}]`;
-const sidebar = `[${sidebarAttr}]`;
-const approval = `[${stateAttr}="approval"], [${sidebarAttr}="approval"], [data-aether-fade-color="approval"]`;
 const fade = `[${stateAttr}="fading"]`;
+const nativeSpinner =
+  ":is(.animate-spin, [data-testid='status-loading-spinner'], [aria-label*='loading' i])";
+const protectedIcon = `:is([${sidebarAttr}="approval"], [data-approval-required="true"], [data-status*="approval" i], [data-status="error" i], [data-status="failed" i], [data-testid*="approval" i], [data-testid*="error" i], [aria-label*="approval" i], [aria-label*="error" i], [aria-label*="failed" i], [aria-label*="审批"], [aria-label*="错误"], [aria-label*="失败"])`;
+const hideNativeSpinnerCss = (scope: string) => `
+${scope}[${sidebarAttr}="running"]:not(${fade}) ${nativeSpinner}:not(${protectedIcon}, ${protectedIcon} *, :has(${protectedIcon})) {
+  display:none !important;
+}
+`;
 
 type Effects = RendererState['config']['effects'];
 type Mark = {
@@ -23,31 +29,42 @@ type Mark = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
-const paletteCss = Object.entries(COMPOSER_GLOW_THEMES)
-  .map(([theme, [light, dark]]) => {
-    const colors = light
-      .split(' ')
-      .map((value, index) => `light-dark(${value}, ${dark.split(' ')[index]})`);
-    return `[${composerAttr}="${theme}"] {
+const paletteCss = (scope: string) =>
+  Object.entries(COMPOSER_GLOW_THEMES)
+    .map(([theme, [light, dark]]) => {
+      const colors = light
+        .split(' ')
+        .map((value, index) => `light-dark(${value}, ${dark.split(' ')[index]})`);
+      return `${scope}[${composerAttr}="${theme}"] {
     --aether-glow-stops: transparent 8%, ${colors[0]} 28%, ${colors[1]} 48%, ${colors[2]} 67%, transparent 91%;
     --aether-glow-accent: ${colors[0]};
   }`;
-  })
-  .join('\n');
+    })
+    .join('\n');
 
-function glowCss(config: Effects, reducedMotion: boolean) {
+export const GLOW_ANGLE_PROPERTY_CSS =
+  '@property --aether-glow-angle { syntax:"<angle>"; inherits:false; initial-value:25deg; }';
+
+export function buildGlowCss(config: Effects, reducedMotion: boolean, scope = '') {
+  const compositor = `${scope}[${composerAttr}]`;
+  const sidebar = `${scope}[${sidebarAttr}]`;
+  const approval = `${scope}[${stateAttr}="approval"], ${sidebar}[${sidebarAttr}="approval"], ${scope}[data-aether-fade-color="approval"]`;
   const speed = Math.max(0.25, Math.min(2, config.composerGlowSpeed));
+  const sidebarSpeed = config.sidebarGlowSpeed;
+  const sidebarColor =
+    config.sidebarGlowColor === 'sync' ? config.composerGlowStyle : config.sidebarGlowColor;
+  const [sidebarLight, sidebarDark] = COMPOSER_GLOW_THEMES[sidebarColor];
+  const thickness = config.composerGlowThickness;
   const [sweep, inner, outer] = SIDEBAR_GLOW_STYLES;
   return `
-@property --aether-glow-angle { syntax:"<angle>"; inherits:false; initial-value:25deg; }
 @keyframes aether-composer-flow { to { --aether-glow-angle:385deg; } }
 @keyframes aether-glow-breathe { 0%, 100% { opacity:.45; } 50% { opacity:1; } }
 @keyframes aether-sidebar-sweep { from { transform:translateX(-9%); } to { transform:translateX(9%); } }
 @keyframes aether-glow-fade { to { opacity:0; } }
-[${anchorAttr}] { position:relative; }
+${scope}[${anchorAttr}] { position:relative; }
 
-${paletteCss}
-${sidebar} { --aether-glow-accent:light-dark(#5269c6, #9eb2ff); }
+${paletteCss(scope)}
+${sidebar} { --aether-glow-accent:light-dark(${sidebarLight.split(' ')[0]}, ${sidebarDark.split(' ')[0]}); }
 ${approval} {
   --aether-glow-accent:light-dark(${APPROVAL_GLOW_PALETTE.join(', ')});
   --aether-glow-stops:transparent, var(--aether-glow-accent) 24% 76%, transparent;
@@ -65,10 +82,10 @@ ${compositor}::before {
   box-shadow:0 0 18px color-mix(in srgb, var(--aether-glow-accent) 48%, transparent);
 }
 ${compositor}::after {
-  inset:-1px;
+  inset:-${thickness}px;
   z-index:2;
-  padding:2px;
-  background:conic-gradient(from var(--aether-glow-angle), var(--aether-glow-stops));
+  padding:${thickness}px;
+  background:conic-gradient(from var(--aether-glow-angle, 25deg), var(--aether-glow-stops));
   mask-image:linear-gradient(#000 0 0), linear-gradient(#000 0 0);
   mask-clip:content-box, border-box;
   -webkit-mask-composite:xor;
@@ -77,16 +94,16 @@ ${compositor}::after {
 ${sidebar}::after {
   z-index:2;
 }
-${sidebar}[data-aether-sidebar-style="${sweep}"]::after {
+${sidebar}[${sidebarStyleAttr}="${sweep}"]::after {
   inset:auto 8% 0;
   height:2px;
   background:linear-gradient(90deg, transparent, var(--aether-glow-accent), transparent);
 }
-${sidebar}[data-aether-sidebar-style="${inner}"]::after {
+${sidebar}[${sidebarStyleAttr}="${inner}"]::after {
   inset:0;
   box-shadow:inset 0 0 10px color-mix(in srgb, var(--aether-glow-accent) 40%, transparent);
 }
-${sidebar}[data-aether-sidebar-style="${outer}"]::after {
+${sidebar}[${sidebarStyleAttr}="${outer}"]::after {
   inset:0;
   box-shadow:0 0 8px color-mix(in srgb, var(--aether-glow-accent) 45%, transparent);
 }
@@ -96,6 +113,7 @@ ${sidebar}[${sidebarAttr}="approval"]::after {
   background:none;
   box-shadow:inset 0 0 0 1px var(--aether-glow-accent), 0 0 7px color-mix(in srgb, var(--aether-glow-accent) 38%, transparent);
 }
+${config.sidebarGlow && config.sidebarHideNativeSpinner ? hideNativeSpinnerCss(scope) : ''}
 ${
   reducedMotion
     ? ''
@@ -103,13 +121,15 @@ ${
 ${compositor}[${stateAttr}="running"]::after {
   animation:aether-composer-flow ${3.6 / speed}s linear infinite;
 }
-${compositor}[${stateAttr}="approval"]::before, ${compositor}[${stateAttr}="approval"]::after,
-${sidebar}[${sidebarAttr}="approval"]::after,
-${sidebar}[${sidebarAttr}="running"]:not([data-aether-sidebar-style="${sweep}"])::after {
+${compositor}[${stateAttr}="approval"]::before, ${compositor}[${stateAttr}="approval"]::after {
   animation:aether-glow-breathe 2.1s ease-in-out infinite;
 }
-${sidebar}[${sidebarAttr}="running"][data-aether-sidebar-style="${sweep}"]::after {
-  animation:aether-sidebar-sweep 2.4s ease-in-out infinite alternate, aether-glow-breathe 2.4s ease-in-out infinite;
+${sidebar}[${sidebarAttr}="approval"]::after,
+${sidebar}[${sidebarAttr}="running"]:not([${sidebarStyleAttr}="${sweep}"])::after {
+  animation:aether-glow-breathe ${2.1 / sidebarSpeed}s ease-in-out infinite;
+}
+${sidebar}[${sidebarAttr}="running"][${sidebarStyleAttr}="${sweep}"]::after {
+  animation:aether-sidebar-sweep ${2.4 / sidebarSpeed}s ease-in-out infinite alternate, aether-glow-breathe ${2.4 / sidebarSpeed}s ease-in-out infinite;
 }
 ${compositor}${fade}::before, ${compositor}${fade}::after, ${sidebar}${fade}::after {
   animation:aether-glow-fade ${GLOW_FADE_MS}ms ease-out forwards;
@@ -132,7 +152,7 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
     element.removeAttribute(stateAttr);
     element.removeAttribute(sidebarAttr);
     element.removeAttribute(anchorAttr);
-    element.removeAttribute('data-aether-sidebar-style');
+    element.removeAttribute(sidebarStyleAttr);
     element.removeAttribute('data-aether-fade-color');
   }
 
@@ -147,7 +167,7 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
     const previous = marks.get(element);
     if (previous?.kind !== next.kind) {
       if (previous) clear(element);
-      if (doc.defaultView?.getComputedStyle(element).position === 'static') {
+      if (doc.defaultView?.getComputedStyle?.(element)?.position === 'static') {
         element.setAttribute(anchorAttr, '');
       }
     }
@@ -159,7 +179,7 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
       element.setAttribute(stateAttr, next.state);
     } else {
       element.setAttribute(sidebarAttr, next.state);
-      element.setAttribute('data-aether-sidebar-style', config.sidebarGlowStyle);
+      element.setAttribute(sidebarStyleAttr, config.sidebarGlowStyle);
       element.removeAttribute(stateAttr);
     }
   }
@@ -172,7 +192,7 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
       reset();
       return;
     }
-    const currentCss = glowCss(config, reducedMotion);
+    const currentCss = GLOW_ANGLE_PROPERTY_CSS + buildGlowCss(config, reducedMotion);
     if (!sheet) {
       sheet = doc.createElement('style');
       sheet.setAttribute('data-aether-ui', 'working-glow');

@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectCdp } from '../cdp/cdp-client.ts';
 import { createMacosLauncher } from '../cdp/macos-launcher.ts';
 import { discoverTargets } from '../cdp/port-discovery.ts';
 import { createTargetFsm, type Handler } from '../cdp/target-fsm.ts';
+import { createMascotsStore } from '../core/mascots-store.ts';
 import { createAssetsStore } from '../core/assets-store.ts';
 import { acquirePidLock, watchFile } from '../core/atomic-fs.ts';
 import { createConfigStore } from '../core/config-store.ts';
@@ -19,6 +21,8 @@ import { resolvePaths } from '../core/paths.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
 import { createBranchService } from '../core/branch-service.ts';
+import { createWorkspaceActions } from '../core/workspace-actions.ts';
+import { createWorkersMonitor } from '../core/workers-monitor.ts';
 import { DEFAULT_CONFIG, sanitizeConfig, type AetherConfig } from '../shared/config.ts';
 import { VERSION, type PushEvent, type RpcRequest } from '../shared/protocol.ts';
 import type { QuotaSnapshot, TelemetrySnapshot } from '../shared/telemetry.ts';
@@ -59,18 +63,23 @@ function readBundle(path: string) {
 
 function readSidecarHash(path: string) {
   const bytes = readFileSync(path);
-  return bytes.length ? createHash('sha256').update(bytes).digest('hex') : null;
+  if (!bytes.length) throw new Error('Empty Sidecar bundle');
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 interface TranscriptSelection {
   conversationId: string | null;
+  activating?: boolean;
   current?: { snapshot: TelemetrySnapshot | null; fingerprint: string };
 }
 
 interface AttachedTarget {
   cdp: ReturnType<typeof createTargetFsm>;
   selection: TranscriptSelection;
+  replayTelemetry?: boolean;
 }
+
+const maintenanceFeedbackMs = 400;
 
 function noteTelemetry(selection: TranscriptSelection, snapshot: TelemetrySnapshot | null) {
   const previous = selection.current;
@@ -91,6 +100,13 @@ export function startSidecar(
   connect = connectCdp,
   quotaOptions: Pick<Parameters<typeof createQuotaClient>[0], 'env' | 'fetch'> = {},
   selfFile = directEntry,
+  {
+    exit = (code) => process.exit(code),
+    forceExitMs = 1500,
+  }: {
+    exit?: (code: number) => void;
+    forceExitMs?: number;
+  } = {},
 ) {
   const release = acquirePidLock(paths.pid);
   const log = logger(paths.log);
@@ -102,7 +118,10 @@ export function startSidecar(
   };
   const targets = new Map<string, AttachedTarget>();
   const stops: (() => void)[] = [];
+  const maintenanceTimers = new Set<NodeJS.Timeout>();
   let stopped = false;
+  let restarting = false;
+  let shutdown: Promise<void> | undefined;
   let relay: Promise<Awaited<ReturnType<typeof createWakeupRelayServer>> | void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let hadPort = false;
@@ -112,10 +131,14 @@ export function startSidecar(
     targets.clear();
     await Promise.all(sessions.map(({ cdp }) => cdp.teardown()));
   }
-  async function stop() {
-    if (stopped) return;
+  function stop() {
+    return (shutdown ??= shutdownSidecar());
+  }
+  async function shutdownSidecar() {
     stopped = true;
     clearTimeout(timer);
+    for (const timer of maintenanceTimers) clearTimeout(timer);
+    maintenanceTimers.clear();
     for (const close of stops) close();
     try {
       await detach();
@@ -125,29 +148,71 @@ export function startSidecar(
       release();
     }
   }
+  function restart() {
+    let exited = false;
+    function finish() {
+      if (exited) return;
+      exited = true;
+      clearTimeout(watchdog);
+      exit(0);
+    }
+    const watchdog = setTimeout(finish, forceExitMs);
+    void stop().catch(report('Sidecar restart')).then(finish);
+  }
+  function afterFeedback(action: () => void) {
+    if (stopped) return;
+    // The originating renderer needs time to paint the RPC feedback before teardown.
+    const timer = setTimeout(() => {
+      maintenanceTimers.delete(timer);
+      action();
+    }, maintenanceFeedbackMs);
+    maintenanceTimers.add(timer);
+  }
+
   try {
+    const selfHash = selfFile && readSidecarHash(selfFile);
+    function restartIfChanged() {
+      if (restarting) return true;
+      if (!selfFile || readSidecarHash(selfFile) === selfHash) return false;
+      restarting = true;
+      log('info', 'Sidecar bundle changed, restarting');
+      restart();
+      return true;
+    }
+
     if (selfFile) {
-      const selfHash = readSidecarHash(selfFile);
-      stops.push(
-        watchFile(
-          selfFile,
-          () => {
-            const nextHash = readSidecarHash(selfFile);
-            if (!nextHash || nextHash === selfHash) return;
-            log('info', 'Sidecar bundle changed, restarting');
-            void stop().catch(report('Sidecar restart'));
-          },
-          report('Sidecar bundle'),
-        ),
-      );
+      stops.push(watchFile(selfFile, restartIfChanged, report('Sidecar bundle')));
     }
     let bundle = readBundle(bundleFile);
-    const config = createConfigStore(paths.config, report('Config'));
+    const config = createConfigStore(paths.config, report('Config'), {
+      onReloadInvalid() {
+        push({
+          event: 'runtime:notice',
+          data: { tone: 'warning', message: 'config.json 格式有误，已保留当前生效配置' },
+        });
+      },
+    });
     stops.push(config.close);
+    const workers = createWorkersMonitor(paths, {
+      onUpdate(data) {
+        if (!stopped) push({ event: 'subagents:workersUpdated', data });
+      },
+      onNotice(data) {
+        if (!stopped && config.get().enabled) push({ event: 'runtime:notice', data });
+      },
+      onError: report('External workers'),
+    });
+    stops.push(workers.close);
     const assets = createAssetsStore(paths.dataDir);
+    const mascots = createMascotsStore(paths.mascotsDir);
+    stops.push(mascots.close);
     const launcher = createMacosLauncher(paths);
     const transcript = createTranscriptParser(paths.brainDir, paths.conversationsDir);
     const branches = createBranchService(paths.brainDir, paths.conversationsDir);
+    const workspace = createWorkspaceActions({
+      brainDir: paths.brainDir,
+      conversationsDir: paths.conversationsDir,
+    });
     const quota = createQuotaClient({ ...quotaOptions, cacheFile: paths.quotaCache });
     const partitions = createPartitionsStore({
       path: paths.partitions,
@@ -164,13 +229,20 @@ export function startSidecar(
       return id ? transcript.read(id) : null;
     }
 
+    function reloadRenderer(target: AttachedTarget, force = false) {
+      // Replace the selection so reads started by the previous renderer cannot publish.
+      target.selection = { conversationId: target.selection.conversationId };
+      target.replayTelemetry = true;
+      void target.cdp.update(bundle, force);
+    }
+
     async function pollTelemetry() {
       if (stopped || telemetryPolling || !telemetryEnabled) return;
       telemetryPolling = true;
       try {
         await Promise.all(
           [...targets.values()].map(async (target) => {
-            if (target.cdp.state !== 'ACTIVE') return;
+            if (target.cdp.state !== 'ACTIVE' || target.selection.activating) return;
             const { selection } = target;
             const snapshot = await readTelemetry(selection).catch((error: unknown) => {
               report('Telemetry')(error);
@@ -180,10 +252,14 @@ export function startSidecar(
               snapshot !== undefined &&
               !stopped &&
               telemetryEnabled &&
-              selection === target.selection &&
-              noteTelemetry(selection, snapshot)
+              target.cdp.state === 'ACTIVE' &&
+              selection === target.selection
             ) {
-              void target.cdp.push({ event: 'telemetry:updated', data: snapshot });
+              const changed = noteTelemetry(selection, snapshot);
+              if (changed || target.replayTelemetry) {
+                target.replayTelemetry = false;
+                void target.cdp.push({ event: 'telemetry:updated', data: snapshot });
+              }
             }
           }),
         );
@@ -201,7 +277,11 @@ export function startSidecar(
       return snapshot;
     }
 
-    async function handle(request: RpcRequest, target: AttachedTarget): ReturnType<Handler> {
+    async function handle(
+      request: RpcRequest,
+      target: AttachedTarget,
+      afterReply: Parameters<Handler>[1],
+    ): ReturnType<Handler> {
       if (stopped || !config.get().enabled) throw new Error('Disabled');
       switch (request.method) {
         case 'config:get':
@@ -210,6 +290,8 @@ export function startSidecar(
           return config.patch(request.params);
         case 'config:reset':
           return config.reset();
+        case 'mascots:get':
+          return mascots.get();
         case 'assets:get':
           return assets.get();
         case 'assets:open':
@@ -225,23 +307,56 @@ export function startSidecar(
         case 'runtime:status':
           return {
             version: VERSION,
+            bundleHash: bundle.bundleHash,
             mode,
             circuitOpen: launcher.circuitOpen(),
             connected: [...targets.values()].some(({ cdp }) => cdp.state === 'ACTIVE'),
           };
+        case 'runtime:reloadRenderer': {
+          if (restarting) throw new Error('Sidecar is restarting');
+          bundle = readBundle(bundleFile);
+          const active = [...targets.values()].filter(({ cdp }) => cdp.state === 'ACTIVE');
+          afterReply(() =>
+            afterFeedback(() => {
+              if (restarting) return;
+              for (const target of active) reloadRenderer(target, true);
+            }),
+          );
+          return { reloaded: active.length, bundleHash: bundle.bundleHash };
+        }
+        case 'runtime:restartSidecar':
+          if (!restarting) {
+            restarting = true;
+            afterReply(() => afterFeedback(restart));
+          }
+          return { restarting: true };
         case 'telemetry:get':
           return telemetryEnabled ? readTelemetry(target.selection) : null;
         case 'telemetry:setActive': {
           const { conversationId } = request.params;
-          const selection: TranscriptSelection = { conversationId };
+          const selection: TranscriptSelection = { conversationId, activating: telemetryEnabled };
           target.selection = selection;
           if (!telemetryEnabled) return null;
-          const snapshot = await readTelemetry(selection);
-          if (!selection.current) noteTelemetry(selection, snapshot);
-          return snapshot;
+          try {
+            const snapshot = await readTelemetry(selection);
+            noteTelemetry(selection, snapshot);
+            afterReply(() => {
+              selection.activating = false;
+            });
+            return snapshot;
+          } catch (error) {
+            selection.activating = false;
+            throw error;
+          }
         }
         case 'branch:resolveStep':
           return branches.resolveStep(request.params.conversationId, request.params.turnNumber);
+        case 'workspace:detectEditors':
+          return workspace.detectEditors();
+        case 'workspace:openFile':
+          return workspace.openFile(request.params);
+        case 'conversation:exportMarkdown':
+          return workspace.exportMarkdown(request.params);
         case 'quota:get':
           return quota.get();
         case 'quota:refresh':
@@ -260,6 +375,10 @@ export function startSidecar(
           return partitions.importPrismJson(request.params.content);
         case 'subagents:listProviders':
           return providers.list();
+        case 'subagents:listWorkers':
+          return workers.listWorkers();
+        case 'subagents:cancelWorker':
+          return workers.cancelWorker(request.params.sessionId);
         case 'subagents:saveProvider':
           return providers.save(request.params);
         case 'subagents:deleteProvider':
@@ -296,7 +415,8 @@ export function startSidecar(
           flags.showContext ||
           flags.showSpeed ||
           flags.showCacheHit ||
-          flags.showTurnFooter);
+          flags.showTurnFooter ||
+          flags.showTurnTiming);
       if (!value.enabled) {
         setImmediate(() => {
           if (!config.get().enabled) void detach();
@@ -320,13 +440,19 @@ export function startSidecar(
       }, report('Partitions')),
     );
     stops.push(
+      mascots.watch((data) => {
+        if (!stopped && config.get().enabled) push({ event: 'assets:mascotsUpdated', data });
+      }),
+    );
+    stops.push(
       assets.watch((event) => {
         const value = config.get();
         if (
           !value.enabled ||
-          (event.event === 'assets:cssUpdated'
-            ? !value.customCssEnabled
-            : !value.customI18nHotReload)
+          (event.data.status !== 'symlink' &&
+            (event.event === 'assets:cssUpdated'
+              ? !value.customCssEnabled
+              : !value.customI18nHotReload))
         )
           return;
         push(event);
@@ -336,11 +462,12 @@ export function startSidecar(
       watchFile(
         bundleFile,
         () => {
+          if (restartIfChanged()) return;
           const next = readBundle(bundleFile);
           if (next.bundleHash === bundle.bundleHash) return;
           bundle = next;
           log('info', 'Injected bundle changed');
-          for (const { cdp } of targets.values()) void cdp.update(bundle);
+          for (const target of targets.values()) reloadRenderer(target);
         },
         report('Bundle'),
       ),
@@ -389,7 +516,7 @@ export function startSidecar(
               cdp: createTargetFsm(
                 target,
                 connect,
-                (request) => handle(request, attached),
+                (request, afterReply) => handle(request, attached, afterReply),
                 report('CDP target'),
                 (message) => log('info', message),
               ),
@@ -419,17 +546,17 @@ export function startSidecar(
   }
 }
 
-function isDirectRun(): boolean {
+function getDirectEntry() {
   const entry = process.argv[1];
-  if (!entry) return false;
+  if (!entry) return;
   try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry);
+    if (realpathSync(fileURLToPath(import.meta.url)) === realpathSync(entry)) return resolve(entry);
   } catch {
-    return false;
+    return;
   }
 }
 
-const directEntry = isDirectRun() ? fileURLToPath(import.meta.url) : undefined;
+const directEntry = getDirectEntry();
 if (directEntry) {
   function shutdown() {
     return stop();

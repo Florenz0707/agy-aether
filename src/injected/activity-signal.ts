@@ -1,17 +1,22 @@
 import {
   ACTIVITY_HOLD_MS,
+  ACTIVITY_REST_MS,
   ACTIVITY_SLEEP_MS,
+  ACTIVITY_TYPING_HOLD_MS,
   deriveActivityPhase,
   type ActivityPhase,
   type ActivityState,
 } from '../shared/effects.ts';
 import type { TelemetrySnapshot } from '../shared/telemetry.ts';
 import {
+  chat,
   changesEffectApprovalLabel,
   changesEffectStream,
   effectActivityAttributes,
+  findActiveConversationId,
   findEffectComposer,
   findEffectSurface,
+  findUserStepAnchors,
   readEffectActivity,
   readSidebarActivity,
 } from './selectors.ts';
@@ -38,6 +43,10 @@ export interface ActivitySignal {
 const mutationDelay = 32;
 const streamHold = 1_000;
 const injected = '[data-aether-ui]';
+const typingEvents = ['input', 'keydown', 'compositionstart', 'compositionupdate'] as const;
+const interactionEvents = ['pointerdown', 'focusin', 'wheel', ...typingEvents] as const;
+const editable =
+  "textarea:not([readonly], :disabled), input:not([readonly], :disabled), [contenteditable]:not([contenteditable='false' i])";
 
 function inInjectedUi(node: Node) {
   const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
@@ -62,9 +71,12 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   let state: ActivityState | undefined;
   let conversationId: string | null | undefined;
   let wasHome: boolean | undefined;
+  let userStepCount = 0;
   let streamingUntil = 0;
   let streamChanged = false;
   let lastRevision = -1;
+  let lastInteractionAt = Date.now();
+  let typingUntil = 0;
   let telemetry: TelemetrySnapshot | null = null;
   let completed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -80,8 +92,9 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     composer: null,
   };
 
-  function publish(next: ActivitySnapshot) {
+  function publish(next: ActivitySnapshot, viewChanged = false) {
     if (
+      !viewChanged &&
       snapshot.phase === next.phase &&
       snapshot.isHome === next.isHome &&
       snapshot.isRenderActive === next.isRenderActive &&
@@ -100,13 +113,14 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     timer = undefined;
     const now = Date.now();
     const surface = findEffectSurface(doc);
-    const viewChanged = conversationId !== surface.conversationId || wasHome !== surface.isHome;
+    const activeId = surface.isHome ? null : findActiveConversationId(doc);
+    const viewChanged = conversationId !== activeId || wasHome !== surface.isHome;
     if (viewChanged) {
       completed = false;
       telemetry = null;
       state = undefined;
       streamingUntil = 0;
-      conversationId = surface.conversationId;
+      conversationId = activeId;
       wasHome = surface.isHome;
     }
     const signals = readEffectActivity(doc, surface.element);
@@ -117,6 +131,8 @@ export function createActivitySignal(doc: Document): ActivitySignal {
         ...signals,
         streaming: signals.streaming || (!!signals.thinking && now < streamingUntil),
         completed: completed || !!signals.completed,
+        typing: now < typingUntil,
+        lastInteractionAt,
       },
       state,
       now,
@@ -125,23 +141,53 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     const composer = surface.element
       ? (findEffectComposer(surface.element) ?? findEffectComposer(doc))
       : null;
-    publish({
-      phase: state.phase,
-      isHome: surface.isHome,
-      isRenderActive: !doc.hidden && focused,
-      reducedMotion: motion?.matches ?? false,
-      sidebarStates: readSidebarActivity(doc, surface.conversationId, state.phase),
-      surface: surface.element,
-      composer,
-    });
+    const count = surface.element && !surface.isHome ? findUserStepAnchors(doc).length : 0;
+    const turnsChanged = count !== userStepCount;
+    userStepCount = count;
+    publish(
+      {
+        phase: state.phase,
+        isHome: surface.isHome,
+        isRenderActive: !doc.hidden && focused,
+        reducedMotion: motion?.matches ?? false,
+        sidebarStates: readSidebarActivity(doc, activeId, state.phase),
+        surface: surface.element,
+        composer,
+      },
+      viewChanged || turnsChanged,
+    );
     if (disposed) return;
 
     let deadline = Infinity;
-    if (state.phase === 'idle') deadline = state.since + ACTIVITY_SLEEP_MS;
+    if (state.phase === 'idle')
+      deadline = Math.max(state.since, lastInteractionAt) + ACTIVITY_SLEEP_MS;
+    if (state.phase === 'typing') deadline = typingUntil;
+    if (state.phase === 'resting') deadline = state.since + ACTIVITY_REST_MS;
     if (state.phase === 'completed' || state.phase === 'error')
       deadline = state.since + ACTIVITY_HOLD_MS;
     if (streamingUntil > now && signals.thinking) deadline = Math.min(deadline, streamingUntil);
     if (Number.isFinite(deadline)) timer = setTimeout(refresh, Math.max(1, deadline - now));
+  }
+
+  function interaction(event: Event) {
+    const now = Date.now();
+    lastInteractionAt = now;
+    const isTypingEvent = typingEvents.some((type) => event.type === type);
+    const node = event.target as Node | null;
+    const field =
+      isTypingEvent && node?.nodeType === 1 ? (node as Element).closest(editable) : null;
+    const isTyping =
+      field &&
+      (field.closest('[data-aether-ui="edit-inline"]') ||
+        (!inInjectedUi(field) &&
+          (field.closest(chat.composer) || snapshot.composer?.contains(field))));
+    if (isTyping) typingUntil = now + ACTIVITY_TYPING_HOLD_MS;
+    // Existing deadlines recheck the newest timestamps before publishing a phase change.
+    if (
+      snapshot.phase === 'sleeping' ||
+      (isTyping && (snapshot.phase === 'idle' || snapshot.phase === 'resting'))
+    )
+      refresh();
   }
 
   function visibilityChanged() {
@@ -162,7 +208,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   };
   const visibility = () => {
     focused = doc.hasFocus();
-    visibilityChanged();
+    refresh();
   };
 
   function consume(records: MutationRecord[]) {
@@ -195,12 +241,23 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     attributeFilter: effectActivityAttributes,
   });
   doc.addEventListener('visibilitychange', visibility);
+  for (const type of interactionEvents)
+    doc.addEventListener(type, interaction, { capture: true, passive: true });
   win?.addEventListener('focus', focus);
   win?.addEventListener('blur', blur);
   win?.addEventListener('popstate', refresh);
   win?.addEventListener('hashchange', refresh);
   const navigation = (win as (Window & { navigation?: EventTarget }) | null)?.navigation;
   navigation?.addEventListener('currententrychange', refresh);
+  let href = win?.location?.href;
+  const routeTimer =
+    !navigation && win?.location
+      ? setInterval(() => {
+          if (doc.hidden || win.location.href === href) return;
+          href = win.location.href;
+          refresh();
+        }, 1000)
+      : undefined;
   motion?.addEventListener('change', visibilityChanged);
   refresh();
 
@@ -238,7 +295,9 @@ export function createActivitySignal(doc: Document): ActivitySignal {
       observer?.disconnect();
       clearTimeout(timer);
       clearTimeout(batch);
+      clearInterval(routeTimer);
       doc.removeEventListener('visibilitychange', visibility);
+      for (const type of interactionEvents) doc.removeEventListener(type, interaction, true);
       win?.removeEventListener('focus', focus);
       win?.removeEventListener('blur', blur);
       win?.removeEventListener('popstate', refresh);

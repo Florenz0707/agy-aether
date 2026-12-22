@@ -10,6 +10,51 @@
 
 ---
 
+## [v0.3.0] - 2026-12-22
+
+### 新增
+
+- **M5.6 桌宠 2.0（12 套 MIT 原创像素角色、本地精灵包热加载与自然互动）**：
+  - 扩充至 12 个原创 MIT 像素角色（新增柴犬、赤狐、橡皮鸭、鸡尾鹦鹉、绿史莱姆、像素机器人、小乌龟、垂耳兔）并附 `THIRD_PARTY_LICENSES.md`；补齐 10 态动画（新增 `typing` 专注倾听与 `resting` 完工歇息）与 `walk` 行走帧，仅在页面与聊天框连续 `45s` 无操作后才切入沉睡；
+  - 新增本地自定义精灵包热加载（`mascots/` 目录支持 PNG Sprite Sheet 与 GIF/WebP，`O_NOFOLLOW` + 魔数头校验 + `2 MiB` 上限）；桌宠保持完全沉默（移除文字气泡，改用纯姿态、像素徽标与极简上浮微符号），支持自然目标点巡逻、多方向可扑空抛接球与 3 档尺寸缩放；设置页支持实时包列表、活跃预览与目录直达。
+- **M5.5 阻尼弹簧平滑光标（Smooth Caret）**：
+  - 新增双临界阻尼弹簧与 2D 凸包渐隐彗星拖影物理引擎，覆盖主聊天输入框与原位编辑框（排除 `.xterm` 与 `.monaco-editor`），默认跟随以太蓝主题强调色，兼容 IME 组合输入退让与 `500ms` 停顿后 0-FPS 呼吸闪烁；设置页新增独立「平滑光标」卡片与实时体验预览。
+- **M5.4 2D 模型选择器与独立思考强度滑块**：
+  - 新增紧凑双列家族模型选择器，支持模糊搜索、配额圆点与百分比、七档思考强度滑块、键盘导航、档位偏好记忆与原生 / Aether 菜单持久切换。
+- **M5.3 侧栏与聊天工作流增强及外观微调**：
+  - 新增项目默认展示会话数限制、后台完成窗口标题 `(N)` 未读提醒、多轮对话左侧圆点目录、文件/对话右键菜单（复制路径、Finder 定位、本机 VS Code / Cursor / Zed / Antigravity 行列号打开与会话 Markdown 导出）；
+  - 新增用户气泡 6 套预设与自定义配色、对话页独立背景微光开关、输入框流光粗细、侧栏流光独立配色/速度与运行态隐藏宿主原生转圈，以及「热重载与维护」隐私安全诊断摘要复制。
+- **M5.2 单次聊天遥测自定义与深度融合**：
+  - 支持 `.pb` 与 `transcript.jsonl` 权威单轮遥测深度融合，新增 Token 计数单位（`K/M/B` 与 `万/亿`）、指标风格（语义色 / 低饱和）、每轮底栏 5 项字段独立开关与完整 `Tooltip`、剩余配额阈值与 4 档自定义色阶（直显默认主题色、支持原生取色器双向联动及聊天栏数字 + 仪表盘进度条四档实时预览）。
+- **M5.1 全链路热重载与维护控制**：
+  - 新增 `runtime:reloadRenderer`、`runtime:restartSidecar` RPC 与 `runtime:notice` 共享 `Toast` 通知；设置页新增「热重载与维护」卡片，MCP 服务支持自身产物变更后空闲自动优雅退出。
+- **外部子智能体观测、活体心跳与安全中止**：
+  - MCP Worker 运行期节流原子落盘 `childPid` / `ownerPid` / `heartbeatAt` / `lastActivity`（脱敏 ≤160 字符）与 `timeoutMs`，列表返回实时 `elapsedMs` 与 `alive`，新增 `aether_cancel_worker` 安全中止工具；
+  - Sidecar 新增 `workers-monitor` 监听并自动收敛已崩溃或超时的僵尸 `running` 记录，异常终态推送 `Toast` 告警；聊天遥测栏在任务运行期显示无框轻量运行浮标（1s 本地计时，无任务/失焦 0 FPS），仪表盘顶部卡片支持查看脱敏进展并经 `PopConfirm` 二次确认中止；同步将外部子智能体 MCP 回包的 Token 消耗按 `runId` 去重计入对应轮次底栏。
+- **汉化词典补全**：新增 `"User cancelled agent execution"`、`"Hook Json SessionStart"` 与 `"The following system message was injected by a SessionStart hook"` 等系统提示译文。
+
+### 变更
+
+- **回复顶部工具汇总与底栏指标排版升级**：
+  - 每轮助手回复顶部独立展示 `n 工具 总用时 x 分钟 y 秒 ▸`，展开明细按连续同名调用聚合为 `command *n total_time`（最短显示 `<1s`，仅展示工具名与耗时，默认显示 10 条并在「展开其余 N 条」左侧提供「收起」按钮），设置开关定名为「回复顶部工具明细」；
+  - 回复底栏指标挂载至原生功能按钮与「x 分钟前」时间戳之后，统一采用与原生时间戳一致的 `12px` 常规字重（`400`），进行中回复启用 1s 本地计时并在完成/失焦/隐藏/卸载时归零；
+  - 回复操作栏探测到 Antigravity 原生分支按钮时自动避让隐藏 Aether 分支按钮（无原生按钮时保留兜底，完整保留 `branch-session` Skill）。
+- **设置页与侧栏层级打磨**：
+  - 「外部子智能体 → 默认目标」合并为单一可搜索、可手填的 `Combobox` 控件，支持一键恢复自动选择与就地内联校验；
+  - 侧栏所有项目取消白色底色并统一采用分组同款灰底（分组内透底不叠加），建立清晰的「分组 `13.5px` > 项目 `13px`（无多余缩进） > 会话 `12px`（一级缩进 + 竖向导引线）」三级视觉层级。
+
+### 修复
+
+- 修复热重载全链路 5 项根因（`esbuild` 原子替换、安装/开发脚本安全重启旧 Sidecar、`watchFile` 父目录替换重建、Sidecar 自重启防并发注入、坏配置保留 `lastGood` 与 CDP 主 frame 上下文就绪竞态）。
+- 修复单次聊天遥测 `.pb` / JSONL 融合丢数、流式回复期间底栏误隐藏，以及桌面布局/同源 `iframe`/页内焦点切换下文件右键菜单误关闭与宿主设置/弹窗打开时微光消失的问题。
+- 修复 M5.4 模型选择器行对齐、配额匹配与思考强度徽标重复显示，以及测试 DOM 替身循环引用在断言失败时的内存膨胀隐患。
+
+### 文档
+
+- 新增 [docs/m5-plan.md](docs/m5-plan.md)（M5.1–M5.6 执行计划与验收矩阵），并同步更新 [docs/spec.md](docs/spec.md)、[docs/architecture.md](docs/architecture.md)、[docs/workflow.md](docs/workflow.md)、[docs/roadmap.md](docs/roadmap.md)、[skills/external-subagent/SKILL.md](skills/external-subagent/SKILL.md) 与 [AGENTS.md](AGENTS.md)。
+
+---
+
 ## [v0.2.0] - 2026-12-16
 
 ### 新增

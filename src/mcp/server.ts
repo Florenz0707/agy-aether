@@ -1,6 +1,9 @@
-import { realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { watchFile } from '../core/atomic-fs.ts';
 import { resolvePaths } from '../core/paths.ts';
 import { isRecord, VERSION } from '../shared/protocol.ts';
 import {
@@ -28,10 +31,13 @@ const SHUTDOWN_LOG_GRACE_MS = 50;
 
 interface ToolManager {
   listWorkers(): unknown;
+  cancelWorker(sessionId: string): unknown;
   ask(input: AskInput): unknown;
   runWorker(input: RunWorkerInput): unknown;
   waitWorkers(input: WaitWorkersInput): unknown;
   shutdown(): Promise<void>;
+  activeCount?(): number;
+  onIdle?(listener: () => void): () => void;
 }
 
 type PropertySchema = { description?: string } & (
@@ -95,6 +101,13 @@ const tools = [
     {},
     {},
     (manager) => manager.listWorkers(),
+  ),
+  tool<{ sessionId: string }>(
+    'aether_cancel_worker',
+    'Safely stop an active worker by its Aether session ID and return its final status.',
+    { sessionId: identifier },
+    { required: ['sessionId'] },
+    (manager, { sessionId }) => manager.cancelWorker(sessionId),
   ),
   tool<AskInput>(
     'aether_ask',
@@ -289,12 +302,58 @@ export function createMcpServer(manager: ToolManager = createWorkerManager()) {
   };
 }
 
-function runStdio() {
+export function watchMcpEntry(
+  entry: string,
+  manager: Pick<ToolManager, 'activeCount' | 'onIdle'>,
+  stop: () => void,
+  onError: (error: unknown) => void,
+) {
+  function readHash() {
+    const bytes = readFileSync(entry);
+    if (!bytes.length) throw new Error('Empty MCP bundle');
+    return createHash('sha256').update(bytes).digest('hex');
+  }
+  const initial = readHash();
+  let restartPending = false;
+  let scheduled: NodeJS.Immediate | undefined;
+  function restartIfIdle() {
+    if (!restartPending || (manager.activeCount?.() ?? 0) > 0) return;
+    close();
+    stop();
+  }
+  const unwatch = watchFile(
+    entry,
+    () => {
+      if (readHash() === initial) return;
+      restartPending = true;
+      restartIfIdle();
+    },
+    onError,
+  );
+  const unsubscribe = manager.onIdle?.(() => {
+    if (restartPending)
+      scheduled ??= setImmediate(() => {
+        scheduled = undefined;
+        restartIfIdle();
+      });
+  });
+  function close() {
+    restartPending = false;
+    clearImmediate(scheduled);
+    unsubscribe?.();
+    unwatch();
+  }
+  return close;
+}
+
+function runStdio(entry: string) {
   const paths = resolvePaths();
   const diagnostics = createMcpDiagnostics(paths.mcpLog);
-  const mcp = createMcpServer(createWorkerManager({ paths, diagnostics }));
+  const manager = createWorkerManager({ paths, diagnostics });
+  const mcp = createMcpServer(manager);
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   let stopping = false;
+  let unwatch: (() => void) | undefined;
   diagnostics.server('server_start');
 
   function write(response: RpcResponse) {
@@ -305,6 +364,7 @@ function runStdio() {
   function stop() {
     if (stopping) return;
     stopping = true;
+    unwatch?.();
     const watchdog = setTimeout(() => {
       killActiveProcessGroups();
       diagnostics.server('shutdown_timeout');
@@ -350,21 +410,30 @@ function runStdio() {
       () => write(failure(null, -32603, 'Internal error')),
     );
   });
-}
-
-function isDirectEntry() {
-  const entry = process.argv[1];
-  if (!entry) return false;
   try {
-    return realpathSync(entry) === fileURLToPath(import.meta.url);
-  } catch {
-    return false;
+    unwatch = watchMcpEntry(entry, manager, stop, () => {
+      process.stderr.write('agy-aether could not reload the MCP bundle\n');
+    });
+  } catch (error) {
+    stop();
+    throw error;
   }
 }
 
-if (isDirectEntry()) {
+function directEntry() {
+  const entry = process.argv[1];
+  if (!entry) return;
   try {
-    runStdio();
+    if (realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) return resolve(entry);
+  } catch {
+    return;
+  }
+}
+
+const entry = directEntry();
+if (entry) {
+  try {
+    runStdio(entry);
   } catch {
     process.stderr.write('agy-aether MCP startup failed\n');
     process.exitCode = 1;

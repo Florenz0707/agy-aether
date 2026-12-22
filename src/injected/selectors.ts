@@ -1,3 +1,5 @@
+import { isModelStatusBadge, normalizeEffort, type NativeOption } from '../shared/model-picker.ts';
+
 import type { ActivityPhase } from '../shared/effects.ts';
 import { isRecord } from '../shared/protocol.ts';
 import { isConversationId, isSafePartitionKey } from '../shared/telemetry.ts';
@@ -19,6 +21,211 @@ export const chat = {
   toolGroup: "[data-testid='tool-group-collapsible']",
   systemToolbar: "[data-testid='cascade-system-message-toolbar']",
 };
+
+export const responseControlSelector = 'button, [role="button"]';
+export const responseToolbarSelector = [
+  '[role="toolbar"]',
+  '[data-testid="response-actions"]',
+  '[data-testid="message-actions"]',
+  '.response-actions',
+  '.message-actions',
+].join(', ');
+export const responseLabelAttributes = [
+  'aria-label',
+  'aria-describedby',
+  'title',
+  'data-tooltip',
+  'data-tooltip-content',
+  'data-testid',
+  'role',
+  'class',
+  'style',
+  'data-lucide',
+  'data-icon',
+];
+const responseBoundary = [chat.response, chat.userStep, chat.composer].join(', ');
+const responseCodeBlock = 'pre, code, [data-testid="code-block"], .code-block, .monaco-editor';
+
+function responseLabels(button: Element) {
+  if (button.closest(`[data-aether-ui], ${responseCodeBlock}`)) return;
+  const descriptions = button.getAttribute('aria-describedby')?.trim().split(/\s+/) ?? [];
+  const values = [
+    button.getAttribute('aria-label'),
+    button.getAttribute('title'),
+    button.getAttribute('data-tooltip'),
+    button.getAttribute('data-tooltip-content'),
+    button.getAttribute('data-testid'),
+    button.getAttribute('data-lucide'),
+    button.getAttribute('data-icon'),
+    button.textContent,
+    ...descriptions.map((id) => button.ownerDocument.getElementById(id)?.textContent),
+  ];
+  for (const icon of button.querySelectorAll('svg, [data-lucide], [data-icon]')) {
+    values.push(
+      icon.getAttribute('class'),
+      icon.getAttribute('data-lucide'),
+      icon.getAttribute('data-icon'),
+      icon.getAttribute('aria-label'),
+      icon.querySelector('title')?.textContent,
+    );
+  }
+  return values.map(
+    (value) =>
+      value
+        ?.trim()
+        .toLowerCase()
+        .replace(/[\s_]+/g, '-') ?? '',
+  );
+}
+
+function isBranchLabel(label: string) {
+  return /分支|\b(?:branch(?:ing)?|fork(?:ing)?)\b/.test(label);
+}
+
+export function hasNativeBranchAction(toolbar: Element) {
+  return Array.from(toolbar.querySelectorAll(responseControlSelector)).some((button) =>
+    responseLabels(button)?.some(isBranchLabel),
+  );
+}
+
+type ResponseAction = 'copy' | 'like' | 'dislike' | 'branch';
+
+function responseAction(button: Element): ResponseAction | undefined {
+  for (const label of responseLabels(button) ?? []) {
+    if (
+      /不喜欢|不佳的回复|差评|踩|差回复|无帮助|不满意|\b(?:thumbs?-down|dislike|downvote|not-helpful|negative-feedback|bad)\b/.test(
+        label,
+      )
+    )
+      return 'dislike';
+    if (
+      /喜欢|优质回复|好评|赞|好回复|有帮助|满意|\b(?:thumbs?-up|like|upvote|helpful|positive-feedback|good)\b/.test(
+        label,
+      )
+    )
+      return 'like';
+    if (/复制|\b(?:copy|lucide-check)\b/.test(label)) return 'copy';
+    if (isBranchLabel(label)) return 'branch';
+  }
+}
+
+function scopeBoundary(element: Element) {
+  return element.matches(responseBoundary) || !!element.querySelector(responseBoundary);
+}
+
+function responseScopes(anchor: Element) {
+  const scopes = [anchor];
+  for (let node = anchor.nextSibling; node; node = node.nextSibling) {
+    if (node.nodeType !== 1) continue;
+    const sibling = node as Element;
+    if (scopeBoundary(sibling)) break;
+    if (!sibling.closest('[data-aether-ui]')) scopes.push(sibling);
+  }
+  return scopes;
+}
+
+function isVerticalToolbar(element: Element, style?: CSSStyleDeclaration) {
+  return (
+    style?.flexDirection?.startsWith('column') || element.matches('.flex-col, .flex-col-reverse')
+  );
+}
+
+export function findResponseToolbar(anchor: Element) {
+  let placement: { parent: Element; before: Node | null } = { parent: anchor, before: null };
+  let bestScore = 0;
+  for (const scope of responseScopes(anchor)) {
+    const candidates = new Map<Element, { actions: Set<ResponseAction>; last: Element }>();
+    for (const button of scope.querySelectorAll(responseControlSelector)) {
+      const boundary = button.closest(responseBoundary);
+      if (boundary && boundary !== anchor) continue;
+      const action = responseAction(button);
+      if (!action) continue;
+      for (let child: Element = button; child !== scope;) {
+        const parent = child.parentElement;
+        if (!parent) break;
+        const entry = candidates.get(parent) ?? { actions: new Set(), last: child };
+        entry.actions.add(action);
+        entry.last = child;
+        candidates.set(parent, entry);
+        if (
+          parent.matches(responseToolbarSelector) &&
+          !isVerticalToolbar(parent, parent.ownerDocument.defaultView?.getComputedStyle?.(parent))
+        )
+          break;
+        child = parent;
+      }
+    }
+    for (const [parent, { actions, last }] of candidates) {
+      const style = parent.ownerDocument.defaultView?.getComputedStyle?.(parent);
+      if (isVerticalToolbar(parent, style)) continue;
+      const toolbar = parent.matches(responseToolbarSelector);
+      const horizontal = style?.display?.includes('flex') || parent.matches('.flex, .inline-flex');
+      if (!toolbar && actions.size === 1 && actions.has('branch')) continue;
+      if (!toolbar && !horizontal && (actions.size < 2 || parent === anchor)) continue;
+      const score = 4 * actions.size + (horizontal ? 2 : 0) + (toolbar ? 1 : 0);
+      if (score > bestScore || (score === bestScore && placement.parent.contains(parent))) {
+        let tail = last;
+        for (let next = tail.nextSibling; next; next = next.nextSibling) {
+          if (next.nodeType !== 1) continue;
+          const sibling = next as Element;
+          if (sibling.closest('[data-aether-ui]')) continue;
+          if (
+            sibling.matches(responseControlSelector) ||
+            sibling.querySelector(responseControlSelector)
+          ) {
+            tail = sibling;
+            continue;
+          }
+          break;
+        }
+        bestScore = score;
+        placement = { parent, before: tail.nextSibling };
+      }
+    }
+  }
+  return bestScore > 0 ? placement : null;
+}
+
+export function isHorizontalFlex(element: Element) {
+  const style = element.ownerDocument.defaultView?.getComputedStyle?.(element);
+  return (
+    !isVerticalToolbar(element, style) &&
+    (style?.display === 'flex' ||
+      style?.display === 'inline-flex' ||
+      element.matches('.flex, .inline-flex'))
+  );
+}
+
+export function findResponseToolbarRow(anchor: Element, toolbarParent: Element) {
+  const { body, documentElement } = anchor.ownerDocument;
+  let row: Element | null = null;
+  for (let element: Element | null = toolbarParent; element; element = element.parentElement) {
+    if (
+      element === anchor ||
+      element === body ||
+      element === documentElement ||
+      scopeBoundary(element) ||
+      element.matches(chat.markdown) ||
+      element.querySelector(chat.markdown)
+    )
+      break;
+    if (isHorizontalFlex(element)) row = element;
+  }
+  return row;
+}
+
+export function isResponseArea(target: Element) {
+  const boundary = target.closest(responseBoundary);
+  if (boundary) return boundary.matches(chat.response);
+  for (let element: Element | null = target; element; element = element.parentElement) {
+    for (let node = element.previousSibling; node; node = node.previousSibling) {
+      if (node.nodeType !== 1) continue;
+      const sibling = node as Element;
+      if (scopeBoundary(sibling)) return sibling.matches(chat.response);
+    }
+  }
+  return false;
+}
 
 export const codeSelector = ':is(pre, code, kbd, samp, .font-mono, .code-block, .monaco-editor)';
 export const codeTextSelector = `${codeSelector}, ${codeSelector} *`;
@@ -380,6 +587,11 @@ export const telemetryAnchorAttributes = [
   ...conversationAttributes,
   ...responseStepAttributes,
   ...responseTurnAttributes,
+  'data-streaming',
+  'data-status',
+  'aria-busy',
+  'hidden',
+  'aria-hidden',
 ];
 
 export function findComposerTelemetryPlacement(
@@ -415,9 +627,49 @@ export function findComposerTelemetryAnchor(root: Document): Element | null {
   return findComposerTelemetryPlacement(root)?.parent ?? null;
 }
 
+const thinkingContent = [
+  "[data-testid='thinking-block']",
+  "[data-testid='thinking-placeholder']",
+  "[data-testid='thinking-indicator']",
+  "[data-testid='reasoning-block']",
+  "[data-status='thinking']",
+  "[data-testid='status-loading-spinner']",
+  "[data-testid='streaming-indicator']",
+].join(', ');
+const streamingResponse = "[data-streaming='true'], [data-status='streaming'], [aria-busy='true']";
+
+function hasResponseContent(node: Element): boolean {
+  if (node.matches(`[data-aether-ui], [hidden], [aria-hidden='true'], ${thinkingContent}`))
+    return false;
+  if (node.childNodes.length === 0) {
+    return !!node.textContent?.trim() || node.matches('img, video, audio, canvas');
+  }
+  return Array.from(node.childNodes).some((child) =>
+    child.nodeType === 1
+      ? hasResponseContent(child as Element)
+      : child.nodeType === 3 && !!child.textContent?.trim(),
+  );
+}
+
+export function isStreamingOrThinkingPlaceholder(node: Element): boolean {
+  if (node.matches(thinkingContent)) return true;
+  return (
+    !hasResponseContent(node) &&
+    (node.matches(streamingResponse) ||
+      Array.from(node.querySelectorAll(`${streamingResponse}, ${thinkingContent}`)).some(
+        (marker) => !marker.closest('[data-aether-ui]'),
+      ))
+  );
+}
+
 export function findAssistantResponseAnchors(root: Document): Element[] {
   const conversation = root.querySelector(chat.conversation);
-  return Array.from((conversation ?? root).querySelectorAll(chat.response));
+  return Array.from((conversation ?? root).querySelectorAll(chat.response)).filter(
+    (node) =>
+      !node.closest("[data-aether-ui], [hidden], [aria-hidden='true']") &&
+      !node.parentElement?.closest(chat.response) &&
+      !isStreamingOrThinkingPlaceholder(node),
+  );
 }
 
 function indexAttribute(node: Element, names: string[]) {
@@ -588,6 +840,12 @@ export const sessionAnchorAttributes = [
   'data-status',
 ];
 
+export function isCurrentAssistantReply(root: Document, anchor: Element) {
+  const view = root.querySelector(chat.conversation) ?? root;
+  const messages = Array.from(view.querySelectorAll(`${chat.response}, ${userMessages}`));
+  return messages.indexOf(anchor) > messages.findLastIndex((node) => node.matches(userMessages));
+}
+
 export function findUserStepAnchors(root: Document): Element[] {
   const view = root.querySelector(chat.conversation) ?? root;
   return Array.from(view.querySelectorAll(userMessages)).filter(
@@ -689,6 +947,10 @@ export function getAssistantStepIndex(node: Element) {
     }
   }
   return sources.map(stepIndexProp).find((index) => index !== null) ?? null;
+}
+
+export function resolveAssistantResponseStepIndex(node: Element): number | null {
+  return getResponseStepIndex(node) ?? getAssistantStepIndex(node);
 }
 
 function userStepIndexFromFiber(node: Element) {
@@ -1170,6 +1432,9 @@ const mainSurfaces = [
   '.surface-main',
 ];
 const composerShell = '.surface-composer';
+const effectSidebars = "[data-testid='sidebar'], nav, aside";
+const effectTurnSelector = `${chat.response}, ${chat.userStep}`;
+const inactiveEffectTurnRoots = `${effectSidebars}, ${conversationRows}`;
 const conversationSurfaces = [
   chat.conversation,
   "[data-testid='active-conversation']",
@@ -1178,7 +1443,6 @@ const conversationSurfaces = [
 const inactiveEffectRoots = [
   '[data-aether-ui]',
   '[hidden]',
-  '[inert]',
   '.hidden',
   chat.markdown,
   chat.userBubble,
@@ -1275,59 +1539,168 @@ export const effectActivityAttributes = [
   ]),
 ];
 
-function visibleEffectAnchor(element: Element) {
-  return (
-    !element.closest(inactiveEffectRoots) &&
-    (element.matches(decorativeActivity) || !element.closest("[aria-hidden='true']"))
-  );
+type EffectAnchorVisibility = ReadonlySet<Element> | 'backdrop';
+
+function visibleEffectAnchor(element: Element, visibility?: EffectAnchorVisibility) {
+  if (element.closest(inactiveEffectRoots)) return false;
+  if (visibility === 'backdrop') return true;
+  for (
+    let inert = element.closest('[inert]');
+    inert;
+    inert = inert.parentElement?.closest('[inert]') ?? null
+  ) {
+    if (!visibility?.has(inert)) return false;
+  }
+  return element.matches(decorativeActivity) || !element.closest("[aria-hidden='true']");
 }
 
-function effectAnchors(root: ParentNode, selector: string): Element[] {
+function effectAnchors(
+  root: ParentNode,
+  selector: string,
+  visibility?: EffectAnchorVisibility,
+): Element[] {
   const elements = Array.from(root.querySelectorAll(selector));
   if ('matches' in root && (root as Element).matches(selector)) elements.unshift(root as Element);
-  return elements.filter(visibleEffectAnchor);
+  return elements.filter((element) => visibleEffectAnchor(element, visibility));
 }
 
-function firstEffectAnchor(root: ParentNode, selectors: readonly string[]) {
+function firstEffectAnchor(
+  root: ParentNode,
+  selectors: readonly string[],
+  accepts: (element: Element) => boolean = () => true,
+  visibility?: EffectAnchorVisibility,
+) {
   for (const selector of selectors) {
-    const anchor = effectAnchors(root, selector)[0];
+    const anchor = effectAnchors(root, selector, visibility).find(accepts);
     if (anchor) return anchor;
   }
   return null;
 }
 
+function renderedEffectBox(element: Element, root: Document) {
+  if (!(root.defaultView && root.defaultView.innerWidth > 0)) return;
+  const documentBox = root.documentElement?.getBoundingClientRect?.();
+  const bodyBox = root.body?.getBoundingClientRect?.();
+  if (![documentBox, bodyBox].some((box) => box && box.width > 0 && box.height > 0)) return;
+  return element.getBoundingClientRect?.();
+}
+
+function hasUsableSurfaceBox(element: Element, root: Document) {
+  const box = renderedEffectBox(element, root);
+  return !box || (box.width >= 80 && box.height >= 80);
+}
+
+function findComposerSurface(composer: Element, root: Document) {
+  let surface: Element | null = null;
+  for (let node = composer.parentElement; node; node = node.parentElement) {
+    if (node.matches('body, html, #root') || node.querySelector(effectSidebars)) break;
+    if (hasUsableSurfaceBox(node, root)) surface = node;
+  }
+  return surface ?? composer.parentElement ?? root.getElementById('root') ?? root.body;
+}
+
+function findEffectTurn(surface: Element | null, visibility?: EffectAnchorVisibility) {
+  return surface
+    ? firstEffectAnchor(
+        surface,
+        [effectTurnSelector],
+        (anchor) => !anchor.closest(inactiveEffectTurnRoots),
+        visibility,
+      )
+    : null;
+}
+
 function effectRoute(root: Document) {
   const url = root.defaultView?.location;
   const path = url?.hash.startsWith('#/') ? url.hash.slice(1).split('?')[0] : url?.pathname;
-  return { path, id: conversationPath.exec(path ?? '')?.[2] ?? null };
+  const search = url?.search;
+  const hashSearch = url?.hash.split('?')[1];
+  const query = search ? new URLSearchParams(search) : undefined;
+  const hashQuery = hashSearch ? new URLSearchParams(hashSearch) : undefined;
+  const id =
+    conversationPath.exec(path ?? '')?.[2] ??
+    conversationQueryKeys
+      .flatMap((key) => [query?.get(key), hashQuery?.get(key)])
+      .find(isConversationId);
+  const desktop = /^(?:file|vscode-file|app|antigravity):$/i.test(url?.protocol ?? '');
+  return { path: path ?? '', id, desktop };
 }
 
-export function findEffectSurface(root: Document) {
-  const { path, id } = effectRoute(root);
-  const conversation = firstEffectAnchor(root, conversationSurfaces);
-  const home = firstEffectAnchor(root, homeSurfaces);
-  const main = firstEffectAnchor(root, mainSurfaces);
-  const homeRoute = !path || /^\/(?:home\/?)?$/.test(path);
-  const viewId = conversationId(conversation);
-  const hasTurns = conversation?.querySelector(`${chat.response}, ${chat.userStep}`);
-  if (id || (!home && conversation && (!homeRoute || viewId || hasTurns))) {
+function resolveEffectSurface(root: Document, visibility?: EffectAnchorVisibility) {
+  const { path, id, desktop } = effectRoute(root);
+  const backdrop = visibility === 'backdrop';
+  const usable = (element: Element) => hasUsableSurfaceBox(element, root);
+  const conversation = firstEffectAnchor(root, conversationSurfaces, usable, visibility);
+  const home = firstEffectAnchor(root, homeSurfaces, usable, visibility);
+  const main = firstEffectAnchor(root, mainSurfaces, usable, visibility);
+  const composer = findComposerAnchor(root, visibility);
+  let composerMain = composer?.closest(mainSurfaces.join(', ')) ?? null;
+  while (composerMain && !usable(composerMain)) {
+    composerMain = composerMain.parentElement?.closest(mainSurfaces.join(', ')) ?? null;
+  }
+  const workArea = composerMain ?? main;
+  const fallback =
+    !home && !workArea && !conversation && composer ? findComposerSurface(composer, root) : null;
+  const element = backdrop
+    ? ([conversation, home, main, fallback, root.getElementById('root'), root.body].find(
+        (candidate) => candidate && visibleEffectAnchor(candidate, visibility) && usable(candidate),
+      ) ?? null)
+    : (home ?? workArea ?? conversation ?? fallback);
+  const turn =
+    findEffectTurn(conversation, visibility) ??
+    findEffectTurn(workArea ?? fallback, visibility) ??
+    findEffectTurn(home, visibility);
+  const viewId =
+    conversationId(conversation?.closest(conversationIdSelector) ?? null) ??
+    conversationId(turn?.closest(conversationIdSelector) ?? null);
+  if (id || viewId || turn) {
     return {
-      element: conversation ?? (home && main?.contains(home) ? null : main),
+      element: backdrop
+        ? element
+        : (conversation ??
+          workArea ??
+          fallback ??
+          (composer ? findComposerSurface(composer, root) : home)),
       isHome: false,
       conversationId: id ?? viewId,
     };
   }
-  const composer = findEffectComposer(root);
-  const composerMain = composer?.closest(mainSurfaces.join(', '));
-  const element = home ?? (homeRoute ? (composerMain ?? main ?? conversation) : null);
-  return { element, isHome: !!element, conversationId: null };
+  const homeRoute =
+    !path ||
+    /^\/(?:(?:home|new|start|welcome|launchpad)\/?)?$/i.test(path) ||
+    /\/(?:index|workbench)\.html$/i.test(path);
+  const settingsRoute = /^\/settings(?:\/|$)/i.test(path);
+  const projectRoute = /^\/(?:projects|p)(?:\/|$)/i.test(path);
+  const isHome =
+    !!element &&
+    !settingsRoute &&
+    (projectRoute ? !!composer : homeRoute || desktop || !!(home || conversation || composer));
+  return { element: isHome || backdrop ? element : conversation, isHome, conversationId: null };
 }
 
-export function findEffectComposer(root: ParentNode) {
-  const input = firstEffectAnchor(root, [chat.composer]);
-  if (!input) return firstEffectAnchor(root, [composerShell, composerCard]);
+export function findEffectSurface(root: Document, ignoredInertRoots?: ReadonlySet<Element>) {
+  return resolveEffectSurface(root, ignoredInertRoots);
+}
+
+export function findBackdropSurface(root: Document): { element: Element | null; isHome: boolean } {
+  const { element, isHome } = resolveEffectSurface(root, 'backdrop');
+  return { element, isHome };
+}
+
+export function findEffectComposer(root: ParentNode, ignoredInertRoots?: ReadonlySet<Element>) {
+  return findComposerAnchor(root, ignoredInertRoots);
+}
+
+function findComposerAnchor(root: ParentNode, visibility?: EffectAnchorVisibility) {
+  const visible = (node: Element) => {
+    if (node.closest(effectSidebars)) return false;
+    const box = renderedEffectBox(node, node.ownerDocument ?? (root as Document));
+    return !box || (box.width > 0 && box.height > 0);
+  };
+  const input = firstEffectAnchor(root, [chat.composer], visible, visibility);
+  if (!input) return firstEffectAnchor(root, [composerShell, composerCard], visible, visibility);
   return (
-    firstEffectAnchor(input, [composerShell, composerCard]) ??
+    firstEffectAnchor(input, [composerShell, composerCard], visible, visibility) ??
     input.closest(`${composerShell}, ${composerCard}`) ??
     input.closest(
       "[data-testid='composer-card'], [data-testid='composer-container'], [data-testid='composer']",
@@ -1420,4 +1793,276 @@ export function changesEffectStream(record: MutationRecord) {
 
 export function changesEffectApprovalLabel(record: MutationRecord) {
   return record.type === 'characterData' && !!record.target.parentElement?.closest(approvalPrompts);
+}
+
+const modelTriggerCandidates = [
+  modelSelectorTrigger,
+  "[data-testid*='model-selector' i]",
+  "[data-testid*='model-picker' i]",
+];
+const modelMenuContent = [
+  "[role='listbox']",
+  "[role='menu']",
+  '[data-radix-menu-content]',
+  '[data-radix-popover-content]',
+  "[data-slot='popover-content']",
+].join(', ');
+const nativeEffortSelector = [
+  "[data-testid*='effort' i]",
+  "[data-testid*='thinking' i]",
+  "[data-testid*='reasoning' i]",
+  "[aria-label*='Thinking' i]",
+  "[aria-label*='Reasoning' i]",
+  "[aria-label*='Effort' i]",
+  "[aria-label*='思考']",
+  "[aria-label*='推理']",
+].join(', ');
+const optionRoles =
+  "[role='option'], [role='menuitem'], [role='menuitemradio'], [data-radix-collection-item]";
+const optionDescription =
+  "[data-testid*='description' i], [data-slot='description'], [data-description]";
+const optionBadge = "[data-testid*='badge' i], [data-slot='badge']";
+
+function availableHostElement(element: Element, allowAriaHidden = false) {
+  if (
+    element.closest("[data-aether-ui], [hidden], [data-state='closed']") ||
+    (!allowAriaHidden && element.closest("[aria-hidden='true']"))
+  )
+    return false;
+  if (element.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+  const style = element.ownerDocument.defaultView?.getComputedStyle?.(element);
+  return style?.display !== 'none' && style?.visibility !== 'hidden';
+}
+
+function insideModelComposer(element: Element) {
+  return Boolean(
+    element.closest([composerCard, composerShell, chat.composer, ...composerTelemetry].join(', ')),
+  );
+}
+
+export function findModelSelectorTrigger(root: Document): HTMLElement | null {
+  const triggers = [...root.querySelectorAll<HTMLElement>(modelSelectorTrigger)].filter((element) =>
+    availableHostElement(element, element.getAttribute('aria-expanded') === 'true'),
+  );
+  const explicit = triggers.find((element) => element.closest(composerCard)) ?? triggers[0];
+  if (explicit) return explicit;
+  const controls = [...root.querySelectorAll<HTMLElement>("button, [role='button']")];
+  const semantic = controls.filter(
+    (element) =>
+      element.matches(modelTriggerCandidates.join(', ')) &&
+      !element.closest(modelMenuContent) &&
+      availableHostElement(element),
+  );
+  return (
+    semantic.find(insideModelComposer) ??
+    semantic[0] ??
+    controls.find(
+      (element) =>
+        insideModelComposer(element) &&
+        availableHostElement(element) &&
+        /^(select model|switch model|toggle model selector|选择模型|切换模型|打开模型选择器)$/i.test(
+          element.getAttribute('aria-label')?.trim() ?? '',
+        ),
+    ) ??
+    null
+  );
+}
+
+function controlledModelContent(root: Document, control: Element) {
+  return ['aria-controls', 'aria-owns'].flatMap((attribute) =>
+    (control.getAttribute(attribute) ?? '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => root.getElementById(id))
+      .filter((element): element is HTMLElement => element !== null),
+  );
+}
+
+const ignoredModelText = "[aria-hidden='true'], [hidden], [data-aether-ui], svg";
+
+function optionText(
+  element: Element,
+  ignored = `${optionDescription}, ${optionBadge}, ${ignoredModelText}`,
+): string {
+  const parts = [...element.childNodes];
+  if (!parts.length) return element.textContent ?? '';
+  return parts
+    .map((child) => {
+      if (child.nodeType === 3) return child.textContent ?? '';
+      if (child.nodeType !== 1) return '';
+      const node = child as Element;
+      return node.matches(ignored) ? '' : optionText(node, ignored);
+    })
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function readModelTriggerLabel(element: HTMLElement) {
+  return optionText(element, ignoredModelText).replace(/^[\s\p{S}\uFE0F]+|[\s\p{S}\uFE0F]+$/gu, '');
+}
+
+export function isNativeModelOptionSelected(element: Element) {
+  return (
+    element.matches(
+      "[aria-selected='true'], [aria-checked='true'], [data-state='checked'], [data-selected='true'], [aria-current='true'], [data-active='true']",
+    ) ||
+    [
+      ...element.querySelectorAll(
+        "[data-testid*='check' i], [data-icon='check'], .lucide-check, svg[class*='check' i]",
+      ),
+    ].some((indicator) => availableHostElement(indicator, true))
+  );
+}
+
+export function readNativeModelOptions(menu: Element): (NativeOption & { element: HTMLElement })[] {
+  const candidates = [
+    ...menu.querySelectorAll<HTMLElement>(`${optionRoles}, button, li, [role='button']`),
+  ];
+  return candidates.flatMap((element, index) => {
+    if (!availableHostElement(element)) return [];
+    const parentOption = element.parentElement?.closest(optionRoles);
+    if (parentOption && parentOption !== menu && menu.contains(parentOption)) return [];
+    if (element.matches("[role='presentation'], [role='separator'], [role='heading']")) return [];
+    if (
+      !element.matches("[role='option'], [role='menuitemradio']") &&
+      (element.closest("a[href], [role='separator'], footer, [role='contentinfo']") ||
+        element.querySelector('a[href]'))
+    )
+      return [];
+    if (!element.matches(optionRoles) && element.querySelector(`${optionRoles}, button`)) return [];
+    const primary = element.querySelector(
+      "[data-testid*='label' i], [data-slot='label'], [data-label]",
+    );
+    const label = (
+      primary?.textContent ||
+      element.getAttribute('data-label') ||
+      element.getAttribute('aria-label') ||
+      optionText(element)
+    )
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (!label) return [];
+    const description = element.querySelector(optionDescription)?.textContent?.trim();
+    const badges = [
+      ...new Set(
+        [...element.querySelectorAll(`${optionBadge}, span`)].flatMap((badge) => {
+          const text = badge.textContent?.trim() ?? '';
+          if (!text || badge.closest(optionDescription)) return [];
+          return badge.matches(optionBadge) || (!badge.children.length && isModelStatusBadge(text))
+            ? [text]
+            : [];
+        }),
+      ),
+    ];
+    return [
+      {
+        element,
+        id:
+          element.id ||
+          element.getAttribute('data-value') ||
+          element.getAttribute('data-testid') ||
+          `${index}:${label}`,
+        label,
+        ...(description ? { description } : {}),
+        ...(badges.length ? { badges } : {}),
+        selected: isNativeModelOptionSelected(element),
+        disabled: element.matches(
+          ":disabled, [disabled], [aria-disabled='true'], [data-disabled]:not([data-disabled='false'])",
+        ),
+      },
+    ];
+  });
+}
+
+export function findNativeModelMenu(root: Document, trigger?: Element | null): HTMLElement | null {
+  const control = trigger ?? findModelSelectorTrigger(root);
+  if (!control) return null;
+  for (const menu of controlledModelContent(root, control)) {
+    if (menu !== control && availableHostElement(menu)) return menu;
+  }
+  const semantic = [
+    ...root.querySelectorAll<HTMLElement>(
+      [
+        "[data-testid*='model' i][role='listbox']",
+        "[data-testid*='model' i][role='menu']",
+        "[data-testid*='model-selector' i]:not([data-testid='model-selector-trigger'])",
+      ].join(', '),
+    ),
+  ].find(
+    (menu) =>
+      menu !== control &&
+      !menu.contains(control) &&
+      !menu.closest(nativeEffortSelector) &&
+      availableHostElement(menu) &&
+      (menu.matches(modelMenuContent) || readNativeModelOptions(menu).length > 0),
+  );
+  if (semantic) return semantic;
+  if (control.getAttribute('aria-expanded') === 'false') return null;
+  return (
+    [...root.querySelectorAll<HTMLElement>(modelMenuContent)].find(
+      (menu) =>
+        !menu.closest(nativeEffortSelector) &&
+        availableHostElement(menu) &&
+        readNativeModelOptions(menu).some(
+          ({ label, element }) =>
+            !element.closest(nativeEffortSelector) &&
+            (/\b(gemini|claude|gpt|orchestrator|o[1-9])\b/i.test(label) ||
+              /model/i.test(element.getAttribute('data-testid') ?? '')),
+        ),
+    ) ?? null
+  );
+}
+
+export function findNativeEffortSubmenu(root: Document, parentMenu: Element) {
+  const candidates = [
+    ...root.querySelectorAll<HTMLElement>(
+      "[role='menu'], [role='listbox'], [data-radix-menu-content], [data-radix-menu-sub-content]",
+    ),
+  ];
+  for (const container of candidates) {
+    if (container === parentMenu || container.contains(parentMenu)) continue;
+    if (!availableHostElement(container)) continue;
+    const options = readNativeModelOptions(container).filter(({ label }) => normalizeEffort(label));
+    if (options.length >= 2) return { container, options };
+  }
+  return null;
+}
+
+export function findNativeEffortControl(root: Document, menu?: Element | null) {
+  const controls = [...root.querySelectorAll<HTMLElement>(nativeEffortSelector)].filter(
+    (element) => {
+      if (!availableHostElement(element)) return false;
+      // Never treat a model option row (e.g. "Gemini Neon Medium New") as a standalone effort control.
+      if (
+        menu?.contains(element) &&
+        element.matches(optionRoles) &&
+        /\b(gemini|claude|gpt|orchestrator|o[1-9])\b/i.test(optionText(element))
+      )
+        return false;
+      return true;
+    },
+  );
+  const control =
+    controls.find((node) => menu?.contains(node)) ??
+    controls.find((node) => insideModelComposer(node));
+  if (control) {
+    const container =
+      controlledModelContent(root, control).find((element) => availableHostElement(element)) ??
+      control;
+    const options = readNativeModelOptions(container).filter(({ label }) => normalizeEffort(label));
+    return { element: control, container, options };
+  }
+  const scopes = [menu, root.querySelector(composerCard), root.querySelector(chat.composer)].filter(
+    (scope): scope is Element => Boolean(scope),
+  );
+  for (const scope of scopes) {
+    for (const group of scope.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'], [role='tablist'], [role='group']",
+    )) {
+      if (!availableHostElement(group)) continue;
+      const options = readNativeModelOptions(group).filter(({ label }) => normalizeEffort(label));
+      if (options.length >= 2) return { element: group, container: group, options };
+    }
+  }
+  return null;
 }

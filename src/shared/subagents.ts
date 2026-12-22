@@ -70,6 +70,11 @@ export interface WorkerSummary {
   permission: SubagentPermission;
   createdAt: number;
   finishedAt: number | null;
+  heartbeatAt?: number;
+  lastActivity?: string;
+  timeoutMs?: number;
+  elapsedMs?: number;
+  alive?: boolean;
 }
 export interface WorkerRunRecord extends WorkerSummary {
   cwd: string;
@@ -186,6 +191,14 @@ export function redactSensitiveText(text: string, secrets: readonly string[] = [
       /(\b(?:api[-_ ]?)?key["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;}]+)/gi,
       '$1[redacted]',
     );
+}
+
+export function sanitizeWorkerActivity(text: string, secrets: readonly string[] = []): string {
+  return redactSensitiveText(text, secrets)
+    .replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
+    .trim()
+    .slice(0, 160)
+    .trimEnd();
 }
 
 export function isApiKey(value: unknown): value is string {

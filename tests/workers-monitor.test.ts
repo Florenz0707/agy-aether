@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { atomicWrite } from '../src/core/atomic-fs.ts';
+import {
+  createWorkersMonitor,
+  writeManagedWorker,
+  type StoredWorker,
+} from '../src/core/workers-monitor.ts';
+import type { PushEvent } from '../src/shared/protocol.ts';
+import type { WorkerSummary } from '../src/shared/subagents.ts';
+import { settleWatch, tempDir, until } from './helpers.ts';
+
+function fixture(
+  t: TestContext,
+  options: NonNullable<Parameters<typeof createWorkersMonitor>[1]> = {},
+) {
+  const dir = join(tempDir(t), 'workers');
+  mkdirSync(dir);
+  const snapshots: WorkerSummary[][] = [];
+  const notices: Extract<PushEvent, { event: 'runtime:notice' }>['data'][] = [];
+  const monitor = createWorkersMonitor(
+    { workersDir: dir },
+    {
+      pollMs: 60_000,
+      onUpdate: (data) => snapshots.push(data),
+      onNotice: (notice) => notices.push(notice),
+      ...options,
+    },
+  );
+  t.after(monitor.close);
+  function put(id: string, fields: Partial<StoredWorker> = {}) {
+    const record: StoredWorker = {
+      id,
+      sessionId: id,
+      runId: id + '-run',
+      kind: 'codex',
+      target: 'codex::fixture',
+      role: '检查',
+      permission: 'read-only',
+      status: 'running',
+      ownerPid: process.pid,
+      createdAt: Date.now() - 500,
+      finishedAt: null,
+      durationMs: 0,
+      error: null,
+      ...fields,
+    };
+    atomicWrite(file(id), JSON.stringify(record));
+    return record;
+  }
+  function file(id: string) {
+    return join(dir, id + '.json');
+  }
+  function read(id: string): StoredWorker {
+    return JSON.parse(readFileSync(file(id), 'utf8')) as StoredWorker;
+  }
+  return { monitor, notices, snapshots, put, read, file };
+}
+
+test('worker monitor watches atomic replacements and publishes a redacted live snapshot', async (t) => {
+  const watcher: { notify?: (event: string, file: string | null) => void } = {};
+  let closed = 0;
+  const { monitor, put, snapshots } = fixture(t, {
+    watchDirectory(_, onChange) {
+      watcher.notify = onChange;
+      return {
+        close() {
+          closed++;
+        },
+        on() {},
+      };
+    },
+  });
+  assert.ok(watcher.notify);
+  const heartbeatAt = Date.now();
+  put('running', { heartbeatAt, lastActivity: '正在运行\napi_key=private-value', timeoutMs: 1000 });
+  watcher.notify('rename', 'running.json');
+  await until(() => (snapshots.at(-1)?.length ?? 0) > 0);
+  const running = snapshots.at(-1)?.[0];
+  assert.ok(running);
+  assert.equal(running.status, 'running');
+  assert.equal(running.alive, true);
+  assert.equal(running.heartbeatAt, heartbeatAt);
+  assert.equal(running.timeoutMs, 1000);
+  assert.equal(running.lastActivity, '正在运行 api_key=[redacted]');
+  assert.ok((running.elapsedMs ?? 0) >= 500);
+
+  monitor.close();
+  assert.equal(closed, 1);
+  const count = snapshots.length;
+  put('after-close');
+  watcher.notify('rename', 'after-close.json');
+  await settleWatch();
+  assert.equal(snapshots.length, count);
+  assert.equal(
+    monitor.listWorkers().some((worker) => worker.id === 'after-close'),
+    false,
+  );
+});
+
+test('worker monitor polling still publishes directory changes when fs.watch is unavailable', async (t) => {
+  const { put, snapshots } = fixture(t, {
+    pollMs: 50,
+    watchDirectory() {
+      throw Object.assign(new Error('watch unavailable'), { code: 'EMFILE' });
+    },
+  });
+  put('polled');
+  await until(() => snapshots.at(-1)?.[0]?.id === 'polled');
+});
+
+test('worker monitor reconciles dead children and deadlines and emits one notice per transition', async (t) => {
+  const { monitor, notices, put, read, snapshots } = fixture(t, { pollMs: 30 });
+  put('crash');
+  put('timeout');
+  await until(() => snapshots.at(-1)?.length === 2);
+  put('crash', { childPid: 2_000_000_000 });
+  put('timeout', { createdAt: Date.now() - 20_000, timeoutMs: 1000 });
+  await until(() => notices.length === 2);
+
+  assert.equal(read('crash').status, 'failed');
+  assert.match(read('crash').error ?? '', /异常退出/);
+  assert.ok((read('crash').finishedAt ?? 0) >= read('crash').createdAt);
+  assert.ok(read('crash').durationMs >= 500);
+  assert.equal(read('timeout').status, 'timeout');
+  assert.ok(read('timeout').durationMs >= 20_000);
+  assert.ok(
+    notices.some(
+      ({ tone, message }) => tone === 'error' && /Codex（检查）.*异常中断/.test(message),
+    ),
+  );
+  assert.ok(
+    notices.some(
+      ({ tone, message }) => tone === 'warning' && /Codex（检查）.*已超时/.test(message),
+    ),
+  );
+  assert.ok(monitor.listWorkers().every((worker) => worker.alive === false));
+  assert.equal(notices.length, 2);
+});
+
+test('worker monitor retains 20 workers and prioritizes running workers', (t) => {
+  const { monitor, put } = fixture(t);
+  put('older-running', { createdAt: 1 });
+  for (let i = 0; i < 22; i++) {
+    put('completed-' + i, { status: 'completed', createdAt: i + 10, finishedAt: i + 20 });
+  }
+  const snapshot = monitor.listWorkers();
+  assert.equal(snapshot.length, 20);
+  assert.equal(snapshot[0]?.id, 'older-running');
+  assert.equal(snapshot[1]?.id, 'completed-21');
+  assert.equal(snapshot.at(-1)?.id, 'completed-3');
+});
+
+test('worker monitor cancels a detached child group and preserves the aborted record', async (t) => {
+  const child = spawn(
+    process.execPath,
+    ['-e', 'process.on("SIGTERM", () => {}); console.log("ready"); setTimeout(() => {}, 5000)'],
+    { detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  t.after(() => child.kill('SIGKILL'));
+  assert.ok(child.pid);
+  const exited = once(child, 'exit');
+  await once(child.stdout, 'data');
+  const identity = 'fixture-child-start';
+  const { monitor, notices, put, read, file } = fixture(t, {
+    inspectChild: (pid) => (pid === child.pid ? { parentPid: process.pid, identity } : null),
+  });
+  const running = put('cancelled', {
+    childPid: child.pid,
+    heartbeatAt: Date.now(),
+    childIdentity: identity,
+  });
+  monitor.listWorkers();
+  const cancelled = await monitor.cancelWorker('cancelled');
+  assert.equal(cancelled?.status, 'aborted');
+  assert.equal(cancelled?.alive, false);
+  assert.equal(read('cancelled').status, 'aborted');
+  assert.deepEqual(
+    monitor.listWorkers().map(({ status }) => status),
+    ['aborted'],
+  );
+  assert.deepEqual(notices, []);
+  const [, signal] = await exited;
+  assert.equal(signal, process.platform === 'win32' ? 'SIGTERM' : 'SIGKILL');
+
+  const attempted = writeManagedWorker(file('cancelled'), {
+    ...running,
+    status: 'completed',
+    finishedAt: Date.now(),
+  });
+  assert.equal(attempted?.status, 'aborted');
+  assert.equal(await monitor.cancelWorker('missing'), null);
+});
+
+test('worker monitor only reaps an orphan group matching the persisted process identity', async (t) => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  t.after(() => child.kill('SIGKILL'));
+  await once(child, 'spawn');
+  assert.ok(child.pid);
+  const exited = once(child, 'exit');
+  const { monitor, put, read } = fixture(t, {
+    inspectChild: (pid) =>
+      pid === child.pid ? { parentPid: 1, identity: 'current-process-start' } : null,
+  });
+  const orphan = { ownerPid: 2_000_000_000, childPid: child.pid };
+  put('pid-reused', { ...orphan, childIdentity: 'previous-process-start' });
+  monitor.listWorkers();
+  assert.equal(read('pid-reused').status, 'failed');
+  process.kill(child.pid, 0);
+
+  put('verified-orphan', { ...orphan, childIdentity: 'current-process-start' });
+  monitor.listWorkers();
+  assert.equal(read('verified-orphan').status, 'failed');
+  if (process.platform !== 'win32') {
+    const [, signal] = await exited;
+    assert.equal(signal, 'SIGKILL');
+  }
+});

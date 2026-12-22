@@ -21,6 +21,45 @@ function duration(seconds: number, nanos = 0) {
   return Buffer.concat([wire(1, seconds), wire(2, nanos)]);
 }
 
+function timestamp(ms: number) {
+  return duration(Math.floor(ms / 1000), (ms % 1000) * 1_000_000);
+}
+
+export function stepMetadata({
+  tool,
+  started,
+  created,
+  viewable,
+  finished,
+  completed,
+}: {
+  tool?: { id: string; name?: string; args?: string };
+  started?: number;
+  created?: number;
+  viewable?: number;
+  finished?: number;
+  completed?: number;
+}) {
+  const fields = [
+    [1, created],
+    [6, viewable],
+    [7, finished],
+    [8, completed],
+    [32, started],
+  ] as const;
+  return Buffer.concat([
+    ...fields.flatMap(([key, value]) => (value === undefined ? [] : [wire(key, timestamp(value))])),
+    ...(tool
+      ? [
+          wire(
+            4,
+            Buffer.concat([wire(1, tool.id), wire(2, tool.name ?? ''), wire(3, tool.args ?? '')]),
+          ),
+        ]
+      : []),
+  ]);
+}
+
 interface ContextGroup {
   label: string;
   tokens: number;
@@ -53,19 +92,25 @@ export function generation({
   used = 1000,
   max = 4000,
   step = 7,
+  stepIndices,
   modelName,
   input = 200,
   cache = 600,
   output = 100,
+  ttftMs = 350,
+  streamingMs = 2_000,
   categories = defaultGroups,
 }: {
   used?: number | null;
   max?: number | null;
   step?: number | null;
-  modelName?: string;
+  stepIndices?: number[];
+  modelName?: string | null;
   input?: number | null;
   cache?: number | null;
   output?: number;
+  ttftMs?: number | null;
+  streamingMs?: number | null;
   categories?: ContextGroup[];
 } = {}) {
   const usage = Buffer.concat([
@@ -84,16 +129,20 @@ export function generation({
     Buffer.from([1, 2, 3, 4]),
     varint(51 * 8 + 1),
     Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]),
-    wire(3, 1016),
+    ...(modelName === null ? [] : [wire(3, 1016)]),
     wire(4, usage),
     ...(context.length ? [wire(9, wire(10, context))] : []),
-    wire(11, duration(0, 350_000_000)),
-    wire(12, duration(2)),
+    ...(ttftMs === null ? [] : [wire(11, timestamp(ttftMs))]),
+    ...(streamingMs === null ? [] : [wire(12, timestamp(streamingMs))]),
     ...(modelName ? [wire(19, 'raw-model-id'), wire(21, modelName)] : []),
   ]);
   return Buffer.concat([
     wire(1, chat),
-    ...(step === null ? [] : [wire(2, varint(step)), wire(2, step + 1)]),
+    ...(stepIndices
+      ? stepIndices.map((index) => wire(2, index))
+      : step === null
+        ? []
+        : [wire(2, varint(step)), wire(2, step + 1)]),
   ]);
 }
 
@@ -115,16 +164,16 @@ export function openConversation(
     } else {
       db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)');
       const row = db.prepare('INSERT INTO steps VALUES (?, ?, ?)');
-      row.run(7, 15, Buffer.concat([wire(1, duration(100)), wire(32, duration(101))]));
+      row.run(7, 15, stepMetadata({ created: 100_000, started: 101_000 }));
       row.run(
         8,
         24,
-        Buffer.concat([
-          wire(4, wire(1, 'call-1')),
-          wire(6, duration(102)),
-          wire(7, duration(105)),
-          wire(8, duration(106, 500_000_000)),
-        ]),
+        stepMetadata({
+          tool: { id: 'call-1', name: 'search', args: '{"query":"private"}' },
+          viewable: 102_000,
+          finished: 105_000,
+          completed: 106_500,
+        }),
       );
       row.run(9, 23, null);
       row.run(10, 23, Uint8Array.of(10, 255));

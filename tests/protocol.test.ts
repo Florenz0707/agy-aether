@@ -78,6 +78,8 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'assets:get', id: 2 },
     { method: 'assets:open', id: 3, params: { target: 'customCss', action: 'reveal' } },
     { method: 'runtime:status', id: 4 },
+    { method: 'runtime:reloadRenderer', id: 'reload' },
+    { method: 'runtime:restartSidecar', id: 'restart' },
     { method: 'fonts:listSystem', id: 5 },
     { method: 'launcher:status', id: 6 },
     { method: 'launcher:create', id: 7 },
@@ -99,8 +101,35 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'partitions:prismStatus', id: 16 },
     { method: 'partitions:migratePrism', id: 17 },
     { method: 'partitions:importPrismJson', id: 18, params: { content: '{"groups":[]}' } },
+    { method: 'subagents:listWorkers', id: 20 },
+    { method: 'subagents:cancelWorker', id: 21, params: { sessionId: 'worker-1' } },
   ];
   for (const call of calls) assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
+});
+
+test('maintenance RPCs, notices and symlink states validate strictly', () => {
+  for (const method of ['runtime:reloadRenderer', 'runtime:restartSidecar']) {
+    assert.equal(decodeRequest(JSON.stringify({ id: 1, method, params: {} })), null);
+  }
+  const runtime = { version: '0.2.0', mode: 'dev', connected: true, circuitOpen: false };
+  assert.equal(isRpcResult('runtime:status', runtime), false);
+  assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 'hash' }), true);
+  assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 123 }), false);
+  assert.equal(isRpcResult('runtime:reloadRenderer', { reloaded: 1, bundleHash: 'hash' }), true);
+  assert.equal(isRpcResult('runtime:reloadRenderer', { reloaded: -1, bundleHash: 'hash' }), false);
+  assert.equal(isRpcResult('runtime:reloadRenderer', { reloaded: 0.5, bundleHash: 'hash' }), false);
+  assert.equal(isRpcResult('runtime:restartSidecar', { restarting: true }), true);
+  assert.equal(isRpcResult('runtime:restartSidecar', { restarting: 'true' }), false);
+  const notice = { event: 'runtime:notice', data: { tone: 'warning', message: 'Invalid config' } };
+  assert.deepEqual(decodePushEvent(notice), notice);
+  assert.equal(decodePushEvent({ ...notice, data: { ...notice.data, tone: 'danger' } }), null);
+  assert.equal(decodePushEvent({ ...notice, data: { ...notice.data, message: 23 } }), null);
+  assert.equal(decodePushEvent({ ...notice, data: { ...notice.data, extra: true } }), null);
+  const asset = {
+    event: 'assets:cssUpdated',
+    data: { path: '/custom.css', bytes: 0, status: 'symlink', content: '' },
+  };
+  assert.deepEqual(decodePushEvent(asset), asset);
 });
 
 test('branch RPC accepts only safe positive turns and consistent ordered results', () => {
@@ -305,6 +334,65 @@ test('formats metrics and quota countdowns without a renderer', () => {
   assert.equal(formatResetCountdown(200, 300), '已到重置时间');
   assert.equal(formatResetCountdown(62 * 60_000, 0), '1 小时 2 分钟');
 });
+
+test('accepts deep telemetry patches and case-insensitive HEX, while rejecting invalid values', () => {
+  const request = (params: unknown) =>
+    decodeRequest(JSON.stringify({ id: 1, method: 'config:patch', params }));
+  for (const healthy of ['#2582AB', '#2582ab', '']) {
+    const params = {
+      telemetry: {
+        turnFooterFields: { model: false },
+        quotaThresholds: { warning: 53 },
+        quotaColors: { healthy },
+        tokenUnit: 'zh',
+        indicatorTone: 'muted',
+      },
+    };
+    assert.deepEqual(request(params), { id: 1, method: 'config:patch', params });
+  }
+  for (const patch of [
+    { quotaThresholds: { critical: '7' } },
+    { quotaColors: { normal: '#123' } },
+    { quotaColors: { other: '#123456' } },
+    { turnFooterFields: { model: 1 } },
+    { turnFooterFields: { unknown: true } },
+    { tokenUnit: 'si' },
+    { indicatorTone: 'gray' },
+  ])
+    assert.equal(request({ telemetry: patch }), null);
+});
+
+test('strictly validates optional turn metrics and exact tool detail payloads', () => {
+  const [turn] = telemetry.turns;
+  const tool = { name: 'search', status: 'running', durationMs: null, summary: null };
+  const withTurn = (fields: object) => ({ ...telemetry, turns: [{ ...turn, ...fields }] });
+  for (const fields of [
+    {},
+    { model: null, ttftMs: null, tools: [] },
+    { model: 'Gemini', ttftMs: 1.25, tools: [tool] },
+  ]) {
+    const value = withTurn(fields);
+    assert.equal(isRpcResult('telemetry:get', value), true);
+    assert.deepEqual(decodePushEvent({ event: 'telemetry:updated', data: value }), {
+      event: 'telemetry:updated',
+      data: value,
+    });
+  }
+  for (const fields of [
+    { model: 42 },
+    { ttftMs: -1 },
+    { ttftMs: Infinity },
+    { tools: {} },
+    { extra: true },
+    { tools: [{ ...tool, name: '' }] },
+    { tools: [{ ...tool, status: 'stopped' }] },
+    { tools: [{ ...tool, durationMs: -1 }] },
+    { tools: [{ ...tool, summary: 2 }] },
+    { tools: [{ ...tool, summary: 'x'.repeat(121) }] },
+    { tools: [{ ...tool, id: 'private' }] },
+  ])
+    assert.equal(isRpcResult('telemetry:get', withTurn(fields)), false);
+});
 test('rejects malformed, unknown and unsafe RPC inputs', () => {
   for (const payload of [
     '{',
@@ -424,6 +512,62 @@ test('subagent RPC requests and responses enforce exact public and private field
     assert.equal(isRpcResult('subagents:wakeupStatus', invalid), false);
 });
 
+test('worker RPCs and updates validate exact fields and accept legacy summaries', () => {
+  const legacy = {
+    id: 'worker-1',
+    kind: 'codex',
+    target: 'codex::default',
+    status: 'running',
+    permission: 'read-only',
+    createdAt: 100,
+    finishedAt: null,
+  };
+  const current = {
+    ...legacy,
+    runId: 'run-1',
+    batchId: 'batch-1',
+    role: '审查',
+    heartbeatAt: 115,
+    lastActivity: '正在读取文件',
+    timeoutMs: 5_000,
+    elapsedMs: 20,
+    alive: true,
+  };
+  const event = { event: 'subagents:workersUpdated', data: [current] };
+  assert.deepEqual(decodePushEvent(event), event);
+  assert.equal(isRpcResult('subagents:listWorkers', [legacy]), true);
+  assert.equal(isRpcResult('subagents:listWorkers', [current, current]), false);
+  assert.equal(isRpcResult('subagents:cancelWorker', null), true);
+  assert.equal(
+    isRpcResult('subagents:cancelWorker', { ...current, status: 'aborted', finishedAt: 120 }),
+    true,
+  );
+  for (const fields of [
+    { id: '../worker' },
+    { childPid: 123 },
+    { status: 'stopped' },
+    { heartbeatAt: null },
+    { elapsedMs: -1 },
+    { timeoutMs: 0 },
+    { alive: 'true' },
+    { lastActivity: undefined },
+    { lastActivity: 'two\nlines' },
+    { lastActivity: 'x'.repeat(161) },
+  ]) {
+    const invalid = { ...current, ...fields };
+    assert.equal(isRpcResult('subagents:listWorkers', [invalid]), false);
+    assert.equal(isRpcResult('subagents:cancelWorker', invalid), false);
+    assert.equal(decodePushEvent({ ...event, data: [invalid] }), null);
+  }
+  for (const params of [undefined, null, {}, { sessionId: '..' }, { sessionId: 'x', pid: 1 }]) {
+    assert.equal(
+      decodeRequest(JSON.stringify({ id: 1, method: 'subagents:cancelWorker', params })),
+      null,
+    );
+  }
+  assert.equal(decodeRequest('{"id":1,"method":"subagents:listWorkers","params":{}}'), null);
+});
+
 test('target parsing preserves model IDs and clamps permissions consistently', async () => {
   const { clampPermission, parseTarget } = await import('../src/shared/subagents.ts');
   assert.deepEqual(parseTarget(''), { kind: 'auto' });
@@ -438,4 +582,150 @@ test('target parsing preserves model IDs and clamps permissions consistently', a
   assert.equal(clampPermission(undefined, 'full-access', 'direct-api'), 'workspace-write');
   assert.equal(clampPermission('full-access', 'read-only', 'claude'), 'read-only');
   assert.throws(() => clampPermission('full-access', 'full-access', 'direct-api'), /full-access/);
+});
+
+test('accepts only hexadecimal user bubble colors in config patches', () => {
+  const request = (userBubbleColor: unknown) => ({
+    id: 1,
+    method: 'config:patch',
+    params: { userBubbleColor },
+  });
+  for (const valid of ['#6482f6', '#A1B2C3']) {
+    assert.deepEqual(decodeRequest(JSON.stringify(request(valid))), request(valid));
+  }
+  for (const invalid of ['', '#abc', '#1234567', '#00not0', 'red', 10]) {
+    assert.equal(decodeRequest(JSON.stringify(request(invalid))), null);
+  }
+});
+
+test('workspace and export RPC parameters and results are validated at the wire boundary', () => {
+  const detect = { id: 1, method: 'workspace:detectEditors' };
+  assert.deepEqual(decodeRequest(JSON.stringify(detect)), detect);
+  assert.equal(decodeRequest(JSON.stringify({ ...detect, params: {} })), null);
+
+  const request = (method: string, params: unknown) => ({ id: 1, method, params });
+  const decode = (method: string, params: unknown) =>
+    decodeRequest(JSON.stringify(request(method, params)));
+  const open = 'workspace:openFile';
+  for (const params of [
+    { path: '/file' },
+    { path: '~/dir with spaces/文.md', editor: 'cursor', line: 4, column: 1 },
+    { path: '/file', editor: 'reveal' },
+  ]) {
+    assert.deepEqual(decode(open, params), request(open, params));
+  }
+  for (const params of [
+    null,
+    {},
+    { path: '' },
+    { path: '  ' },
+    { path: '/x\u0000' },
+    { path: '/x\u0085' },
+    { path: '/'.repeat(4097) },
+    { path: '/x', editor: 'terminal' },
+    { path: '/x', line: 0 },
+    { path: '/x', line: '2' },
+    { path: '/x', line: 1.5 },
+    { path: '/x', column: -1 },
+    { path: '/x', column: Number.MAX_SAFE_INTEGER + 1 },
+    { path: '/x', extra: true },
+  ])
+    assert.equal(decode(open, params), null);
+
+  const exp = 'conversation:exportMarkdown';
+  for (const params of [
+    { conversationId: 'conv_1-A' },
+    { conversationId: 'conv_1-A', title: '对话', includeTools: false },
+  ])
+    assert.deepEqual(decode(exp, params), request(exp, params));
+  for (const params of [
+    {},
+    { conversationId: '../secret' },
+    { conversationId: ' id' },
+    { conversationId: 'x'.repeat(129) },
+    { conversationId: 'id', title: 2 },
+    { conversationId: 'id', title: 'bad\nheading' },
+    { conversationId: 'id', includeTools: 'true' },
+    { conversationId: 'id', other: true },
+  ])
+    assert.equal(decode(exp, params), null);
+
+  const editor = { id: 'default', label: '系统默认', command: 'open', supportsLine: false };
+  assert.equal(isRpcResult('workspace:detectEditors', [editor]), true);
+  for (const invalid of [
+    [editor, editor],
+    [{ ...editor, supportsLine: 1 }],
+    [{ ...editor, id: 'other' }],
+    [{ ...editor, command: '' }],
+    [{ ...editor, extra: true }],
+  ]) {
+    assert.equal(isRpcResult('workspace:detectEditors', invalid), false);
+  }
+  assert.equal(isRpcResult(open, { opened: true }), true);
+  assert.equal(isRpcResult(open, { opened: false }), false);
+  assert.equal(isRpcResult(open, { opened: true, extra: true }), false);
+  assert.equal(isRpcResult(exp, { path: '/out.md', bytes: 500, turns: 2 }), true);
+  for (const invalid of [
+    { path: '', bytes: 500, turns: 2 },
+    { path: '/out.md', bytes: -1, turns: 2 },
+    { path: '/out.md', bytes: 500, turns: 1.5 },
+    { path: '/out.md', bytes: 500, turns: 2, extra: true },
+  ])
+    assert.equal(isRpcResult(exp, invalid), false);
+});
+
+test('mascot pack RPC and push validate manifests, IDs, and local image data', () => {
+  const request = { id: 1, method: 'mascots:get' };
+  assert.deepEqual(decodeRequest(JSON.stringify(request)), request);
+  assert.equal(decodeRequest(JSON.stringify({ ...request, params: {} })), null);
+
+  const open = { id: 2, method: 'assets:open', params: { target: 'mascotsDir', action: 'open' } };
+  assert.deepEqual(decodeRequest(JSON.stringify(open)), open);
+
+  const configPatch = {
+    id: 3,
+    method: 'config:patch',
+    params: {
+      mascot: { primary: 'custom:local', secondary: 'bunny', patrol: false, scale: 'compact' },
+    },
+  };
+  assert.deepEqual(decodeRequest(JSON.stringify(configPatch)), configPatch);
+  for (const fields of [{ primary: 'custom:../local' }, { patrol: 1 }, { scale: 'big' }])
+    assert.equal(
+      decodeRequest(JSON.stringify({ ...configPatch, params: { mascot: fields } })),
+      null,
+    );
+
+  const pack = {
+    id: 'local',
+    manifest: {
+      kind: 'gif',
+      name: 'Local',
+      states: { idle: 'idle.gif', typing: 'idle.gif', resting: 'idle.gif' },
+    },
+    assets: { 'idle.gif': 'data:image/gif;base64,R0lGODlh' },
+  };
+  const snapshot = { dir: '/tmp/mascots', packs: [pack], errors: ['bad: missing manifest'] };
+  const event = { event: 'assets:mascotsUpdated', data: snapshot };
+  assert.equal(isRpcResult('mascots:get', snapshot), true);
+  assert.deepEqual(decodePushEvent(event), event);
+  for (const packs of [
+    [{ ...pack, id: '..' }],
+    [{ ...pack, manifest: { ...pack.manifest, id: 'other' } }],
+    [{ ...pack, manifest: { ...pack.manifest, states: { walk: 'idle.gif' } } }],
+    [
+      {
+        ...pack,
+        manifest: { ...pack.manifest, states: { ...pack.manifest.states, typing: '../idle.gif' } },
+      },
+    ],
+    [{ ...pack, assets: { 'idle.gif': 'https://example.invalid/idle.gif' } }],
+    [{ ...pack, assets: { 'idle.gif': 'data:image/png;base64,R0lGODlh' } }],
+    [{ ...pack, assets: { 'idle.gif': 'data:image/gif;base64,====' } }],
+    [pack, pack],
+  ]) {
+    const data = { ...snapshot, packs };
+    assert.equal(isRpcResult('mascots:get', data), false);
+    assert.equal(decodePushEvent({ ...event, data }), null);
+  }
 });

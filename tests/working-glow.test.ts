@@ -5,6 +5,9 @@ import type { RendererContext, RendererState } from '../src/injected/index.ts';
 import { createWorkingGlow } from '../src/injected/working-glow.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import {
+  ACTIVITY_HOLD_MS,
+  ACTIVITY_REST_MS,
+  ACTIVITY_SLEEP_MS,
   APPROVAL_GLOW_PALETTE,
   COMPOSER_GLOW_THEMES,
   SIDEBAR_GLOW_STYLES,
@@ -87,7 +90,7 @@ test('uses the rounded 2.35.1 composer shell and draws above its card', (t) => {
   );
   assert.match(
     css,
-    /\[data-aether-composer-glow\]::after \{[^}]*inset:-1px;[^}]*z-index:2;[^}]*padding:2px/,
+    /\[data-aether-composer-glow\]::after \{[^}]*inset:-1\.5px;[^}]*z-index:2;[^}]*padding:1\.5px/,
   );
   assert.match(css, /mask-clip:content-box, border-box;/);
   assert.match(css, /-webkit-mask-composite:xor;/);
@@ -353,13 +356,117 @@ test('activity ignores injected-only records and uses same-conversation telemetr
   f.deliver();
   t.mock.timers.tick(32);
   assert.equal(f.activity.getSnapshot().phase, 'completed');
-  t.mock.timers.tick(3000);
+  t.mock.timers.tick(ACTIVITY_HOLD_MS);
+  assert.equal(f.activity.getSnapshot().phase, 'resting');
+  t.mock.timers.tick(ACTIVITY_REST_MS);
   assert.equal(f.activity.getSnapshot().phase, 'idle');
-  t.mock.timers.tick(45000);
+  t.mock.timers.tick(ACTIVITY_SLEEP_MS);
   assert.equal(f.activity.getSnapshot().phase, 'sleeping');
   f.close();
   assert.equal(
     f.observers.some(({ active }) => active),
     false,
   );
+});
+
+test('updates ring thickness, sidebar palette and sidebar animation speed', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const css = () => f.sheet()?.textContent ?? '';
+  const set = (effects: Partial<RendererState['config']['effects']>) =>
+    f.glow.update({
+      ...state,
+      config: { ...state.config, effects: { ...state.config.effects, ...effects } },
+    });
+
+  assert.match(
+    css(),
+    /\[data-aether-sidebar-glow\] \{ --aether-glow-accent:light-dark\(#4f46c8, #a09aff\)/,
+  );
+  set({
+    composerGlowStyle: 'emerald',
+    sidebarGlowColor: 'sync',
+    composerGlowThickness: 3,
+    sidebarGlowSpeed: 2,
+  });
+  assert.match(css(), /\[data-aether-composer-glow\]::after \{[^}]*inset:-3px;[^}]*padding:3px;/);
+  assert.match(
+    css(),
+    /\[data-aether-sidebar-glow\] \{ --aether-glow-accent:light-dark\(#007c65, #5ce3a9\)/,
+  );
+  assert.match(css(), /aether-sidebar-sweep 1\.2s .* aether-glow-breathe 1\.2s/);
+  assert.match(css(), /aether-glow-breathe 1\.05s/);
+
+  set({
+    composerGlowStyle: 'emerald',
+    sidebarGlowColor: 'mono',
+    composerGlowThickness: 1,
+    sidebarGlowSpeed: 0.25,
+  });
+  assert.equal(f.card.getAttribute('data-aether-composer-glow'), 'emerald');
+  assert.match(css(), /\[data-aether-composer-glow\]::after \{[^}]*inset:-1px;[^}]*padding:1px;/);
+  assert.match(
+    css(),
+    /\[data-aether-sidebar-glow\] \{ --aether-glow-accent:light-dark\(#485268, #bbc7e1\)/,
+  );
+  assert.match(css(), /aether-sidebar-sweep 9\.6s .* aether-glow-breathe 9\.6s/);
+  assert.match(css(), /aether-glow-breathe 8\.4s/);
+  assert.match(
+    css(),
+    /\[data-aether-sidebar-glow="approval"\][^{]*\{\s*--aether-glow-accent:light-dark\(#b46b09, #ffc164\)/,
+  );
+});
+
+test('spinner suppression is scoped to running rows and clears on toggle or teardown', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const spinner = f.doc.createElement('svg');
+  spinner.className = 'animate-spin';
+  spinner.setAttribute('data-testid', 'status-loading-spinner');
+  f.running.append(spinner);
+  const hideRule = () =>
+    (f.sheet()?.textContent ?? '').match(/([^{}]+)\{\s*display:none !important;\s*\}/)?.[1]?.trim();
+  const set = (effects: Partial<RendererState['config']['effects']>) =>
+    f.glow.update({
+      ...state,
+      config: { ...state.config, effects: { ...state.config.effects, ...effects } },
+    });
+
+  const selector = hideRule();
+  assert.ok(
+    selector?.startsWith(
+      '[data-aether-sidebar-glow="running"]:not([data-aether-glow-state="fading"]) ',
+    ),
+  );
+  assert.ok(
+    selector?.includes(
+      ":is(.animate-spin, [data-testid='status-loading-spinner'], [aria-label*='loading' i])",
+    ),
+  );
+  assert.match(
+    selector ?? '',
+    /:not\(:is\([^)]*approval[^)]*error[^)]*\), :is\([^)]*\) \*, :has\(/,
+  );
+
+  f.conversation.setAttribute('data-status', 'waiting_approval');
+  f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(f.running.getAttribute('data-aether-sidebar-glow'), 'approval');
+  assert.equal(f.background.getAttribute('data-aether-sidebar-glow'), 'running');
+  assert.equal(hideRule(), selector);
+
+  set({ sidebarHideNativeSpinner: false });
+  assert.equal(hideRule(), undefined);
+  assert.equal(f.background.getAttribute('data-aether-sidebar-glow'), 'running');
+  set({ sidebarGlow: false });
+  assert.equal(hideRule(), undefined);
+  assert.equal(f.background.getAttribute('data-aether-sidebar-glow'), null);
+  set({});
+  assert.equal(hideRule(), selector);
+  f.glow.unmount();
+  assert.equal(hideRule(), undefined);
+  assert.equal(f.sheet(), null);
+  assert.equal(f.running.getAttribute('data-aether-sidebar-glow'), null);
+  assert.equal(f.running.getAttribute('data-aether-sidebar-style'), null);
+  assert.equal(spinner.getAttribute('data-testid'), 'status-loading-spinner');
+  assert.equal(spinner.className, 'animate-spin');
 });

@@ -481,6 +481,7 @@ const labels = new Map(
     'No subagents': '暂无子智能体',
     'Stop All Subagents': '停止所有子智能体',
     'Cancel All Tasks': '取消所有任务',
+    'User cancelled agent execution': '用户已取消智能体执行',
     'Browser task still running…': '浏览器任务仍在运行…',
     'No browser steps recorded': '暂无浏览器步骤记录',
     'Loading Antigravity...': '正在加载 Antigravity…',
@@ -1925,6 +1926,9 @@ const labels = new Map(
     'Hook Json PreToolUse': '工具前置钩子',
     'Hook Json PostToolUse': '工具后置钩子',
     'Hook Json Stop': '停止钩子',
+    'Hook Json SessionStart': 'SessionStart 钩子 JSON',
+    'The following system message was injected by a SessionStart hook':
+      '以下系统消息由 SessionStart 钩子注入',
     PreInvocation: '前置调用钩子',
     PostInvocation: '后置调用钩子',
     PreToolUse: '工具前置钩子',
@@ -2496,6 +2500,9 @@ function translatePattern(text: string): string | undefined {
 const cjk =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
 
+export const sessionStartLabel =
+  /^(?:Hook Json SessionStart|The following system message was injected by a SessionStart hook)(?:[:：])?$/i;
+
 export function translateI18n(
   original: string,
   overrides?: Readonly<Record<string, string>>,
@@ -2515,6 +2522,10 @@ export function translateI18n(
     return override ?? lookupLabel(value);
   }
   let translation = lookup(text, trimmed) ?? translatePattern(text);
+  if (translation === undefined && sessionStartLabel.test(text) && /[:：]$/.test(text)) {
+    const label = lookup(text.slice(0, -1).trimEnd());
+    if (label !== undefined) translation = label + '：';
+  }
   if (translation === undefined && /(?:\.{3}|…)$/.test(text)) {
     const base = text.replace(/(?:\.{3}|…)$/, '').trimEnd();
     const label = lookup(base, trimmed.replace(/(?:\.{3}|…)$/, '').trimEnd());

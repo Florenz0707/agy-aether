@@ -32,11 +32,17 @@ test('decodes real SQLite rows, packed and unpacked steps, timestamps, context, 
     finishedMs: null,
     completedMs: null,
     toolCallId: '',
+    toolName: '',
+    toolArgs: '',
+    status: null,
+    failed: false,
   });
   assert.equal(result.steps.get(8)?.viewableMs, 102000);
   assert.equal(result.steps.get(8)?.finishedMs, 105000);
   assert.equal(result.steps.get(8)?.completedMs, 106500);
   assert.equal(result.steps.get(8)?.toolCallId, 'call-1');
+  assert.equal(result.steps.get(8)?.toolName, 'search');
+  assert.equal(result.steps.get(8)?.toolArgs, '{"query":"private"}');
   assert.equal(result.generations.length, 1);
   assert.deepEqual(result.generations[0], {
     index: 0,
@@ -72,6 +78,38 @@ test('decodes real SQLite rows, packed and unpacked steps, timestamps, context, 
   const updated = await reader.read(id);
   assert.notEqual(updated, result);
   assert.equal(updated?.generations[0]?.context?.usedTokens, 1001);
+});
+
+test('preserves optional step status, error and timestamp columns with missing or corrupt metadata', async (t) => {
+  const dir = tempDir(t);
+  const db = openConversation(dir, 'timed');
+  db.exec(`
+    ALTER TABLE steps ADD COLUMN step_status TEXT;
+    ALTER TABLE steps ADD COLUMN is_error INTEGER;
+    ALTER TABLE steps ADD COLUMN started_ms INTEGER;
+    ALTER TABLE steps ADD COLUMN completedMs INTEGER;
+    UPDATE steps SET step_status = 'failed', is_error = 1, started_ms = 102500,
+      completedMs = 105000 WHERE idx = 10;
+    UPDATE steps SET step_status = 'running', started_ms = 100500 WHERE idx = 7;
+  `);
+  db.close();
+  const data = await createConversationDbReader(dir).read('timed');
+  assert.ok(data);
+  assert.equal(data.steps.get(7)?.status, 'running');
+  assert.equal(data.steps.get(7)?.startedMs, 101000);
+  assert.deepEqual(data.steps.get(10), {
+    stepType: 23,
+    startedMs: 102500,
+    completedMs: 105000,
+    createdMs: null,
+    viewableMs: null,
+    finishedMs: null,
+    toolCallId: '',
+    toolName: '',
+    toolArgs: '',
+    status: 'failed',
+    failed: true,
+  });
 });
 
 test('reads WAL-only updates and invalidates by WAL stamp while the base file stays unchanged', async (t) => {

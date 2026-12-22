@@ -9,17 +9,27 @@ import {
   rmSync,
 } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { atomicWrite, createIfMissing, hasCode } from '../core/atomic-fs.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createIfMissing, hasCode } from '../core/atomic-fs.ts';
 import { createConfigStore } from '../core/config-store.ts';
 import { createKeychainStore, type KeychainStore } from '../core/keychain.ts';
 import { resolvePaths } from '../core/paths.ts';
 import { createProvidersStore } from '../core/providers-store.ts';
+import {
+  cancelStoredWorker,
+  captureWorkerChildIdentity,
+  reconcileWorker,
+  workerObservation,
+  workerSummary,
+  writeManagedWorker,
+} from '../core/workers-monitor.ts';
 import type { AetherConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/protocol.ts';
 import {
   clampPermission,
   parseTarget,
   redactSensitiveText,
+  sanitizeWorkerActivity,
   REASONING_EFFORTS,
   SUBAGENT_PERMISSIONS,
   type BatchWaitResult,
@@ -99,6 +109,12 @@ export interface ManagedWorkerRecord extends WorkerRunRecord {
 
 interface PersistedWorker extends ManagedWorkerRecord {
   pid: number;
+  ownerPid?: number | null;
+  childPid?: number | null;
+  childIdentity?: string;
+  heartbeatAt?: number;
+  lastActivity?: string;
+  timeoutMs?: number;
   nativeSessionId: string | null;
   reasoningEffort: ReasoningEffort;
   wakeOwnerId?: string;
@@ -126,6 +142,9 @@ const DEFAULT_WAIT_MS = 30_000;
 const MAX_WAIT_MS = 150_000;
 const MAX_ASK_MS = 150_000;
 const MAX_BACKEND_MS = 86_400_000;
+const DEFAULT_WORKER_TIMEOUT_MS = 300_000;
+const HEARTBEAT_MS = 3000;
+const ACTIVITY_INTERVAL_MS = 2500;
 const MAX_OUTPUT = 32_000;
 const MAX_CONTEXT = 8_000;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
@@ -301,6 +320,8 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     { controller: AbortController; task: Promise<PersistedWorker> }
   >();
   const activeAsks = new Map<AbortController, Promise<unknown>>();
+  const idleListeners = new Set<() => void>();
+  let startingWorkers = 0;
   const armedBatches = new Map<string, string>();
   const heldDispatches = new Set<string>();
   const pendingDispatch = new Set<Promise<unknown>>();
@@ -309,6 +330,11 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
   const batchHolds = new Map<string, number>();
   let closed = false;
   let stopping: Promise<void> | undefined;
+
+  const activeCount = () => startingWorkers + activeWorkers.size + activeAsks.size;
+  function notifyIdle() {
+    if (activeCount() === 0) for (const listener of idleListeners) listener();
+  }
 
   function scrub(value: string, target?: ActiveTarget) {
     return redactSensitiveText(
@@ -336,6 +362,10 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       createdAt,
       finishedAt,
     } = record;
+    const { lastActivity: activity, ...observation } = workerObservation(record, {
+      managed: activeWorkers.has(sessionId),
+    });
+    const lastActivity = sanitizeWorkerActivity(activity ?? '', secrets);
     return {
       id: sessionId,
       sessionId,
@@ -359,6 +389,8 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       durationMs,
       createdAt,
       finishedAt,
+      ...observation,
+      ...(lastActivity ? { lastActivity } : {}),
     };
   }
 
@@ -371,6 +403,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
   }
 
   function readWorker(sessionId: string, reconcileAbandoned = true): PersistedWorker | null {
+    if (!isWakeupId(sessionId)) return null;
     let fd: number | undefined;
     try {
       fd = openSync(
@@ -382,13 +415,8 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       const value: unknown = JSON.parse(readFileSync(fd, 'utf8'));
       if (!validWorker(value) || value.sessionId !== sessionId) return null;
       if ([value.sessionId, value.runId, value.batchId].some((id) => scrub(id) !== id)) return null;
-      if (!reconcileAbandoned || terminal(value.status) || pidAlive(value.pid)) return value;
-      return {
-        ...value,
-        status: 'aborted',
-        finishedAt: Date.now(),
-        error: 'Worker manager exited before the run finished',
-      };
+      if (!reconcileAbandoned || terminal(value.status)) return value;
+      return reconcileWorker(value, recordPath(sessionId), activeWorkers.has(sessionId));
     } catch {
       return null;
     } finally {
@@ -421,14 +449,52 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     return readWorkers().filter((worker) => worker.batchId === batchId);
   }
 
-  function saveWorker(record: PersistedWorker) {
+  function saveWorker(record: PersistedWorker): PersistedWorker | null {
+    let saved: PersistedWorker | null;
     try {
-      atomicWrite(recordPath(record.sessionId), JSON.stringify(record) + '\n', 0o600);
+      saved = writeManagedWorker(recordPath(record.sessionId), record);
     } catch {
       throw new Error('Cannot save worker state');
     }
-    if (terminal(record.status)) pruneWorkers();
+    if (!saved) return null;
+    if (terminal(saved.status)) pruneWorkers();
     for (const notify of waitListeners) notify();
+    return saved;
+  }
+
+  async function saveRequiredWorker(record: PersistedWorker): Promise<PersistedWorker> {
+    let saved = saveWorker(record);
+    for (let attempt = 0; !saved && attempt < 5; attempt++) {
+      await delay(20);
+      saved = saveWorker(record);
+    }
+    if (!saved) throw new Error('Worker record is being updated');
+    return saved;
+  }
+
+  async function cancelWorker(sessionId: string) {
+    requireOpen();
+    if (!isWakeupId(sessionId)) throw new Error('Invalid worker session identifier');
+    if (scrub(sessionId) !== sessionId)
+      throw new Error('Worker identifier contains credential material');
+    const local = activeWorkers.get(sessionId);
+    if (local) {
+      local.controller.abort();
+      return workerSummary(safeRecord(await local.task));
+    }
+    const summary = await cancelStoredWorker(paths.workersDir, sessionId);
+    if (summary) {
+      for (const notify of waitListeners) notify();
+      const { lastActivity: activity, ...fields } = summary;
+      const lastActivity = sanitizeWorkerActivity(activity ?? '', secrets);
+      return {
+        ...fields,
+        target: scrub(summary.target),
+        ...(summary.role ? { role: scrub(summary.role) } : {}),
+        ...(lastActivity ? { lastActivity } : {}),
+      };
+    }
+    return null;
   }
 
   function pruneWorkers() {
@@ -661,7 +727,10 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           ),
         );
       }
-    })().finally(() => activeAsks.delete(controller));
+    })().finally(() => {
+      activeAsks.delete(controller);
+      notifyIdle();
+    });
     activeAsks.set(controller, task);
     return task;
   }
@@ -791,7 +860,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
   }
 
   async function executeWorker(
-    record: PersistedWorker,
+    record: PersistedWorker & { timeoutMs: number },
     previous: PersistedWorker | undefined,
     target: ActiveTarget,
     prompt: string,
@@ -800,11 +869,10 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     controller: AbortController,
   ): Promise<PersistedWorker> {
     const startedAt = Date.now();
-    const { cwd, permission, reasoningEffort: effort } = record;
-    const timeoutMs = timeout(input.timeoutMs, MAX_BACKEND_MS);
+    const { cwd, permission, reasoningEffort: effort, timeoutMs } = record;
     const idleTimeoutMs = timeout(input.idleTimeoutMs, MAX_BACKEND_MS);
-    const deadline = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
-    const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([controller.signal, deadline]);
     const common = {
       effort,
       cwd,
@@ -814,9 +882,39 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     };
     const key = target.kind === 'direct-api' ? (target.apiKey ?? '') : '';
     const clean = (value: string) => scrub(value, target);
-    let result: PersistedWorker = { ...record, status: 'running' };
-    saveWorker(result);
+    let result: PersistedWorker = { ...record };
     let childPid: number | null = null;
+    let lastActivityWrite: number | undefined;
+    let pendingActivity: string | undefined;
+    const heartbeat = setInterval(updateHeartbeat, HEARTBEAT_MS);
+    heartbeat.unref();
+
+    function updateHeartbeat() {
+      const now = Date.now();
+      const canPublish =
+        pendingActivity !== undefined &&
+        (lastActivityWrite === undefined || now - lastActivityWrite >= ACTIVITY_INTERVAL_MS);
+      try {
+        const updated = saveWorker({
+          ...result,
+          childPid,
+          heartbeatAt: now,
+          ...(canPublish && pendingActivity ? { lastActivity: pendingActivity } : {}),
+        });
+        if (!updated) return;
+        result = updated;
+        if (terminal(updated.status)) {
+          clearInterval(heartbeat);
+          controller.abort();
+        }
+        if (canPublish) {
+          lastActivityWrite = now;
+          pendingActivity = undefined;
+        }
+      } catch {
+        // Keep the latest progress for the next heartbeat retry.
+      }
+    }
     const worker = { sessionId: record.sessionId, kind: record.kind };
     diagnostics.worker('worker_start', {
       ...worker,
@@ -842,7 +940,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
                 }
               : null,
           ),
-          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          timeoutMs,
           ...(input.maxSteps === undefined ? {} : { maxSteps: input.maxSteps }),
           ...(options.fetch ? { fetch: options.fetch } : {}),
         });
@@ -858,12 +956,15 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           ...target.cli,
           ...common,
           prompt,
-          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          timeoutMs,
           ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
           ...(target.model ? { model: target.model } : {}),
           ...(record.nativeSessionId ? { sessionId: record.nativeSessionId } : {}),
           onSpawn(pid) {
             childPid = pid;
+            const identity = captureWorkerChildIdentity(pid);
+            if (identity) result.childIdentity = identity;
+            updateHeartbeat();
             diagnostics.worker('worker_spawn', {
               ...worker,
               childPid,
@@ -871,6 +972,16 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
               durationMs: Date.now() - startedAt,
               activeWorkers: activeWorkers.size,
             });
+          },
+          onActivity(summary) {
+            const safe = sanitizeWorkerActivity(clean(summary));
+            if (!safe || safe === (pendingActivity ?? result.lastActivity)) return;
+            pendingActivity = safe;
+            if (
+              lastActivityWrite === undefined ||
+              Date.now() - lastActivityWrite >= ACTIVITY_INTERVAL_MS
+            )
+              updateHeartbeat();
           },
         });
         result = {
@@ -883,41 +994,57 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
               : record.nativeSessionId,
         };
       }
+      signal.throwIfAborted();
       result.status = 'completed';
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Worker run failed';
       result.status = controller.signal.aborted
         ? 'aborted'
-        : deadline?.aborted || /\b(?:idle-)?timeout|timed out\b/.test(message)
+        : deadline.aborted || /\b(?:idle-)?timeout|timed out\b/.test(message)
           ? 'timeout'
           : 'failed';
       result.error = clean(message).slice(0, 1000);
+    } finally {
+      clearInterval(heartbeat);
     }
     result.finishedAt = Date.now();
     result.durationMs = result.finishedAt - startedAt;
+    if (pendingActivity) result.lastActivity = pendingActivity;
+    const saved = await saveRequiredWorker(result);
     diagnostics.worker('worker_finish', {
       ...worker,
       childPid,
-      status: result.status,
-      durationMs: result.durationMs,
+      status: saved.status,
+      durationMs: saved.durationMs,
       activeWorkers: Math.max(0, activeWorkers.size - 1),
     });
-    saveWorker(result);
-    return result;
+    return saved;
   }
 
   function runWorker(input: RunWorkerInput) {
     requireOpen();
-    const task = run(input);
+    let starting = !input.waitOnly;
+    if (starting) startingWorkers++;
+    function finishStarting() {
+      if (!starting) return;
+      starting = false;
+      startingWorkers--;
+      notifyIdle();
+    }
+    const task = run(input, finishStarting);
     pendingCalls.add(task);
-    void task.then(
-      () => pendingCalls.delete(task),
-      () => pendingCalls.delete(task),
-    );
+    const complete = () => {
+      pendingCalls.delete(task);
+      finishStarting();
+    };
+    void task.then(complete, complete);
     return task;
   }
 
-  async function run(input: RunWorkerInput): Promise<ManagedWorkerRecord & WakeupCapability> {
+  async function run(
+    input: RunWorkerInput,
+    finishStarting: () => void,
+  ): Promise<ManagedWorkerRecord & WakeupCapability> {
     const settings = enabledConfig(config);
     const { sessionId = randomUUID(), waitOnly, notifyOnComplete } = input;
     if (!isWakeupId(sessionId) || (input.batchId !== undefined && !isWakeupId(input.batchId)))
@@ -964,7 +1091,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
             target.kind,
           );
           const effort = configuredEffort(input.reasoningEffort, settings, latest ?? undefined);
-          timeout(input.timeoutMs, MAX_BACKEND_MS);
+          const timeoutMs = timeout(input.timeoutMs, MAX_BACKEND_MS) ?? DEFAULT_WORKER_TIMEOUT_MS;
           timeout(input.idleTimeoutMs, MAX_BACKEND_MS);
           if (
             input.maxSteps !== undefined &&
@@ -978,15 +1105,20 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
                   .replace(/[\p{Cc}\p{Cf}]/gu, '')
                   .trim()
                   .slice(0, 64);
-          const record: PersistedWorker = {
+          const createdAt = Date.now();
+          const record: PersistedWorker & { timeoutMs: number } = {
             id: sessionId,
             sessionId,
             runId: randomUUID(),
             batchId,
             kind: target.kind,
             target: target.target,
-            status: 'queued',
+            status: 'running',
             pid: process.pid,
+            ownerPid: process.pid,
+            childPid: null,
+            heartbeatAt: createdAt,
+            timeoutMs,
             nativeSessionId: latest?.nativeSessionId ?? null,
             reasoningEffort: effort,
             ...(wakeOwnerId ? { wakeOwnerId } : {}),
@@ -994,7 +1126,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
             permission,
             cwd,
             ...(role ? { role } : {}),
-            createdAt: Date.now(),
+            createdAt,
             finishedAt: null,
             output: '',
             error: null,
@@ -1002,9 +1134,9 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
             usage: emptyUsage(),
             durationMs: 0,
           };
-          saveWorker(record);
-          ownResult = { ...record, status: 'running' };
+          ownResult = await saveRequiredWorker(record);
           const controller = new AbortController();
+          if (closed) controller.abort();
           const task = executeWorker(
             record,
             latest ?? undefined,
@@ -1023,8 +1155,10 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
               unlock();
               for (const waitingBatch of findArmedBatchesForSession(paths, sessionId, record.runId))
                 queueBatchDispatch(waitingBatch);
+              notifyIdle();
             });
           activeWorkers.set(sessionId, { controller, task });
+          finishStarting();
           void task.catch(() => undefined);
           started = true;
         } finally {
@@ -1155,7 +1289,19 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     return stopping;
   }
 
-  return { listWorkers, ask, runWorker, waitWorkers, shutdown };
+  return {
+    listWorkers,
+    cancelWorker,
+    ask,
+    runWorker,
+    waitWorkers,
+    shutdown,
+    activeCount,
+    onIdle(listener: () => void) {
+      idleListeners.add(listener);
+      return () => idleListeners.delete(listener);
+    },
+  };
 }
 
 export type WorkerManager = ReturnType<typeof createWorkerManager>;

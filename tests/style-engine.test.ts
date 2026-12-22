@@ -142,12 +142,14 @@ test('scopes important user bubble tint to the root toggle and cleans it up', ()
     css,
     /html\[data-aether-user-bubble\] \[data-testid='user-input-step'\] \[data-testid='user-message-bubble'\],\s+html\[data-aether-user-bubble\] \[data-testid='user-message-bubble'\] \{/,
   );
+  assert.match(css, /--aether-user-bubble-tint: light-dark\(oklch\(from var\(--primary, #6482f6\)/);
   assert.ok(
     css.includes(
-      'background: color-mix(in srgb, var(--primary, #2f6fb8) 20%, var(--card, var(--background, Canvas))) !important;',
+      'background: color-mix(in srgb, var(--aether-user-bubble-tint) 20%, var(--card, var(--background, Canvas))) !important;',
     ),
   );
-  const border = 'color-mix(in srgb, var(--primary, #2f6fb8) 36%, var(--border, currentColor))';
+  const border =
+    'color-mix(in srgb, var(--aether-user-bubble-tint) 34%, var(--border, currentColor))';
   assert.ok(css.includes(`border-color: ${border} !important;`));
   assert.ok(css.includes(`box-shadow: inset 0 0 0 1px ${border} !important;`));
   assert.equal(nodes.at(-1)?.textContent, assets.customCss.content);
@@ -287,6 +289,7 @@ function renderer() {
   } as Pick<Window, 'document' | 'crypto' | typeof BINDING | '__aether'>;
   const sandbox = {
     window: host,
+    URLSearchParams,
     AbortController,
     setTimeout,
     clearTimeout,
@@ -306,6 +309,22 @@ function renderer() {
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test('renderer runtime notices use the shared Toast stack and teardown removes it', (t) => {
+  const { doc, host, inject, dispatch } = renderer();
+  t.after(() => host.__aether?.teardown());
+  inject();
+  const message = 'config.json 格式有误，已保留当前生效配置';
+  dispatch({ event: 'runtime:notice', data: { tone: 'warning', message } });
+  dispatch({ event: 'runtime:notice', data: { tone: 'warning', message } });
+  const toasts = doc.querySelectorAll('.aether-toast');
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0]?.getAttribute('data-tone'), 'warning');
+  assert.match(toasts[0]?.innerText ?? '', /已保留当前生效配置/);
+  dispatch({ event: 'runtime:teardown' });
+  assert.equal(doc.querySelector('.aether-toast-stack'), null);
+  assert.equal(doc.querySelector('style[data-aether-ui="ui-kit-style"]'), null);
+});
+
 test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tears down cleanly', async (t) => {
   const { doc, host, inject, dispatch, requests, slots, nodes } = renderer();
   t.after(() => host.__aether?.teardown());
@@ -313,22 +332,25 @@ test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tear
   assert.equal(host.__aether?.version, VERSION);
   assert.deepEqual(
     requests.map(({ method }) => method),
-    ['config:get', 'assets:get'],
+    ['config:get', 'assets:get', 'mascots:get'],
   );
-  const [configGet, assetsGet] = requests;
-  assert.ok(configGet && assetsGet);
+  const [configGet, assetsGet, mascotsGet] = requests;
+  assert.ok(configGet && assetsGet && mascotsGet);
+  dispatch({ id: mascotsGet.id, ok: true, result: { dir: '/tmp/mascots', packs: [], errors: [] } });
   dispatch({ event: 'assets:cssUpdated', data: cssAsset('main { color: blue; }') });
   dispatch({ id: assetsGet.id, ok: true, result: assetsWithCss('main { color: red; }') });
   dispatch({ id: configGet.id, ok: true, result: allEnabled });
   await flush();
   assert.deepEqual(slots(), fullSlots);
   assert.equal(nodes().at(-1)?.textContent, 'main { color: blue; }');
-  const [, , active, partitions, quota] = requests;
+  const [, , , active, workers, partitions, quota] = requests;
   assert.equal(active?.method, 'telemetry:setActive');
   assert.deepEqual(active.params, { conversationId: null });
+  assert.equal(workers?.method, 'subagents:listWorkers');
   assert.equal(quota?.method, 'quota:refresh');
   assert.equal(partitions?.method, 'partitions:get');
   dispatch({ id: active.id, ok: true, result: null });
+  dispatch({ id: workers.id, ok: true, result: [] });
   dispatch({ id: quota.id, ok: true, result: EMPTY_QUOTA });
   dispatch({ id: partitions.id, ok: true, result: EMPTY_PARTITIONS });
   await flush();
@@ -389,4 +411,63 @@ test('config pushes beat initial replies and hot reinjection owns a single set o
   host.__aether?.teardown();
   assert.deepEqual(slots(), []);
   assert.equal(doc.documentElement.getAttribute(bubbleAttribute), null);
+});
+
+test('hot updates bubble presets, custom colors and tint strength on one scoped stylesheet', () => {
+  const { doc, nodes } = documentStub();
+  const style = createStyleEngine(doc);
+  const assets = {};
+  style.mount({ config: allEnabled, assets });
+  const bubble = nodes.find((node) => node.slot === 'user-bubble');
+  assert.ok(bubble);
+
+  for (const [preset, color] of [
+    ['slate', '#78869c'],
+    ['ocean', '#4e9bc2'],
+    ['sage', '#729a7a'],
+    ['sand', '#b8905c'],
+    ['plum', '#a47cac'],
+    ['custom', '#000000'],
+  ] as const) {
+    style.update({
+      config: {
+        ...allEnabled,
+        userBubblePreset: preset,
+        userBubbleColor: '#000000',
+        userBubbleStrength: 60,
+      },
+      assets,
+    });
+    assert.equal(
+      nodes.find((node) => node.slot === 'user-bubble'),
+      bubble,
+    );
+    const css = bubble.textContent;
+    assert.ok(css?.includes(`light-dark(oklch(from ${color} clamp(0.76, l, 0.92)`));
+    assert.ok(css?.includes(`oklch(from ${color} clamp(0.30, l, 0.48)`));
+    assert.match(css ?? '', /background: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 60%/);
+    assert.match(
+      css ?? '',
+      /border-color: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 72%/,
+    );
+  }
+
+  style.update({
+    config: {
+      ...allEnabled,
+      userBubblePreset: 'custom',
+      userBubbleColor: '#ffffff',
+      userBubbleStrength: 10,
+    },
+    assets,
+  });
+  assert.match(bubble.textContent ?? '', /oklch\(from #ffffff/);
+  assert.match(
+    bubble.textContent ?? '',
+    /background: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 10%/,
+  );
+  assert.match(
+    bubble.textContent ?? '',
+    /border-color: color-mix\(in srgb, var\(--aether-user-bubble-tint\) 24%/,
+  );
 });

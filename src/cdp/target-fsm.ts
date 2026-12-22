@@ -15,7 +15,10 @@ export interface Bundle {
   code: string;
   bundleHash: string;
 }
-export type Handler = (request: RpcRequest) => Promise<RpcResults[keyof RpcResults]>;
+export type Handler = (
+  request: RpcRequest,
+  afterReply: (action: () => void) => void,
+) => Promise<RpcResults[keyof RpcResults]>;
 type State = 'DISCONNECTED' | 'ATTACHING' | 'INJECTING' | 'ACTIVE';
 
 const cleanup = `${dispatchExpression({ event: 'runtime:teardown' })}; window.__aether?.teardown()`;
@@ -33,6 +36,7 @@ export function createTargetFsm(
   handle: Handler,
   report: (error: unknown) => void,
   onInfo?: (message: string) => void,
+  { contextTimeoutMs = 3000 }: { contextTimeoutMs?: number } = {},
 ) {
   let state: State = 'DISCONNECTED';
   let client: Transport | undefined;
@@ -42,15 +46,41 @@ export function createTargetFsm(
   const contexts = new Map<number, string>();
   let desired: Bundle;
   let installed: string | undefined;
+  let pendingInject:
+    { frameId: string; reload: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
   let stopped = false;
   let queue = Promise.resolve();
 
   function disconnect() {
+    clearPendingInject();
     clearMenuProbe();
     state = 'DISCONNECTED';
     client = undefined;
     installed = contextId = menuHookContext = undefined;
     contexts.clear();
+  }
+
+  function clearPendingInject() {
+    clearTimeout(pendingInject?.timer);
+    pendingInject = undefined;
+  }
+
+  function waitForContext(frameId: string, reload: boolean) {
+    if (pendingInject?.frameId === frameId) {
+      pendingInject.reload ||= reload;
+      return;
+    }
+    clearPendingInject();
+    const pending = {
+      frameId,
+      reload,
+      timer: setTimeout(() => {
+        void enqueue(async () => {
+          if (pendingInject === pending) throw new Error('Missing main context');
+        });
+      }, contextTimeoutMs),
+    };
+    pendingInject = pending;
   }
 
   function clearMenuProbe() {
@@ -112,13 +142,21 @@ export function createTargetFsm(
     const source = client;
     const id = request.id;
     let response: Downstream;
+    let afterReply: (() => void) | undefined;
     try {
-      response = { id, ok: true, result: await handle(request) };
+      const result = await handle(request, (action) => {
+        afterReply = action;
+      });
+      response = { id, ok: true, result };
     } catch (error) {
       report(error);
       response = { id, ok: false, error: 'Request failed' };
     }
-    if (client === source && params.executionContextId === contextId) await dispatch(response);
+    try {
+      if (client === source && params.executionContextId === contextId) await dispatch(response);
+    } finally {
+      if (response.ok && afterReply) setImmediate(afterReply);
+    }
   }
 
   async function inject(reload = false) {
@@ -127,16 +165,22 @@ export function createTargetFsm(
     const bundle = desired;
     state = 'INJECTING';
     const { frameTree } = await socket.send('Page.getFrameTree');
+    if (stopped || socket !== client) return;
     const frame = isRecord(frameTree) && frameTree.frame;
     if (
       !isRecord(frame) ||
+      typeof frame.id !== 'string' ||
       typeof frame.url !== 'string' ||
       new URL(frame.url).origin !== new URL(target.url).origin ||
       !isEligibleTarget({ ...target, url: frame.url })
     )
       throw new Error('Ineligible frame');
     const main = [...contexts].find(([, frameId]) => frameId === frame.id)?.[0];
-    if (main === undefined) throw new Error('Missing main context');
+    if (main === undefined) {
+      waitForContext(frame.id, reload);
+      return;
+    }
+    clearPendingInject();
     if (installed && main === contextId)
       await socket.send('Runtime.evaluate', { expression: cleanup, contextId: main });
     if (stopped || socket !== client || !contexts.has(main)) return;
@@ -171,8 +215,16 @@ export function createTargetFsm(
       socket.on('Runtime.executionContextCreated', ({ context }) => {
         if (!isRecord(context) || typeof context.id !== 'number') return;
         const aux = context.auxData;
-        if (isRecord(aux) && aux.isDefault && typeof aux.frameId === 'string')
-          contexts.set(context.id, aux.frameId);
+        if (!isRecord(aux) || aux.isDefault !== true || typeof aux.frameId !== 'string') return;
+        contexts.set(context.id, aux.frameId);
+        const pending = pendingInject;
+        if (pending?.frameId !== aux.frameId) return;
+        clearTimeout(pending.timer);
+        void enqueue(async () => {
+          if (pendingInject !== pending) return;
+          clearPendingInject();
+          await inject(pending.reload);
+        });
       });
       socket.on('Runtime.executionContextDestroyed', ({ executionContextId }) => {
         if (typeof executionContextId === 'number') contexts.delete(executionContextId);
@@ -201,9 +253,9 @@ export function createTargetFsm(
       return state;
     },
     attach,
-    update(bundle: Bundle) {
+    update(bundle: Bundle, force = false) {
       desired = bundle;
-      return enqueue(() => inject());
+      return enqueue(() => inject(force));
     },
     push(message: Downstream) {
       if (!stopped && state === 'ACTIVE') return dispatch(message).catch(report);
@@ -211,6 +263,7 @@ export function createTargetFsm(
     teardown() {
       if (stopped) return queue;
       stopped = true;
+      clearPendingInject();
       clearMenuProbe();
       return enqueue(async () => {
         if (client && contextId !== undefined)

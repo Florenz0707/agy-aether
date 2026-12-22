@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createActivitySignal } from '../src/injected/activity-signal.ts';
+import { createAmbientBackdrop } from '../src/injected/ambient-backdrop.ts';
 import { createBridge } from '../src/injected/bridge.ts';
-import type { RendererState } from '../src/injected/index.ts';
+import { collectUiDiagnostics } from '../src/injected/file-context-menu.ts';
+import type { RendererContext, RendererState } from '../src/injected/index.ts';
 import { createSettingsModal } from '../src/injected/settings-modal.ts';
+import { buildUserBubbleDeclaration, USER_BUBBLE_PRESETS } from '../src/injected/style-engine.ts';
 import { createToastManager } from '../src/injected/ui-kit.ts';
+import { GLOW_ANGLE_PROPERTY_CSS } from '../src/injected/working-glow.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import { COMPOSER_GLOW_THEMES } from '../src/shared/effects.ts';
+import { validateMascotManifest, type MascotPacksSnapshot } from '../src/shared/mascot-pack.ts';
+import { MASCOT_LABELS } from '../src/shared/mascot-sprites.ts';
 import {
   BINDING,
   decodeRequest,
@@ -136,6 +144,11 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     trigger,
     host,
     root,
+    preview(name: string) {
+      const node = root().querySelector(`[data-aether-ui="${name}"]`);
+      assert.ok(node, `Missing preview node: ${name}`);
+      return node;
+    },
     click,
     control,
     choices,
@@ -460,7 +473,7 @@ test('shows all settings sections and connects language, fonts, styling, and bot
     f.root().innerText,
     /custom-i18n\.json文件格式无效 · 16 字节\/data\/custom-i18n\.json/,
   );
-  assert.equal(f.root().querySelector('textarea'), null);
+  assert.equal(f.root().querySelector('textarea:not([data-aether-smooth-caret-preview])'), null);
 
   const enabled = f.control('启用 Aether');
   enabled.click();
@@ -590,6 +603,144 @@ test('shows all settings sections and connects language, fonts, styling, and bot
   assert.match(css.innerText, /文件过大 · 524289 字节/);
 });
 
+test('syncs bubble appearance and saves only valid custom colors', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('字体与排版');
+
+  const preset = '用户气泡配色';
+  const selected = () =>
+    f.choices(preset).find((option) => option.getAttribute('aria-selected') === 'true')
+      ?.textContent;
+  assert.deepEqual(
+    f.choices(preset).map(({ textContent }) => textContent),
+    ['主题强调色', '石板灰', '蔚蓝', '鼠尾草', '暖沙', '梅紫', '自定义颜色'],
+  );
+  assert.equal(selected(), '主题强调色');
+  const custom = f.root().querySelector('[data-aether-ui="bubble-custom-color"]');
+  const error = custom?.querySelector('.aether-field-error');
+  const swatch = custom?.querySelector('[data-aether-ui="bubble-color-preview"]');
+  const color = f.control('自定义气泡颜色', 'input');
+  assert.ok(custom?.hidden && color.disabled && error?.hidden && swatch);
+
+  f.choose(preset, '自定义颜色');
+  f.assertRequest('config:patch', { userBubblePreset: 'custom' });
+  const config = { ...state.config, userBubblePreset: 'custom' as const };
+  f.reply(config);
+  await flush();
+  assert.equal(custom.hidden, false);
+  assert.equal(color.disabled, false);
+  assert.equal(color.value, config.userBubbleColor);
+  assert.equal(swatch.style.background, config.userBubbleColor);
+  assert.equal(color.getAttribute('aria-describedby'), error.id);
+
+  const before = f.requests.length;
+  for (const value of ['', '#abc', 'rgba(1,2,3,0.5)', '#12345g']) {
+    color.value = value;
+    color.dispatchEvent(new Event('input'));
+    assert.equal(f.requests.length, before);
+    assert.equal(error.hidden, false);
+    assert.match(error.textContent, /#RRGGBB/);
+    assert.equal(color.getAttribute('aria-invalid'), 'true');
+    assert.equal(f.doc.querySelector('.aether-toast[data-tone="error"]'), null);
+  }
+  color.value = '#AB12CD';
+  color.dispatchEvent(new Event('input'));
+  f.assertRequest('config:patch', { userBubbleColor: '#ab12cd' });
+  assert.equal(swatch.style.background, '#ab12cd');
+  assert.equal(error.hidden, true);
+  assert.equal(color.getAttribute('aria-invalid'), null);
+  f.reply({ ...config, userBubbleColor: '#ab12cd' });
+  await flush();
+  assert.equal(color.value, '#ab12cd');
+
+  const strength = f.control('气泡着色强度');
+  assert.deepEqual(
+    [strength.min, strength.max, strength.step, strength.value],
+    ['10', '60', '1', '20'],
+  );
+  strength.value = '37';
+  strength.dispatchEvent(new Event('input'));
+  assert.equal(strength.getAttribute('aria-valuetext'), '37%');
+  strength.change();
+  f.assertRequest('config:patch', { userBubbleStrength: 37 });
+  f.reply({ ...config, userBubbleColor: '#ab12cd', userBubbleStrength: 37 });
+  await flush();
+
+  f.modal.update({
+    ...state,
+    config: {
+      ...config,
+      userBubblePreset: 'ocean',
+      userBubbleColor: '#123456',
+      userBubbleStrength: 60,
+    },
+  });
+  assert.equal(selected(), '蔚蓝');
+  assert.equal(custom.hidden, true);
+  assert.equal(color.disabled, true);
+  assert.equal(color.value, '#123456');
+  assert.equal(swatch.style.background, '#123456');
+  assert.equal(strength.getAttribute('aria-valuetext'), '60%');
+});
+
+test('compares native and tinted bubbles and updates presets, custom ink and strength immediately', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('字体与排版');
+  const surface = f.preview('bubble-preview');
+  const style = f.preview('settings-bubble-preview-style');
+  const status = f.preview('bubble-preview-status');
+  assert.equal(surface.hidden, false);
+  assert.equal(status.hidden, false);
+  assert.equal(style.textContent, '');
+
+  f.control('用户消息气泡着色').click();
+  assert.equal(status.hidden, true);
+  assert.ok(style.textContent.includes(buildUserBubbleDeclaration(state.config)));
+  const presets = Object.values(USER_BUBBLE_PRESETS);
+  for (const [index, label] of [
+    '主题强调色',
+    '石板灰',
+    '蔚蓝',
+    '鼠尾草',
+    '暖沙',
+    '梅紫',
+  ].entries()) {
+    f.choose('用户气泡配色', label);
+    assert.ok(style.textContent.includes(`oklch(from ${presets[index]} `));
+  }
+  f.choose('用户气泡配色', '自定义颜色');
+  const color = f.control('自定义气泡颜色', 'input');
+  color.value = '#123abc';
+  color.dispatchEvent(new Event('input'));
+  assert.match(style.textContent, /oklch\(from #123abc /);
+  const strength = f.control('气泡着色强度');
+  const requests = f.requests.length;
+  strength.value = '57';
+  strength.dispatchEvent(new Event('input'));
+  assert.match(style.textContent, /tint\) 57%/);
+  assert.equal(f.requests.length, requests);
+
+  f.choose('气泡预览', '原生态');
+  assert.equal(style.textContent, '');
+  assert.equal(status.hidden, true);
+  assert.equal(surface.hidden, false);
+  f.choose('气泡预览', '隐藏');
+  assert.equal(surface.hidden, true);
+  f.choose('气泡预览', '实时预览');
+  assert.equal(surface.hidden, false);
+  assert.match(style.textContent, /tint\) 57%/);
+  assert.equal(f.requests.length, requests);
+  f.control('用户消息气泡着色').click();
+  assert.equal(status.hidden, false);
+  assert.equal(style.textContent, '');
+});
+
 test('saves every telemetry toggle and displays manual refresh, push, and offline quota status', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -609,6 +760,7 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
     ['Token 速率', 'showSpeed'],
     ['缓存命中率', 'showCacheHit'],
     ['显示每轮回复指标', 'showTurnFooter'],
+    ['回复顶部工具明细', 'showTurnTiming'],
   ] as const) {
     const control = f.control(label);
     assert.equal(checked(control), true);
@@ -654,6 +806,146 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
   assert.match(f.root().innerText, /无法刷新配额/);
 });
 
+test('edits telemetry presentation, validates quota appearance inline and resets both settings together', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('遥测与仪表盘');
+  f.reply(EMPTY_QUOTA);
+  await flush();
+  const config = structuredClone(state.config);
+
+  for (const [label, key] of [
+    ['Token 总量', 'tokens'],
+    ['缓存命中率', 'cacheHit'],
+    ['耗时', 'duration'],
+    ['实际模型', 'model'],
+    ['子智能体消耗', 'subagent'],
+  ] as const) {
+    const field = f.control(label, '[role="checkbox"]');
+    assert.equal(checked(field), true);
+    field.click();
+    f.assertRequest('config:patch', { telemetry: { turnFooterFields: { [key]: false } } });
+    config.telemetry.turnFooterFields[key] = false;
+    f.reply(structuredClone(config));
+    await flush();
+    assert.equal(checked(field), false);
+  }
+  f.choose('Token 计数单位', '万 / 亿');
+  f.assertRequest('config:patch', { telemetry: { tokenUnit: 'zh' } });
+  config.telemetry.tokenUnit = 'zh';
+  f.reply(structuredClone(config));
+  f.choose('聊天栏指标配色', '静谧灰');
+  f.assertRequest('config:patch', { telemetry: { indicatorTone: 'muted' } });
+  config.telemetry.indicatorTone = 'muted';
+  f.reply(structuredClone(config));
+  await flush();
+  f.modal.update({ ...state, config });
+  assert.equal(f.choices('Token 计数单位').find(checked)?.textContent, '万 / 亿');
+
+  const card = f.root().querySelector('[data-aether-ui="telemetry-quota-appearance"]');
+  assert.ok(card);
+  const error = card.querySelector('.aether-field-error');
+  assert.ok(error?.hidden);
+  const warning = f.control('预警阈值（%）', 'input');
+  const healthy = f.control('健康阈值（%）', 'input');
+  const color = f.control('健康颜色', 'input');
+  const swatch = card.querySelector('[data-aether-ui="quota-color-preview"]');
+  assert.ok(swatch);
+  const preview = f.preview('quota-palette-preview');
+  const samples = preview.children;
+  const ranges = () => samples.map((sample) => sample.children[0]?.textContent);
+  assert.deepEqual(ranges(), ['健康 ≥75%', '正常 35–74%', '预警 16–34%', '告急 ≤15%']);
+  assert.deepEqual(
+    card
+      .querySelectorAll('[data-aether-ui="quota-color-preview"]')
+      .map(({ style }) => style.background),
+    [
+      'var(--aether-ui-success)',
+      'var(--aether-ui-accent)',
+      'var(--aether-ui-warning)',
+      'var(--aether-ui-danger)',
+    ],
+  );
+  assert.equal(
+    card
+      .querySelectorAll('span')
+      .filter((node) => node.textContent === '默认主题色' && !node.hidden).length,
+    4,
+  );
+  const picker = card.querySelector('[data-aether-ui="quota-color-picker"]');
+  assert.ok(picker);
+  assert.equal((picker as unknown as HTMLInputElement).type, 'color');
+  const openPicker = t.mock.method(picker, 'click');
+  f.click('选择健康颜色');
+  assert.equal(openPicker.mock.callCount(), 1);
+  picker.value = '#123456';
+  picker.dispatchEvent(new Event('input'));
+  assert.equal(color.value, '#123456');
+  assert.match(samples[0]?.style.getPropertyValue('--quota-fill') ?? '', /#123456/);
+  f.click('清空健康颜色，恢复默认主题色');
+  assert.equal(color.value, '');
+  assert.equal(swatch.style.background, 'var(--aether-ui-success)');
+  assert.equal(healthy.value, '75');
+  assert.equal(warning.value, '35');
+  warning.value = '90';
+  warning.dispatchEvent(new Event('input'));
+  assert.deepEqual(ranges(), ['健康 —', '正常 —', '预警 —', '告急 —']);
+  const before = f.requests.length;
+  f.click('保存阈值与色阶');
+  assert.equal(f.requests.length, before);
+  assert.match(error.textContent, /告急 < 预警 < 健康/);
+  healthy.value = '101';
+  f.click('保存阈值与色阶');
+  assert.equal(f.requests.length, before);
+  assert.match(error.textContent, /0 到 100/);
+  healthy.value = '95';
+  healthy.dispatchEvent(new Event('input'));
+  assert.deepEqual(ranges(), ['健康 ≥95%', '正常 90–94%', '预警 16–89%', '告急 ≤15%']);
+  assert.equal(
+    samples[0]?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'),
+    '95',
+  );
+  assert.equal(samples[1]?.querySelector('strong')?.textContent, '94%');
+  color.value = 'red';
+  color.dispatchEvent(new Event('input'));
+  f.click('保存阈值与色阶');
+  assert.equal(f.requests.length, before);
+  assert.match(error.textContent, /#RRGGBB/);
+  assert.equal(f.doc.querySelector('.aether-toast[data-tone="error"]'), null);
+  color.value = '#ABCDEF';
+  color.dispatchEvent(new Event('input'));
+  assert.equal(swatch.style.background, '#abcdef');
+  assert.equal(picker.value, '#abcdef');
+  f.click('保存阈值与色阶');
+  config.telemetry.quotaThresholds = { healthy: 95, warning: 90, critical: 15 };
+  config.telemetry.quotaColors.healthy = '#abcdef';
+  f.assertRequest('config:patch', {
+    telemetry: {
+      quotaThresholds: config.telemetry.quotaThresholds,
+      quotaColors: { healthy: '#abcdef' },
+    },
+  });
+  f.reply(structuredClone(config));
+  await flush();
+  assert.equal(error.hidden, true);
+  assert.equal(color.value, '#abcdef');
+
+  f.click('恢复默认配色与阈值');
+  assert.ok(f.root().querySelector('.aether-popconfirm'));
+  f.click('恢复默认');
+  const { quotaThresholds, quotaColors } = state.config.telemetry;
+  f.assertRequest('config:patch', { telemetry: { quotaThresholds, quotaColors } });
+  f.reply({ ...config, telemetry: { ...config.telemetry, quotaThresholds, quotaColors } });
+  await flush();
+  assert.equal(healthy.value, '75');
+  assert.equal(warning.value, '35');
+  assert.equal(color.value, '');
+  assert.equal(swatch.style.background, 'var(--aether-ui-success)');
+  assert.deepEqual(ranges(), ['健康 ≥75%', '正常 35–74%', '预警 16–34%', '告急 ≤15%']);
+});
+
 test('keeps refreshed quota when the initial status reply arrives late', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -694,6 +986,60 @@ test('patches both session action toggles from the workflow page', async (t) => 
   await flush();
   assert.equal(checked(branch), false);
   assert.equal(checked(edit), false);
+});
+
+test('syncs the project conversation limit and new workflow switches', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('工作流与分组');
+  const limit = '项目默认展示会话数';
+  const selected = () =>
+    f.choices(limit).find((option) => option.getAttribute('aria-selected') === 'true')?.textContent;
+  assert.deepEqual(
+    f.choices(limit).map(({ textContent }) => textContent),
+    ['宿主默认', ...Array.from({ length: 10 }, (_, index) => `${index + 1} 条`), '全部展开'],
+  );
+  assert.equal(selected(), '宿主默认');
+  const workflow = { ...state.config.workflow };
+  for (const [label, value] of [
+    ['7 条', 7],
+    ['全部展开', -1],
+    ['宿主默认', 0],
+  ] as const) {
+    f.choose(limit, label);
+    f.assertRequest('config:patch', { workflow: { sidebarProjectLimit: value } });
+    workflow.sidebarProjectLimit = value;
+    f.reply({ ...state.config, workflow: { ...workflow } });
+    await flush();
+    assert.equal(selected(), label);
+  }
+  const toggles = [
+    ['增强模型选择器（2D 分组卡片 + 思考强度滑块）', 'modelPickerEnhanced'],
+    ['左侧常驻轮次目录', 'turnOutline'],
+    ['窗口标题未读数提醒', 'taskbarUnreadBadge'],
+    ['文件右键菜单与导出 Markdown', 'fileContextMenu'],
+  ] as const;
+  for (const [label, key] of toggles) {
+    const control = f.control(label);
+    assert.equal(checked(control), true);
+    control.click();
+    f.assertRequest('config:patch', { workflow: { [key]: false } });
+    workflow[key] = false;
+    f.reply({ ...state.config, workflow: { ...workflow } });
+    await flush();
+    assert.equal(checked(control), false);
+  }
+  f.modal.update({
+    ...state,
+    config: { ...state.config, workflow: { ...workflow, sidebarProjectLimit: 10 } },
+  });
+  assert.equal(selected(), '10 条');
+  for (const [label] of toggles) assert.equal(checked(f.control(label)), false);
+  f.modal.update(state);
+  assert.equal(selected(), '宿主默认');
+  for (const [label] of toggles) assert.equal(checked(f.control(label)), true);
 });
 
 test('checks Prism availability and imports partitions through the workflow page', async (t) => {
@@ -842,10 +1188,20 @@ test('loads runtime and launcher status and wires launcher management and reset'
     installed: false,
     path: '/Applications/Antigravity (Aether).app',
   };
-  f.reply({ version: '0.1.0', mode: 'dev', connected: true, circuitOpen: true }, runtimeRequest);
+  f.reply(
+    {
+      version: '0.1.0',
+      mode: 'dev',
+      connected: true,
+      circuitOpen: true,
+      bundleHash: 'a12b34c56d78e9f0',
+    },
+    runtimeRequest,
+  );
   f.reply(launcher, launcherRequest);
   await flush();
-  assert.match(f.root().innerText, /版本 0\.1\.0 · 开发模式 · CDP 已连接 · 自动重启已熔断/);
+  assert.match(f.root().innerText, /版本 0\.1\.0 · CDP 已连接 · 自动重启已熔断/);
+  assert.match(f.root().innerText, /热重载与维护开发软链模式 · Bundle a12b34c5/);
   assert.match(f.root().innerText, /尚未创建\/Applications\/Antigravity \(Aether\)\.app/);
 
   assert.equal(f.click('移除启动器').disabled, true);
@@ -913,12 +1269,19 @@ test('loads runtime and launcher status and wires launcher management and reset'
   f.trigger()?.click();
   f.click('系统与启动');
   f.reply(
-    { version: '0.1.0', mode: 'installed', connected: false, circuitOpen: false },
+    {
+      version: '0.1.0',
+      mode: 'installed',
+      connected: false,
+      circuitOpen: false,
+      bundleHash: 'abcdef12',
+    },
     f.requests.at(-2),
   );
   f.reply({ ...launcher, supported: false });
   await flush();
-  assert.match(f.root().innerText, /安装模式 · CDP 未连接 · 自动重启未熔断/);
+  assert.match(f.root().innerText, /CDP 未连接 · 自动重启未熔断/);
+  assert.match(f.root().innerText, /正式安装目录 · Bundle abcdef12/);
   assert.match(f.root().innerText, /仅支持 macOS/);
   assert.equal(f.click('创建启动器').disabled, true);
   assert.equal(f.click('移除启动器').disabled, true);
@@ -936,7 +1299,10 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   const reset = f.requests.at(-1);
   f.assertRequest('config:reset');
   f.modal.unmount();
-  f.reply({ version: '99', mode: 'dev', connected: true, circuitOpen: true }, f.requests[0]);
+  f.reply(
+    { version: '99', mode: 'dev', connected: true, circuitOpen: true, bundleHash: 'abcdef12' },
+    f.requests[0],
+  );
   f.fail(f.requests[1]);
   f.reply(DEFAULT_CONFIG, reset);
   await flush();
@@ -947,6 +1313,39 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   confirm.click();
   assert.equal(f.requests.length, 3);
   assert.doesNotMatch(oldView.innerText, /版本 99|无法读取启动器状态/);
+});
+
+test('maintenance actions use loading buttons with Toast feedback and inline errors', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('系统与启动');
+
+  const reload = f.click('重新加载前端注入');
+  f.assertRequest('runtime:reloadRenderer');
+  assert.equal(reload.getAttribute('data-aether-ui'), 'runtime-maintenance');
+  assert.equal(loading(reload), 'true');
+  f.reply({ reloaded: 2, bundleHash: 'a12b34c5' });
+  await flush();
+  assert.equal(loading(reload), null);
+  f.assertNotice('已请求重新加载 2 个窗口的前端注入。', 'success');
+  reload.click();
+  f.fail();
+  await flush();
+  f.assertNotice('无法重新加载前端注入。', 'error');
+
+  const restart = f.click('重启 Sidecar 服务');
+  f.assertRequest('runtime:restartSidecar');
+  assert.equal(loading(restart), 'true');
+  f.reply({ restarting: true });
+  await flush();
+  assert.equal(loading(restart), null);
+  f.assertNotice('Sidecar 正在重启。', 'info');
+  restart.click();
+  f.reply({ restarting: false });
+  await flush();
+  f.assertNotice('无法重启 Sidecar 服务。', 'error');
 });
 
 test('settings shares the document toast above its scrim and restores background interaction', async (t) => {
@@ -1000,6 +1399,44 @@ test('settings shares the document toast above its scrim and restores background
   assert.equal(alreadyInert.getAttribute('inert'), 'prior');
   assert.equal(f.doc.activeElement, trigger);
   assert.deepEqual(stack.children, [sessionToast]);
+});
+
+test('opening settings preserves the ambient glow and its diagnostic while the chat becomes inert', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  f.window.history.replaceState({}, '', '/c/current');
+  const app = f.doc.createElement('div');
+  app.id = 'root';
+  const conversation = f.doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  app.append(conversation);
+  f.doc.body.append(app);
+  const activity = createActivitySignal(f.document);
+  const backdrop = createAmbientBackdrop(f.document, activity);
+  t.after(() => {
+    backdrop.unmount();
+    activity.dispose();
+  });
+  backdrop.mount(state, { document: f.document } as RendererContext);
+  const glow = f.doc.querySelector('[data-aether-ui="ambient-glow"]');
+  const ripple = f.doc.querySelector('[data-aether-ui="ambient-ripple"]');
+  assert.ok(glow);
+  assert.ok(ripple);
+  f.mount();
+  f.trigger()?.click();
+  assert.ok(f.host());
+  assert.ok(app.hasAttribute('inert'));
+  assert.equal(glow.hasAttribute('inert'), false);
+  assert.equal(ripple.hasAttribute('inert'), false);
+
+  f.mutation({ type: 'attributes', target: app, attributeName: 'inert' });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(activity.getSnapshot().surface, null);
+  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-glow"]'), glow);
+  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-ripple"]'), null);
+  assert.equal(collectUiDiagnostics(f.document, state.config).ambientGlow.mounted, true);
 });
 
 test('external subagent settings discover targets and manage credentials without pre-filling the key', async (t) => {
@@ -1058,18 +1495,72 @@ test('external subagent settings discover targets and manage credentials without
   assert.match(f.root().innerText, /Claude CLI · 不可用/);
   assert.match(f.root().innerText, /原生唤醒 · 可用（Sidecar） · Hook 已配置/);
   assert.match(f.root().innerText, /密钥已保存/);
-  assert.ok(
-    f.choices('已知外部模型').some((option) => option.textContent === 'codex · Codex-Case'),
+  const target = f.control('默认目标', 'input[role="combobox"]');
+  assert.equal(f.root().querySelector('[aria-label="已知外部模型"]'), null);
+  assert.deepEqual(
+    f.choices('默认目标').map(({ textContent }) => textContent),
+    [
+      '自动选择',
+      'Codex CLI 默认模型',
+      'Claude CLI 默认模型',
+      'codex · Codex-Case',
+      'Gateway · Vendor/Model',
+    ],
   );
+  const count = f.requests.length;
+  target.value = 'vendor';
+  target.dispatchEvent(new Event('input'));
+  assert.deepEqual(
+    f.choices('默认目标').map(({ textContent }) => textContent),
+    ['Gateway · Vendor/Model'],
+  );
+  assert.equal(f.requests.length, count);
   const selected = 'gateway::Vendor/Model';
-  f.choose('已知外部模型', 'Gateway · Vendor/Model');
+  f.choose('默认目标', 'Gateway · Vendor/Model');
   f.assertRequest('config:patch', { subagents: { defaultTarget: selected } });
   f.reply({
     ...state.config,
     subagents: { ...state.config.subagents, defaultTarget: selected },
   });
   await flush();
-  assert.equal(f.control('默认目标').value, selected);
+  assert.equal(target.value, selected);
+  target.value = 'invalid';
+  target.dispatchEvent(new Event('input'));
+  target.dispatchEvent(new Event('change'));
+  assert.equal(f.requests.length, count + 1);
+  assert.equal(target.getAttribute('aria-invalid'), 'true');
+  const targetError = f.root().querySelector('#' + target.getAttribute('aria-describedby'));
+  assert.match(targetError?.textContent ?? '', /后端::模型/);
+  target.value = ' claude::Manual-Model ';
+  target.dispatchEvent(new Event('input'));
+  target.dispatchEvent(new Event('change'));
+  const manual = 'claude::Manual-Model';
+  f.assertRequest('config:patch', { subagents: { defaultTarget: manual } });
+  f.reply({ ...state.config, subagents: { ...state.config.subagents, defaultTarget: manual } });
+  await flush();
+  assert.equal(target.value, manual);
+  assert.equal(targetError?.hidden, true);
+  f.click('清空默认目标，恢复自动选择');
+  f.assertRequest('config:patch', { subagents: { defaultTarget: '' } });
+  f.reply(state.config);
+  await flush();
+  assert.equal(target.value, '');
+  f.choose('默认目标', 'Codex CLI 默认模型');
+  f.assertRequest('config:patch', { subagents: { defaultTarget: 'codex::' } });
+  f.fail();
+  await flush();
+  assert.equal(target.value, '');
+  assert.match(targetError?.textContent ?? '', /无法保存/);
+  f.modal.update({
+    ...state,
+    config: { ...state.config, subagents: { ...state.config.subagents, defaultTarget: manual } },
+  });
+  assert.equal(target.value, manual);
+  assert.equal(targetError?.hidden, true);
+  f.choose('默认目标', '自动选择');
+  f.assertRequest('config:patch', { subagents: { defaultTarget: '' } });
+  f.reply(state.config);
+  await flush();
 
   f.choose('默认推理强度', 'xhigh');
   f.assertRequest('config:patch', { subagents: { defaultEffort: 'xhigh' } });
@@ -1224,7 +1715,7 @@ test('external subagent settings discover targets and manage credentials without
   assert.equal(password.value, '');
 });
 
-test('edits visual effects and previews both slider values before saving', async (t) => {
+test('syncs visual effects and previews slider values before saving', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.mount();
@@ -1236,39 +1727,58 @@ test('edits visual effects and previews both slider values before saving', async
 
   const intensity = f.control('背景微光强度');
   const speed = f.control('流光速度');
+  const thickness = f.control('流光边框粗细');
+  const sidebarSpeed = f.control('侧栏流光速度');
+  assert.deepEqual(
+    [thickness.min, thickness.max, thickness.step, thickness.value],
+    ['1', '3', '0.5', '1.5'],
+  );
+  assert.deepEqual(
+    [sidebarSpeed.min, sidebarSpeed.max, sidebarSpeed.step, sidebarSpeed.value],
+    ['0.25', '2', '0.05', '1'],
+  );
   assert.deepEqual(
     [intensity.min, intensity.max, intensity.step, intensity.value],
     ['0', '100', '1', '70'],
   );
   assert.deepEqual([speed.min, speed.max, speed.step, speed.value], ['0.25', '2', '0.05', '1']);
+  const effectsPage = f.root().querySelector('#aether-settings-effects');
+  assert.ok(effectsPage);
   const readouts = () =>
-    f
-      .root()
-      .querySelectorAll('.aether-slider-value')
-      .map(({ textContent }) => textContent);
-  assert.deepEqual(readouts(), ['70', '1.00x']);
+    effectsPage.querySelectorAll('.aether-slider-value').map(({ textContent }) => textContent);
+  assert.deepEqual(readouts(), ['70', '1.00x', '1.5 px', '1.00x', '2.0 px', '1.00x']);
   intensity.value = '100';
   intensity.dispatchEvent(new Event('input'));
   speed.value = '0.25';
   speed.dispatchEvent(new Event('input'));
-  assert.deepEqual(readouts(), ['100', '0.25x']);
+  thickness.value = '2.5';
+  thickness.dispatchEvent(new Event('input'));
+  sidebarSpeed.value = '1.35';
+  sidebarSpeed.dispatchEvent(new Event('input'));
+  assert.deepEqual(readouts(), ['100', '0.25x', '2.5 px', '1.35x', '2.0 px', '1.00x']);
   assert.equal(f.requests.length, requests);
   intensity.change();
   f.assertRequest('config:patch', { effects: { ambientIntensity: 100 } });
   speed.change();
   f.assertRequest('config:patch', { effects: { composerGlowSpeed: 0.25 } });
+  thickness.change();
+  f.assertRequest('config:patch', { effects: { composerGlowThickness: 2.5 } });
+  sidebarSpeed.change();
+  f.assertRequest('config:patch', { effects: { sidebarGlowSpeed: 1.35 } });
 
   for (const [label, key] of [
     ['主页背景微光', 'homeGlow'],
     ['主页字符波纹', 'homeRipple'],
     ['工作输入框流光', 'composerGlow'],
     ['侧栏进行中流光', 'sidebarGlow'],
+    ['流光时隐藏宿主原生转圈', 'sidebarHideNativeSpinner'],
   ]) {
     assert.ok(label && key);
     const control = f.control(label);
     assert.equal(checked(control), true);
     control.click();
     f.assertRequest('config:patch', { effects: { [key]: false } });
+    f.reply({ ...state.config, effects: { ...state.config.effects, [key]: false } });
   }
   for (const [label, key, value, selected, labels] of [
     ['波纹触发模式', 'rippleTrigger', 'click-only', '仅点击显示', ['仅点击显示', '点击和移动显示']],
@@ -1279,6 +1789,13 @@ test('edits visual effects and previews both slider values before saving', async
       'mono',
       '单色',
       ['极光', '钴蓝', '翡翠', '琥珀', '玫瑰', '单色'],
+    ],
+    [
+      '侧栏流光配色',
+      'sidebarGlowColor',
+      'rose',
+      '玫瑰',
+      ['跟随输入框流光', '极光', '钴蓝', '翡翠', '琥珀', '玫瑰', '单色'],
     ],
     [
       '侧栏流光样式',
@@ -1303,6 +1820,7 @@ test('edits visual effects and previews both slider values before saving', async
   assert.equal(checked(move), true);
   f.assertRequest('config:patch', { effects: { rippleTrigger: 'click-and-move' } });
   assert.match(f.root().innerText, /32 px.*180 ms/);
+  await flush();
   f.modal.update({
     ...state,
     config: {
@@ -1311,13 +1829,206 @@ test('edits visual effects and previews both slider values before saving', async
         ...state.config.effects,
         ambientIntensity: 0,
         composerGlowSpeed: 2,
+        composerGlowThickness: 3,
+        sidebarGlowSpeed: 0.5,
+        sidebarGlowColor: 'cobalt',
+        sidebarHideNativeSpinner: true,
         rippleTrigger: 'click-only',
       },
     },
   });
   await flush();
-  assert.deepEqual(readouts(), ['0', '2.00x']);
+  assert.deepEqual(readouts(), ['0', '2.00x', '3.0 px', '0.50x', '2.0 px', '1.00x']);
+  assert.equal(
+    f.choices('侧栏流光配色').find((option) => option.getAttribute('aria-selected') === 'true')
+      ?.textContent,
+    '钴蓝',
+  );
+  assert.equal(checked(f.control('流光时隐藏宿主原生转圈')), true);
   assert.equal(checked(click), true);
+});
+
+test('renders all effect samples with shared palettes, playback modes, and local slider drafts', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('光影与波纹');
+  const ambient = f.preview('ambient-preview');
+  const aurora = f.preview('ambient-glow');
+  const composer = f.preview('preview-composer');
+  const sidebar = f.preview('preview-conversation');
+  const glowCss = f.preview('settings-glow-preview-style');
+  const ambientCss = f.preview('settings-ambient-preview-style');
+  const property = f.doc.querySelector('[data-aether-ui="settings-glow-property"]');
+  assert.equal(property?.textContent, GLOW_ANGLE_PROPERTY_CSS);
+  assert.equal(f.root().querySelector('[data-aether-ui="settings-glow-property"]'), null);
+
+  assert.deepEqual(
+    aurora.children.map((orb) => orb.getAttribute('data-orb')),
+    ['indigo', 'cyan', 'lavender'],
+  );
+  assert.match(ambientCss.textContent, /opacity: 0.7/);
+  const homeGlow = f.control('主页背景微光');
+  const convGlow = f.control('对话页背景微光');
+  assert.equal(checked(convGlow), true);
+  homeGlow.click();
+  assert.match(ambientCss.textContent, /opacity: 0.7/);
+  assert.equal(aurora.hasAttribute('data-drifting'), true);
+  convGlow.click();
+  f.assertRequest('config:patch', { effects: { convGlow: false } });
+  assert.match(ambientCss.textContent, /opacity: 0;/);
+  assert.equal(aurora.hasAttribute('data-drifting'), false);
+  homeGlow.click();
+  assert.match(ambientCss.textContent, /opacity: 0.7/);
+  f.choose('背景预览', '关闭');
+  assert.equal(ambient.hidden, true);
+  f.choose('背景预览', '微光与波纹');
+  assert.equal(ambient.hidden, false);
+
+  const requests = f.requests.length;
+  for (const [label, value] of [
+    ['背景微光强度', '42'],
+    ['流光速度', '2'],
+    ['流光边框粗细', '3'],
+    ['侧栏流光速度', '2'],
+  ]) {
+    assert.ok(label && value);
+    const slider = f.control(label);
+    slider.value = value;
+    slider.dispatchEvent(new Event('input'));
+  }
+  assert.equal(f.requests.length, requests);
+  assert.match(ambientCss.textContent, /opacity: 0.42/);
+  assert.match(glowCss.textContent, /inset:-3px;[\s\S]*padding:3px/);
+  assert.match(glowCss.textContent, /aether-composer-flow 1.8s linear/);
+  assert.match(glowCss.textContent, /aether-sidebar-sweep 1.2s/);
+
+  function assertSidebarAccent(theme: keyof typeof COMPOSER_GLOW_THEMES) {
+    const [light, dark] = COMPOSER_GLOW_THEMES[theme];
+    assert.ok(
+      glowCss.textContent.includes(
+        `[data-aether-sidebar-glow] { --aether-glow-accent:light-dark(${light.split(' ')[0]}, ${dark.split(' ')[0]}); }`,
+      ),
+    );
+  }
+  f.choose('流光配色', '翡翠');
+  assert.equal(composer.getAttribute('data-aether-composer-glow'), 'emerald');
+  assertSidebarAccent('emerald');
+  f.choose('侧栏流光配色', '玫瑰');
+  f.choose('流光配色', '单色');
+  assertSidebarAccent('rose');
+  f.choose('侧栏流光配色', '跟随输入框流光');
+  assertSidebarAccent('mono');
+  f.choose('侧栏流光样式', '外光晕脉冲');
+  assert.equal(sidebar.getAttribute('data-aether-sidebar-style'), 'outer-pulse');
+  assert.match(glowCss.textContent, /aether-glow-breathe 1.05s/);
+
+  const suppression = /sidebar-glow="running"[^\n]+animate-spin[^\n]+\{\s*display:none !important/;
+  assert.ok(sidebar.querySelector('.animate-spin'));
+  assert.match(glowCss.textContent, suppression);
+  f.control('流光时隐藏宿主原生转圈').click();
+  assert.doesNotMatch(glowCss.textContent, suppression);
+  f.control('流光时隐藏宿主原生转圈').click();
+
+  for (const [label, sample, target, attribute] of [
+    ['输入框预览', f.preview('composer-glow-preview'), composer, 'data-aether-glow-state'],
+    ['侧栏预览', f.preview('sidebar-glow-preview'), sidebar, 'data-aether-sidebar-glow'],
+  ] as const) {
+    assert.equal(target.getAttribute(attribute), 'running');
+    f.choose(label, '等待审批');
+    assert.equal(target.getAttribute(attribute), 'approval');
+    assert.equal(sample.hidden, false);
+    assert.match(glowCss.textContent, /light-dark\(#b46b09, #ffc164\)/);
+    f.choose(label, '关闭');
+    assert.equal(sample.hidden, true);
+    assert.equal(sample.hasAttribute('data-paused'), true);
+    f.choose(label, '运行中');
+    assert.equal(sample.hidden, false);
+    assert.equal(target.getAttribute(attribute), 'running');
+  }
+});
+
+test('cancels preview motion on suspension, respects pointer mode, and cleans up on close and unmount', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  const ambient = f.preview('ambient-preview');
+  const aurora = f.preview('ambient-glow');
+  const canvas = f.preview('ambient-preview-ripple');
+  const propertySelector = '[data-aether-ui="settings-glow-property"]';
+  const samples = [ambient, f.preview('composer-glow-preview'), f.preview('sidebar-glow-preview')];
+  const press = () => f.pointer(ambient, 'pointerdown', 80, 40);
+  const assertPaused = () => {
+    for (const sample of samples) assert.equal(sample.hasAttribute('data-paused'), true);
+    assert.equal(aurora.hasAttribute('data-drifting'), false);
+    assert.equal(f.frames.size, 0);
+    press();
+    assert.equal(f.frames.size, 0);
+  };
+
+  assertPaused();
+  const showEffects = () => f.click('光影与波纹');
+  showEffects();
+  f.choose('波纹触发模式', '仅点击显示');
+  f.pointer(ambient, 'pointermove', 80, 40);
+  assert.equal(f.frames.size, 0);
+  press();
+  f.flushFrame(80);
+  assert.ok(canvas.canvasContext.glyphs.length > 0);
+  f.flushFrame(1600);
+  assert.equal(f.frames.size, 0);
+  f.choose('波纹触发模式', '点击和移动显示');
+  f.pointer(ambient, 'pointermove', 80, 40);
+  assert.equal(f.frames.size, 1);
+  f.flushFrame(3200);
+  assert.equal(f.frames.size, 0);
+  f.pointer(ambient, 'pointermove', 100, 40);
+  assert.equal(f.frames.size, 0);
+  f.pointer(ambient, 'pointermove', 112, 40);
+  assert.equal(f.frames.size, 1);
+  f.choose('背景预览', '关闭');
+  assert.equal(f.frames.size, 0);
+  f.choose('背景预览', '微光与波纹');
+
+  for (const [suspend, resume] of [
+    [() => f.click('常规与汉化'), showEffects],
+    [() => f.setFocus(false), () => f.setFocus(true)],
+    [() => f.setHidden(true), () => f.setHidden(false)],
+    [() => f.setReducedMotion(true), () => f.setReducedMotion(false)],
+  ] as const) {
+    for (const sample of samples) assert.equal(sample.hasAttribute('data-paused'), false);
+    assert.equal(aurora.hasAttribute('data-drifting'), true);
+    press();
+    assert.equal(f.frames.size, 1);
+    suspend();
+    assertPaused();
+    resume();
+    assert.equal(f.frames.size, 0);
+  }
+  f.control('主页字符波纹').click();
+  press();
+  assert.equal(f.frames.size, 0);
+  f.control('主页字符波纹').click();
+  press();
+  assert.equal(f.frames.size, 1);
+  f.click('关闭设置');
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.doc.querySelector(propertySelector), null);
+  assert.equal(f.host(), null);
+  press();
+  assert.equal(f.frames.size, 0);
+
+  f.trigger()?.click();
+  showEffects();
+  assert.equal(f.doc.querySelectorAll(propertySelector).length, 1);
+  f.pointer(f.preview('ambient-preview'), 'pointerdown', 80, 40);
+  assert.equal(f.frames.size, 1);
+  f.modal.unmount();
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.doc.querySelector(propertySelector), null);
+  assert.equal(f.host(), null);
 });
 
 test('edits pixel mascot settings and previews active mascots', async (t) => {
@@ -1347,14 +2058,15 @@ test('edits pixel mascot settings and previews active mascots', async (t) => {
   const labels = (label: string) => f.choices(label).map(({ textContent }) => textContent);
   assert.deepEqual(labels('桌宠显示模式'), ['关闭', '单宠', '双宠']);
   for (const picker of ['主桌宠', '副桌宠']) {
-    assert.deepEqual(labels(picker), ['螃蟹', '小猫', '小鲸鱼', '白龙']);
+    assert.equal(labels(picker).length, 12);
+    assert.deepEqual(labels(picker), Object.values(MASCOT_LABELS));
   }
   const preview = () =>
     panel?.querySelectorAll('canvas').map((canvas) => {
       assert.ok(canvas.canvasContext.marks > 0);
       assert.equal(canvas.height, 16);
       assert.ok(canvas.width >= 16 && canvas.width <= 20);
-      return canvas.getAttribute('aria-label');
+      return canvas.parentNode?.getAttribute('aria-label');
     });
   assert.equal(f.choices('桌宠显示模式').find(checked)?.textContent, '单宠');
   assert.equal(secondary.disabled, true);
@@ -1383,6 +2095,24 @@ test('edits pixel mascot settings and previews active mascots', async (t) => {
   await flush();
   assert.equal(checked(interactive), false);
 
+  assert.deepEqual(labels('桌宠尺寸'), ['自动', '紧凑', '标准']);
+  assert.equal(f.choices('桌宠尺寸').find(checked)?.textContent, '自动');
+  f.choose('桌宠尺寸', '紧凑');
+  f.assertRequest('config:patch', { mascot: { scale: 'compact' } });
+  mascot = { ...mascot, scale: 'compact' };
+  f.reply({ ...state.config, mascot });
+  await flush();
+  assert.equal(f.choices('桌宠尺寸').find(checked)?.textContent, '紧凑');
+
+  const patrol = f.control('自主巡逻漫步');
+  assert.equal(checked(patrol), true);
+  patrol.click();
+  f.assertRequest('config:patch', { mascot: { patrol: false } });
+  mascot = { ...mascot, patrol: false };
+  f.reply({ ...state.config, mascot });
+  await flush();
+  assert.equal(checked(patrol), false);
+
   f.modal.update({ ...state, config: { ...state.config, mascot: { ...mascot, mode: 'dual' } } });
   assert.equal(secondary.disabled, false);
   assert.deepEqual(preview(), ['小鲸鱼', '白龙']);
@@ -1391,4 +2121,238 @@ test('edits pixel mascot settings and previews active mascots', async (t) => {
   assert.equal(resets, 1);
   assert.equal(storage.get('unrelated'), 'keep');
   assert.equal(f.requests.length, requests);
+});
+
+test('refreshes local mascot pack choices, availability, previews, and status', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('像素桌宠');
+  const picker = f.control('主桌宠');
+  const status = f.preview('mascot-pack-status');
+  const errors = f.preview('mascot-pack-errors');
+  const format = f.preview('mascot-pack-format');
+  const pack: MascotPacksSnapshot['packs'][number] = {
+    id: 'cloud',
+    manifest: { name: '云朵', kind: 'gif', states: { idle: 'idle.gif' } },
+    assets: { 'idle.gif': 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=' },
+  };
+  assert.equal(format.localName, 'details');
+  const examples = format.querySelectorAll('pre');
+  assert.deepEqual(
+    examples.map((example) => validateMascotManifest(JSON.parse(example.textContent))?.kind),
+    ['spritesheet', 'gif'],
+  );
+  const mascots = { dir: '/data/mascots', packs: [pack], errors: ['damaged: manifest.json 无效'] };
+  const config: RendererState['config'] = {
+    ...state.config,
+    mascot: { ...state.config.mascot, primary: 'custom:cloud' },
+  };
+  const labels = (label: string) => f.choices(label).map(({ textContent }) => textContent);
+  f.modal.update({ ...state, mascots });
+  assert.equal(status.textContent, '已加载 1 个自定义精灵包');
+  assert.deepEqual(
+    errors.querySelectorAll('li').map(({ textContent }) => textContent),
+    mascots.errors,
+  );
+  assert.equal(labels('主桌宠').at(-1), '自定义 · 云朵');
+  assert.equal(labels('副桌宠').at(-1), '自定义 · 云朵');
+
+  f.choose('主桌宠', '自定义 · 云朵');
+  f.assertRequest('config:patch', { mascot: { primary: 'custom:cloud' } });
+  f.reply(config);
+  f.modal.update({ ...state, mascots, config });
+  await flush();
+  assert.equal(f.preview('mascot-visual').getAttribute('aria-label'), '云朵');
+  assert.ok(f.preview('mascot-visual').querySelector('img'));
+
+  const renamed = {
+    ...mascots,
+    packs: [{ ...pack, manifest: { ...pack.manifest, name: '雨云' } }],
+  };
+  f.modal.update({ ...state, mascots: renamed, config });
+  assert.equal(picker.innerText, '自定义 · 雨云');
+  assert.equal(f.preview('mascot-visual').getAttribute('aria-label'), '雨云');
+  f.modal.update({ ...state, mascots: { ...mascots, packs: [], errors: [] }, config });
+  assert.equal(status.textContent, '已加载 0 个自定义精灵包');
+  assert.equal(errors.hidden, true);
+  assert.equal(picker.innerText, '自定义 · cloud（未加载）');
+  assert.equal(labels('副桌宠').length, 12);
+  assert.equal(f.preview('mascot-visual').getAttribute('aria-label'), '螃蟹');
+  f.modal.update({ ...state, mascots, config });
+  assert.equal(picker.innerText, '自定义 · 云朵');
+
+  const open = f.click('打开桌宠目录');
+  f.assertRequest('assets:open', { target: 'mascotsDir', action: 'open' });
+  assert.equal(loading(open), 'true');
+  f.reply(null);
+  await flush();
+  assert.notEqual(loading(open), 'true');
+});
+
+test('animates mascot previews only on the active settings page', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  assert.equal(f.frames.size, 0);
+  f.click('像素桌宠');
+  assert.equal(f.frames.size, 1);
+  const canvas = f.preview('mascot-canvas');
+  const initial = canvas.canvasContext.marks;
+  f.flushFrame(20);
+  f.flushFrame(1000);
+  assert.ok(canvas.canvasContext.marks > initial);
+  assert.equal(f.frames.size, 1);
+  for (const [stop, resume] of [
+    [() => f.setFocus(false), () => f.setFocus(true)],
+    [() => f.setHidden(true), () => f.setHidden(false)],
+    [() => f.setReducedMotion(true), () => f.setReducedMotion(false)],
+  ] as const) {
+    stop();
+    assert.equal(f.frames.size, 0);
+    assert.ok(f.preview('mascot-canvas').canvasContext.marks > 0);
+    resume();
+    assert.equal(f.frames.size, 1);
+  }
+  f.click('常规与汉化');
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.preview('mascot-preview').children.length, 0);
+  f.click('像素桌宠');
+  assert.equal(f.frames.size, 1);
+  f.click('关闭设置');
+  assert.equal(f.frames.size, 0);
+  assert.equal(f.host(), null);
+});
+
+test('copies a structural UI snapshot and reports clipboard results inline', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const conversation = f.doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  conversation.setAttribute('data-conversation-id', 'private-chat-id');
+  conversation.textContent = 'private chat text /Users/private/file.ts';
+  const glow = f.doc.createElement('div');
+  glow.setAttribute('data-aether-ui', 'ambient-glow');
+  glow.setAttribute('data-theme', 'light');
+  glow.style.opacity = '0.6';
+  glow.rect = { left: 180, top: 20, right: 400, bottom: 320, width: 220, height: 300 };
+  f.doc.body.append(conversation, glow);
+  const copies: string[] = [];
+  Object.assign(f.window.navigator, {
+    clipboard: { writeText: async (value: string) => void copies.push(value) },
+  });
+  f.mount();
+  f.trigger()?.click();
+  f.click('系统与启动');
+  const copy = f.click('复制界面诊断');
+  assert.equal(copy.getAttribute('data-aether-ui'), 'runtime-maintenance');
+  assert.equal(loading(copy), 'true');
+  await flush();
+  assert.equal(loading(copy), null);
+  const payload = copies[0];
+  assert.ok(payload);
+  assert.doesNotMatch(payload, /private|file\.ts|custom\.css/);
+  const summary = JSON.parse(payload) as {
+    flags: { convGlow: boolean; fileContextMenu: boolean };
+    effectSurface: unknown;
+    ambientGlow: unknown;
+    recentContextEvents: unknown[];
+  };
+  assert.equal(summary.flags.convGlow, true);
+  assert.equal(summary.flags.fileContextMenu, state.config.workflow.fileContextMenu);
+  assert.deepEqual(summary.effectSurface, {
+    found: true,
+    isHome: false,
+    hasConversationId: true,
+    tag: 'main',
+    testid: 'conversation-view',
+    rect: { w: 400, h: 300 },
+  });
+  assert.deepEqual(summary.ambientGlow, {
+    mounted: true,
+    theme: 'light',
+    opacity: 0.6,
+    rect: { l: 180, t: 20, w: 220, h: 300 },
+  });
+  assert.deepEqual(summary.recentContextEvents, []);
+  const status = f.root().querySelector('.aether-settings-status');
+  assert.equal(status?.textContent, '已复制界面诊断摘要（不含聊天内容与路径）。');
+  assert.equal(status?.getAttribute('data-tone'), 'success');
+
+  Object.assign(f.window.navigator, {
+    clipboard: {
+      writeText: async () => {
+        throw new Error('private clipboard failure');
+      },
+    },
+  });
+  copy.click();
+  await flush();
+  f.assertNotice('无法复制界面诊断摘要。', 'error');
+  assert.equal(loading(copy), null);
+});
+
+test('offers a smooth caret card with an editable preview and validates optional colors inline', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('光影与波纹');
+  assert.equal(f.root().querySelector('.aether-settings-caret-heading')?.textContent, '平滑光标');
+  const editor = f.control('平滑光标预览', 'textarea');
+  assert.equal(editor.hasAttribute('data-aether-smooth-caret-preview'), true);
+  assert.ok(editor.value.includes('\n'));
+
+  const width = f.control('光标宽度');
+  const damping = f.control('阻尼手感倍率');
+  assert.deepEqual([width.min, width.max, width.step, width.value], ['1.5', '4', '0.5', '2']);
+  assert.deepEqual(
+    [damping.min, damping.max, damping.step, damping.value],
+    ['0.5', '2', '0.05', '1'],
+  );
+  const initial = f.requests.length;
+  damping.value = '1.35';
+  damping.dispatchEvent(new Event('input'));
+  assert.equal(f.requests.length, initial);
+  damping.change();
+  f.assertRequest('config:patch', { effects: { smoothCaretDamping: 1.35 } });
+  f.reply({ ...state.config, effects: { ...state.config.effects, smoothCaretDamping: 1.35 } });
+
+  for (const [label, key] of [
+    ['阻尼弹簧平滑光标', 'smoothCaret'],
+    ['微光拖尾', 'smoothCaretTrail'],
+  ] as const) {
+    const toggle = f.control(label);
+    assert.equal(checked(toggle), true);
+    toggle.click();
+    f.assertRequest('config:patch', { effects: { [key]: false } });
+    f.reply({ ...state.config, effects: { ...state.config.effects, [key]: false } });
+  }
+
+  const input = f.control('自定义光标颜色');
+  const error = f.preview('caret-color-error');
+  const swatch = f.preview('caret-color-swatch');
+  const before = f.requests.length;
+  input.value = '#123';
+  input.dispatchEvent(new Event('input'));
+  assert.equal(f.requests.length, before);
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.equal(input.getAttribute('aria-describedby'), error.id);
+  assert.equal(error.hidden, false);
+  input.value = '#123ABC';
+  input.dispatchEvent(new Event('input'));
+  f.assertRequest('config:patch', { effects: { smoothCaretColor: '#123abc' } });
+  assert.equal(swatch.style.background, '#123abc');
+  assert.equal(error.hidden, true);
+  f.reply({ ...state.config, effects: { ...state.config.effects, smoothCaretColor: '#123abc' } });
+  await until(() => input.value === '#123abc');
+
+  input.value = '';
+  input.dispatchEvent(new Event('input'));
+  f.assertRequest('config:patch', { effects: { smoothCaretColor: '' } });
+  assert.equal(swatch.style.background, 'var(--aether-ui-accent)');
+  assert.equal(input.getAttribute('aria-invalid'), null);
+  f.reply(state.config);
 });
