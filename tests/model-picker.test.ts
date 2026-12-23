@@ -437,13 +437,35 @@ test('matches shared quota labels by clause and recognizes family aliases', () =
   }
 });
 
+test('uses a borderless composer trigger with hover feedback and a keyboard focus ring', () => {
+  const f = fixture();
+  const css = f.ui('style')?.textContent ?? '';
+  assert.match(
+    css,
+    /\[data-aether-model-trigger="c3"\] \{[^}]*padding: 3px 6px[^}]*border: 0 !important;[^}]*background: transparent !important;/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-model-trigger="c3"\]:hover \{[^}]*border: 0 !important;[^}]*6%, transparent/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-model-trigger="c3"\]\[data-aether-model-trigger-open="true"\] \{[^}]*border: 0 !important;/,
+  );
+  assert.match(css, /\[data-aether-model-trigger="c3"\]:focus-visible \{[^}]*outline: 2px solid/);
+});
+
 test('uses full-width model rows, compact search focus, and an inline effort badge', () => {
   const f = fixture();
   const css = f.ui('style')?.textContent ?? '';
   assert.match(css, /button\[data-model-card\] \{[^}]*display: flex;[^}]*inline-size: 100%/);
   assert.match(css, /\.aether-button-label \{[^}]*justify-content: flex-start/);
   assert.match(css, /"model-picker-card"\] \{[^}]*flex: 1;[^}]*inline-size: 100%/);
-  assert.match(css, /"model-picker-quota"\] \{[^}]*margin-inline-start: auto/);
+  assert.match(
+    css,
+    /"model-picker-family-quota-value"\] \{[^}]*font-variant-numeric: tabular-nums/,
+  );
+  assert.match(css, /"model-picker-effort"\] \{[^}]*grid-template-columns: auto minmax\(0, 1fr\);/);
   assert.match(css, /button\[data-model-card\]\[aria-pressed="true"\][^{]*\{[^}]*12%, transparent/);
   assert.match(css, /"model-picker-search"\] \.aether-input \{[^}]*box-shadow: none/);
   assert.match(
@@ -452,15 +474,30 @@ test('uses full-width model rows, compact search focus, and an inline effort bad
   );
   assert.match(
     css,
-    /"model-picker-effort-badge"\] \{[^}]*display: inline-flex;[^}]*white-space: nowrap/,
+    /"model-picker-effort-badge"\] \{[^}]*display: inline-flex;[^}]*white-space: nowrap;[^}]*font-size: inherit;/,
   );
   assert.match(
     css,
     /"model-picker-trigger-view"\] \{[^}]*display: inline-flex;[^}]*font-size: 12px/,
   );
-  assert.match(css, /\.aether-slider-fill \{[^}]*transition: inline-size 220ms/);
+  assert.match(css, /"model-picker-trigger-name"\] \{(?![^}]*font-size:)[^}]*\}/);
+  assert.doesNotMatch(css, /"model-picker-effort"\] \.aether-slider-fill \{[^}]*transition:/);
+  assert.match(
+    css,
+    /\.aether-slider\[data-animated="true"\] \.aether-slider-fill \{[^}]*transition: inline-size 220ms/,
+  );
   assert.match(css, /\.aether-slider-thumb \{[^}]*inline-size: 13px;[^}]*block-size: 13px/);
-  assert.match(css, /\.aether-slider-thumb \{[^}]*transition: inset-inline-start 220ms/);
+  assert.doesNotMatch(css, /"model-picker-effort"\] \.aether-slider-thumb \{[^}]*220ms/);
+  assert.match(
+    css,
+    /\.aether-slider\[data-animated="true"\] \.aether-slider-thumb \{[^}]*transition: inset-inline-start 220ms/,
+  );
+  assert.match(
+    css,
+    /\.aether-slider\[data-dragging="true"\] \.aether-slider-fill,[^}]*\.aether-slider\[data-dragging="true"\] \.aether-slider-thumb \{[^}]*transition-duration: 0ms/,
+  );
+  assert.match(css, /"model-picker-ticks"\] \{[^}]*repeat\(7, minmax\(max-content, 1fr\)\)/);
+  assert.match(css, /"model-picker-ticks"\] \.aether-button \{[^}]*white-space: nowrap/);
   f.picker.unmount();
 });
 
@@ -564,11 +601,266 @@ test('discovers the composer trigger, controlled list, labels and option states'
   f.picker.unmount();
 });
 
-test('renders quota columns, applies exact native variants, and remembers preferred effort across models', async () => {
+test('refreshes cached effort availability only when committing an effort change', async (t) => {
+  const f = fixture({ modelLabels: ['Claude Sonnet 4.6', 'Gemini 3 Pro'] });
+  t.after(() => f.picker.unmount());
+  const selected = f.menu.children[1];
+  assert.ok(selected);
+  selected.setAttribute('aria-haspopup', 'menu');
+  class HostKey extends Event {
+    readonly key: string;
+    constructor(type: string, init: KeyboardEventInit) {
+      super(type, init);
+      this.key = init.key ?? '';
+    }
+  }
+  Object.assign(f.window, { KeyboardEvent: HostKey });
+  const focus = t.mock.method(selected, 'focus');
+  let probes = 0;
+  selected.addEventListener('mouseover', () => probes++);
+
+  const submenu = f.doc.createElement('div');
+  submenu.setAttribute('role', 'menu');
+  function showEffortMenu(levels: string[], active: string) {
+    submenu.replaceChildren();
+    for (const level of levels) {
+      const item = f.doc.createElement('div');
+      item.setAttribute('role', 'menuitem');
+      item.setAttribute('aria-checked', String(level === active));
+      item.textContent = level;
+      submenu.append(item);
+    }
+    f.doc.body.append(submenu);
+  }
+
+  f.clickTrigger();
+  await until(() => probes === 1);
+  assert.equal(f.ui(''), null);
+  showEffortMenu(['Low', 'Medium', 'High'], 'High');
+  await until(() => Boolean(f.ui('')));
+  submenu.remove();
+  f.clickTrigger();
+  assert.equal(f.ui(''), null);
+
+  assert.equal(f.clickTrigger().defaultPrevented, true);
+  const panel = f.ui('');
+  assert.ok(panel);
+  const input = f.ui('search')?.querySelector('input');
+  assert.ok(input);
+  assert.equal(f.doc.activeElement, input);
+  assert.equal(f.menu.isConnected, false);
+  assert.equal(probes, 1);
+  const tick = (label: string) =>
+    f
+      .ui('ticks')
+      ?.querySelectorAll('button')
+      .find((button) => button.innerText === label);
+  assert.equal(tick('Low')?.disabled, false);
+  assert.equal(tick('Max')?.disabled, true);
+
+  selected.addEventListener('mouseover', () => {
+    showEffortMenu(['Medium', 'High', 'Max'], 'Medium');
+    submenu.children[1]?.addEventListener('click', () => {
+      submenu.remove();
+      f.setOpen(false);
+    });
+  });
+  tick('Low')?.click();
+  await until(() => tick('Max')?.disabled === false);
+  assert.equal(probes, 2);
+  assert.equal(f.ui(''), panel);
+  assert.equal(tick('Low')?.disabled, true);
+  assert.equal(tick('Medium')?.getAttribute('aria-pressed'), 'true');
+  assert.equal(f.doc.activeElement, input);
+  assert.equal(focus.mock.callCount(), 0);
+
+  f.clickTrigger();
+  assert.equal(f.clickTrigger().defaultPrevented, true);
+  assert.equal(tick('Max')?.disabled, false);
+  assert.equal(tick('Medium')?.getAttribute('aria-pressed'), 'true');
+  assert.equal(probes, 2);
+});
+
+test('opens from cache synchronously and applies ticks and slider on the current model', async (t) => {
+  const f = fixture({ modelLabels: ['Claude Sonnet 4.6', 'Gemini 3 Pro'], reopen: 'plain' });
+  t.after(() => f.picker.unmount());
+  const model = f.menu.children[1];
+  assert.ok(model);
+  model.setAttribute('aria-haspopup', 'menu');
+  class HostKey extends Event {
+    readonly key: string;
+    constructor(type: string, init: KeyboardEventInit) {
+      super(type, init);
+      this.key = init.key ?? '';
+    }
+  }
+  Object.assign(f.window, { KeyboardEvent: HostKey });
+  const submenu = f.doc.createElement('div');
+  submenu.setAttribute('role', 'menu');
+  const low = f.doc.createElement('div');
+  const high = f.doc.createElement('div');
+  for (const [item, label] of [
+    [low, 'Low'],
+    [high, 'High'],
+  ] as const) {
+    item.setAttribute('role', 'menuitem');
+    item.setAttribute('aria-checked', String(item === high));
+    item.textContent = label;
+    submenu.append(item);
+  }
+  const nativeOpen = t.mock.method(f.trigger, 'click');
+  let probes = 0;
+  let keyboardOpens = 0;
+  let activations = 0;
+  model.addEventListener('mouseover', () => {
+    if (++probes === 1) f.doc.body.append(submenu);
+  });
+  model.addEventListener('keydown', (event) => {
+    if (!(event instanceof HostKey) || event.key !== 'ArrowRight') return;
+    keyboardOpens++;
+    f.doc.body.append(submenu);
+  });
+  low.addEventListener('click', () => {
+    activations++;
+    low.setAttribute('aria-checked', 'true');
+    high.setAttribute('aria-checked', 'false');
+    submenu.remove();
+    // The host leaves the parent menu open after selecting an item.
+  });
+  high.addEventListener('click', () => {
+    activations++;
+    high.setAttribute('aria-checked', 'true');
+    low.setAttribute('aria-checked', 'false');
+    submenu.remove();
+  });
+  const tick = (label: string) =>
+    f
+      .ui('ticks')
+      ?.querySelectorAll('button')
+      .find((button) => button.innerText === label);
+
+  await f.open();
+  assert.equal(tick('High')?.getAttribute('aria-pressed'), 'true');
+  submenu.remove();
+  f.clickTrigger();
+  const pointer = Object.assign(new Event('pointerdown', { cancelable: true }), { button: 0 });
+  Object.defineProperty(pointer, 'target', { value: f.trigger });
+  f.doc.dispatchEvent(pointer);
+  assert.equal(pointer.defaultPrevented, true);
+  assert.equal(f.clickTrigger().defaultPrevented, true);
+  const panel = f.ui('');
+  const input = f.ui('search')?.querySelector('input');
+  assert.ok(panel && input);
+  assert.equal(f.doc.activeElement, input);
+  assert.equal(nativeOpen.mock.callCount(), 1);
+  assert.equal(probes, 1);
+  assert.equal(f.menu.isConnected, false);
+  assert.equal(submenu.isConnected, false);
+
+  const lowTick = tick('Low');
+  assert.ok(lowTick);
+  assert.equal(lowTick.disabled, false);
+  lowTick.click();
+  await until(() => activations === 1);
+  assert.equal(nativeOpen.mock.callCount(), 2);
+  assert.equal(probes, 2);
+  assert.equal(keyboardOpens, 1);
+  assert.equal(low.getAttribute('aria-checked'), 'true');
+  assert.deepEqual(f.chosen, []);
+  assert.equal(f.ui('effort-badge')?.textContent, 'Low');
+  assert.equal(f.ui(''), panel);
+  assert.equal(f.menu.isConnected, false);
+  assert.equal(f.doc.activeElement, input);
+
+  f.clickTrigger();
+  assert.equal(f.clickTrigger().defaultPrevented, true);
+  assert.equal(nativeOpen.mock.callCount(), 2);
+  assert.equal(tick('Low')?.getAttribute('aria-pressed'), 'true');
+  const range = f.ui('effort')?.querySelector('.aether-slider-range');
+  assert.ok(range);
+  range.value = '4';
+  range.dispatchEvent(new Event('input'));
+  await until(() => activations === 2);
+  assert.equal(nativeOpen.mock.callCount(), 3);
+  assert.equal(f.ui('effort-badge')?.textContent, 'High');
+  assert.equal(tick('High')?.getAttribute('aria-pressed'), 'true');
+  assert.equal(f.menu.isConnected, false);
+
+  f.clickTrigger();
+  assert.equal(f.clickTrigger().defaultPrevented, true);
+  assert.equal(nativeOpen.mock.callCount(), 3);
+  assert.equal(tick('High')?.getAttribute('aria-pressed'), 'true');
+});
+
+test('shows each family’s available quota windows and applies configured colors and thresholds', async () => {
+  const f = fixture();
+  const state = {
+    ...f.state,
+    config: DEFAULT_CONFIG,
+    quota: {
+      ...quota,
+      groups: [
+        ...quota.groups,
+        {
+          id: 'anthropic',
+          label: 'Anthropic',
+          buckets: [{ window: 'weekly', remainingFraction: 0.76, resetAt: null }],
+        },
+        {
+          id: 'openai',
+          label: 'OpenAI',
+          buckets: [{ window: '5h', remainingFraction: 0, resetAt: null }],
+        },
+      ] satisfies typeof quota.groups,
+    },
+  };
+  f.picker.update(state);
+  await f.open();
+  const heading = (family: string) =>
+    f.doc
+      .querySelector(`[data-family="${family}"]`)
+      ?.querySelector('[data-aether-ui="model-picker-family-title"]');
+  const value = (window: string) =>
+    heading('gemini')
+      ?.querySelector(`[data-window="${window}"]`)
+      ?.querySelector('[data-aether-ui="model-picker-family-quota-value"]');
+  const color = (window: string) => value(window)?.style.getPropertyValue('--picker-quota-text');
+  assert.equal(heading('gemini')?.innerText, 'Gemini 5h 42% 周 5%');
+  assert.equal(heading('claude')?.innerText, 'Claude 周 76%');
+  assert.equal(heading('gpt')?.innerText, 'GPT 5h 0%');
+  assert.equal(heading('other')?.innerText, '其他');
+  assert.equal(f.ui('family-count'), null);
+  for (const card of f.doc.querySelectorAll('[data-model-card]')) {
+    assert.equal(card.querySelector('[data-aether-ui="model-picker-quota"]'), null);
+  }
+  assert.equal(value('5h')?.getAttribute('data-tone'), 'normal');
+  assert.equal(color('5h'), 'var(--aether-ui-accent)');
+  assert.equal(value('weekly')?.getAttribute('data-tone'), 'critical');
+  assert.equal(color('weekly'), 'var(--aether-ui-danger)');
+
+  f.picker.update({ ...state, config: f.state.config });
+  assert.equal(value('5h')?.getAttribute('data-tone'), 'warning');
+  assert.equal(color('5h'), 'color-mix(in srgb, #123abc 40%, light-dark(#171717, #f7f7f7))');
+  assert.equal(color('weekly'), 'var(--aether-ui-danger)');
+
+  const search = f.ui('search')?.querySelector('input');
+  assert.ok(search);
+  search.value = 'flash';
+  search.dispatchEvent(new Event('input'));
+  assert.equal(f.doc.querySelectorAll('[data-model-card]').length, 1);
+  assert.equal(heading('gemini')?.innerText, 'Gemini 5h 42% 周 5%');
+  f.picker.unmount();
+});
+
+test('applies exact native variants and remembers preferred effort across models', async () => {
   const f = fixture();
   assert.equal(f.ui('effort-badge')?.textContent, 'High');
   assert.equal(f.ui('trigger-name')?.textContent, 'Gemini 3 Pro');
   await f.open();
+  const slider = f.ui('')?.querySelector('.aether-slider');
+  assert.ok(slider);
+  assert.equal(slider.querySelector('.aether-slider-range')?.value, '4');
+  assert.equal(slider.hasAttribute('data-animated'), false);
   assert.equal(f.menu.hasAttribute(hiddenMenu), true);
   assert.deepEqual(
     f
@@ -577,8 +869,6 @@ test('renders quota columns, applies exact native variants, and remembers prefer
       .map((node) => node.getAttribute('data-family')),
     ['gemini', 'claude', 'gpt', 'other'],
   );
-  assert.equal(f.ui('quota')?.textContent, '42%');
-  assert.ok(f.ui('quota-dot'));
   assert.equal(f.composer.textContent?.includes('%'), false);
   assert.doesNotMatch(f.ui('')?.textContent ?? '', /高推理|极速|长上下文|深度思考/);
   assert.equal(f.ui('')?.querySelector('.aether-slider-value'), null);
@@ -588,19 +878,11 @@ test('renders quota columns, applies exact native variants, and remembers prefer
       .ui('ticks')
       ?.querySelectorAll('button')
       .map((node) => node.innerText),
-    ['Auto', 'Off', 'Low', 'Med', 'High', 'XHigh', 'Max'],
+    ['Auto', 'Off', 'Low', 'Medium', 'High', 'XHigh', 'Max'],
   );
-  assert.equal(f.ui('quota')?.getAttribute('data-tone'), 'warning');
-  assert.equal(f.ui('quota')?.style.getPropertyValue('--picker-quota-color'), '#123abc');
-  f.picker.update({
-    ...f.state,
-    config: {
-      ...f.state.config,
-      telemetry: { ...f.state.config.telemetry, indicatorTone: 'muted' },
-    },
-  });
-  assert.equal(f.ui('quota')?.getAttribute('data-tone'), 'muted');
+  assert.equal(slider.hasAttribute('data-animated'), false);
   f.click('Gemini 3 Flash');
+  assert.equal(slider.getAttribute('data-animated'), 'true');
   await until(() => f.chosen.length === 1);
   assert.deepEqual(f.chosen, ['Gemini 3 Flash (Low)']);
   assert.match(f.ui('status')?.textContent ?? '', /不支持 High，已自动对齐为 Low/);
@@ -620,9 +902,16 @@ test('switches among all four Helium efforts under one New model row', async () 
   assert.equal(f.ui('')?.querySelectorAll('[data-model-card]').length, 1);
   assert.equal(f.ui('model-name')?.textContent, 'Gemini Helium');
   assert.equal(f.ui('new')?.textContent, 'New');
-  assert.equal(f.ui('effort-badge')?.textContent, 'Med');
-  for (const [index, label] of ['Low', 'High', 'XHigh', 'Med'].entries()) {
+  assert.equal(f.ui('effort-badge')?.textContent, 'Medium');
+  const slider = f.ui('')?.querySelector('.aether-slider');
+  assert.ok(slider);
+  assert.equal(slider.querySelector('.aether-slider-range')?.value, '3');
+  assert.equal(slider.hasAttribute('data-animated'), false);
+  f.click('Medium');
+  assert.equal(slider.hasAttribute('data-animated'), false);
+  for (const [index, label] of ['Low', 'High', 'XHigh', 'Medium'].entries()) {
     f.click(label);
+    assert.equal(slider.getAttribute('data-animated'), 'true');
     await until(() => f.chosen.length === index + 1);
     assert.equal(f.ui('effort-badge')?.textContent, label);
   }
@@ -706,10 +995,17 @@ for (const reopen of ['plain', 'menu', 'listbox', 'keyboard'] as const) {
 test('slider applies variants and a separate host effort control', async () => {
   const f = fixture();
   await f.open();
-  const slider = f.ui('')?.querySelector('.aether-slider-range');
+  const slider = f.ui('')?.querySelector('.aether-slider');
   assert.ok(slider);
-  slider.value = '2';
-  slider.dispatchEvent(new Event('input'));
+  const range = slider.querySelector('.aether-slider-range');
+  assert.ok(range);
+  range.value = '5';
+  range.dispatchEvent(new Event('input'));
+  assert.equal(range.value, '4');
+  assert.equal(slider.hasAttribute('data-animated'), false);
+  range.value = '2';
+  range.dispatchEvent(new Event('input'));
+  assert.equal(slider.getAttribute('data-animated'), 'true');
   await until(() => f.chosen.length === 1);
   assert.equal(f.chosen[0], 'Gemini 3 Pro (Low)');
   assert.equal(f.ui('effort-badge')?.textContent, 'Low');
@@ -788,49 +1084,37 @@ test('Shift+Click bypasses one open without changing the persisted mode', async 
   assert.ok(f.menu.isConnected);
   assert.equal(f.menu.hasAttribute(hiddenMenu), false);
   await f.open();
+  assert.equal(f.clickTrigger(true).defaultPrevented, true);
+  assert.equal(f.ui(''), null);
+  await until(() => f.menu.isConnected);
+  assert.equal(f.menu.hasAttribute(hiddenMenu), false);
   assert.deepEqual(f.patches, []);
   assert.equal(f.ui('switch-aether'), null);
   f.picker.unmount();
 });
 
-test('persists native mode, tracks native menu visibility, then persists and opens Aether mode', async () => {
+test('removes native-menu buttons and uses the mode from settings', async () => {
   const f = fixture();
   await f.open();
-  f.click('原生菜单');
-  assert.deepEqual(f.patches, [{ workflow: { modelPickerEnhanced: false } }]);
+  assert.doesNotMatch(f.ui('')?.innerText ?? '', /原生菜单/);
+  f.picker.update({
+    ...f.state,
+    config: {
+      ...f.state.config,
+      workflow: { ...f.state.config.workflow, modelPickerEnhanced: false },
+    },
+  });
   assert.equal(f.ui(''), null);
+  assert.equal(f.ui('effort-badge'), null);
+  assert.equal(f.clickTrigger().defaultPrevented, false);
   assert.ok(f.menu.isConnected);
   assert.equal(f.menu.hasAttribute(hiddenMenu), false);
-  assert.equal(f.ui('effort-badge'), null);
-  assert.ok(f.ui('switch-aether'));
-  assert.equal(f.menu.contains(f.ui('switch-aether')), false);
-
-  function flushHostUpdate() {
-    f.mutation({ type: 'childList', target: f.doc.body });
-    f.deliver();
-  }
-  assert.equal(f.clickTrigger().defaultPrevented, false);
-  flushHostUpdate();
-  assert.equal(f.menu.isConnected, false);
-  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), []);
-  assert.equal(f.clickTrigger().defaultPrevented, false);
-  flushHostUpdate();
-  assert.ok(f.ui('switch-aether'));
-  assert.equal(f.ui(''), null);
-
-  f.ui('switch-aether')?.click();
-  assert.deepEqual(f.patches, [
-    { workflow: { modelPickerEnhanced: false } },
-    { workflow: { modelPickerEnhanced: true } },
-  ]);
   assert.equal(f.ui('switch-aether'), null);
-  f.picker.update(f.state);
-  await until(() => !!f.ui(''));
-  f.click('原生菜单');
-  assert.ok(f.ui('switch-aether'));
-  f.picker.unmount();
   assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), []);
-  assert.ok(f.menu.isConnected);
+  f.picker.update(f.state);
+  await f.open();
+  assert.deepEqual(f.patches, []);
+  f.picker.unmount();
 });
 
 test('waits for delayed options and releases an unmatched host menu after the grace period', async () => {
@@ -881,16 +1165,16 @@ test('disable and unmount remove popup, styles, badge, listeners and pending cap
       workflow: { ...f.state.config.workflow, modelPickerEnhanced: false },
     },
   };
-  function assertClean(expectObserver = false) {
+  function assertClean() {
     assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), []);
     assert.equal(f.menu.hasAttribute(hiddenMenu), false);
     assert.equal(
       f.observers.some(({ active }) => active),
-      expectObserver,
+      false,
     );
   }
   f.picker.update(disabled);
-  assertClean(true);
+  assertClean();
   assert.equal(f.clickTrigger().defaultPrevented, false);
   assert.equal(f.menu.isConnected, true);
   f.picker.update(f.state);
@@ -909,6 +1193,9 @@ test('preserves Gemini Neon when a model menuitem mentions thinking and syncs Ra
   trigger.setAttribute('data-testid', 'model-selector-trigger');
   trigger.setAttribute('aria-haspopup', 'menu');
   trigger.setAttribute('aria-expanded', 'false');
+  let submenuOpens = 0;
+  let delayedModel: string | undefined;
+  let hoveredModel: string | undefined;
   const triggerLabel = dom.doc.createElement('span');
   triggerLabel.textContent = '✨ Gemini Neon 中';
   trigger.append(triggerLabel);
@@ -924,6 +1211,7 @@ test('preserves Gemini Neon when a model menuitem mentions thinking and syncs Ra
   let activeSubModel = '';
 
   function populateSubmenu(modelLabel: string) {
+    submenuOpens++;
     activeSubModel = modelLabel;
     submenu.replaceChildren();
     for (const level of levels) {
@@ -957,7 +1245,10 @@ test('preserves Gemini Neon when a model menuitem mentions thinking and syncs Ra
     row.textContent = label;
     const baseName = label.split(' Medium')[0] ?? label;
     rows.set(baseName, row);
-    row.addEventListener('mouseover', () => populateSubmenu(baseName));
+    row.addEventListener('mouseover', () => {
+      hoveredModel = baseName;
+      if (delayedModel !== baseName) populateSubmenu(baseName);
+    });
     menu.append(row);
   }
   const neonRow = rows.get('Gemini Neon')!;
@@ -977,10 +1268,14 @@ test('preserves Gemini Neon when a model menuitem mentions thinking and syncs Ra
   const state = { config: structuredClone(DEFAULT_CONFIG), assets: {} };
   picker.mount(state, { document: dom.document } as RendererContext);
 
-  const openClick = new Event('click', { bubbles: true, cancelable: true });
-  Object.defineProperty(openClick, 'target', { value: trigger });
-  dom.doc.dispatchEvent(openClick);
-  if (!openClick.defaultPrevented) trigger.dispatchEvent(openClick);
+  const clickTrigger = () => {
+    const event = new Event('click', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'target', { value: trigger });
+    dom.doc.dispatchEvent(event);
+    if (!event.defaultPrevented) trigger.dispatchEvent(event);
+    return event;
+  };
+  clickTrigger();
   await until(() => Boolean(dom.doc.querySelector('[data-aether-ui="model-picker"]')));
   const names = [...dom.doc.querySelectorAll('[data-aether-ui="model-picker-model-name"]')].map(
     (node) => node.textContent,
@@ -1015,7 +1310,19 @@ test('preserves Gemini Neon when a model menuitem mentions thinking and syncs Ra
     (btn) => btn.getAttribute('aria-label') === 'Claude Opus 5.5',
   ) as unknown as HTMLButtonElement | undefined;
   assert.ok(claudeCard);
+  const assertEffortEnabled = () => {
+    assert.equal(dom.doc.querySelector('.aether-slider')?.getAttribute('aria-disabled'), 'false');
+    for (const label of ['Low', 'Medium', 'High', 'XHigh']) {
+      assert.equal(tick(label)?.disabled, false, label);
+    }
+  };
+  delayedModel = 'Claude Opus 5.5';
   claudeCard.click();
+  assertEffortEnabled();
+  await until(() => hoveredModel === delayedModel);
+  assertEffortEnabled();
+  populateSubmenu('Claude Opus 5.5');
+  delayedModel = undefined;
   await until(() => chosen.length === 3);
   assert.deepEqual(chosen, ['Gemini Neon:High', 'Gemini Neon:Low', 'Claude Opus 5.5:Low']);
 
@@ -1029,6 +1336,32 @@ test('preserves Gemini Neon when a model menuitem mentions thinking and syncs Ra
     'Claude Opus 5.5:Low',
     'Claude Opus 5.5:Extra High',
   ]);
+
+  // Both models are now cached. Reopen without the host and switch while
+  // deliberately holding back the live Claude submenu.
+  clickTrigger();
+  const previousOpens = submenuOpens;
+  assert.equal(clickTrigger().defaultPrevented, true);
+  assert.equal(menu.isConnected, false);
+  assert.equal(submenuOpens, previousOpens);
+  assertEffortEnabled();
+  const clickModel = (name: string) => {
+    const card = dom.doc.querySelector(`[data-model-card][aria-label="${name}"]`);
+    assert.ok(card);
+    card.click();
+  };
+  clickModel('Gemini Neon');
+  assertEffortEnabled();
+  await until(() => chosen.length === 5);
+  delayedModel = 'Claude Opus 5.5';
+  clickModel('Claude Opus 5.5');
+  assertEffortEnabled();
+  await until(() => hoveredModel === delayedModel);
+  assertEffortEnabled();
+  populateSubmenu('Claude Opus 5.5');
+  await until(() => chosen.length === 6);
+  assert.equal(chosen[5], 'Claude Opus 5.5:Extra High');
+  assertEffortEnabled();
 
   picker.unmount();
   assert.equal(trigger.getAttribute('data-aether-model-trigger'), null);

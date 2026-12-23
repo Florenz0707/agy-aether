@@ -6,15 +6,15 @@ import {
   filterModelGroups,
   groupModelOptions,
   isNonModelAction,
-  matchQuotaGroupForModel,
   normalizeEffort,
   parseModelOption,
   resolveEffortForModel,
+  resolveFamilyQuota,
   type EffortLevel,
   type ModelCard,
 } from '../shared/model-picker.ts';
 import { resolveQuotaColorMap, resolveQuotaTone } from '../shared/telemetry.ts';
-import type { RendererContext, RendererModule, RendererState } from './index.ts';
+import type { RendererModule, RendererState } from './index.ts';
 import {
   findModelSelectorTrigger,
   findNativeEffortControl,
@@ -24,6 +24,7 @@ import {
   readModelTriggerLabel,
   readNativeModelOptions,
 } from './selectors.ts';
+import { quotaThemeColors, readableQuotaColor } from './telemetry-ui.ts';
 import { createButton, createInput, createSlider, ensureUiKitStyle } from './ui-kit.ts';
 
 const hiddenMenu = 'data-aether-model-picker-hidden';
@@ -31,12 +32,10 @@ const capturingAttr = 'data-aether-model-picker-capturing';
 const triggerStyleAttr = 'data-aether-model-trigger';
 const triggerOpenAttr = 'data-aether-model-trigger-open';
 const effortTitle = '思考强度';
-const quotaColors = {
-  healthy: 'var(--aether-ui-success)',
-  normal: 'var(--aether-ui-accent)',
-  warning: 'var(--aether-ui-warning)',
-  critical: 'var(--aether-ui-danger)',
-};
+const quotaWindows = [
+  ['5h', '5h'],
+  ['weekly', '周'],
+] as const;
 
 const css = `
 [${hiddenMenu}] { opacity: 0 !important; pointer-events: none !important; }
@@ -77,10 +76,13 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
 }
 [data-aether-ui="model-picker-family"] { display: grid; gap: 3px; align-content: start; min-inline-size: 0; }
 [data-aether-ui="model-picker-family-title"] {
-  display: flex; align-items: baseline; gap: 5px; padding-inline: 5px;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; padding-inline: 5px;
   color: var(--aether-ui-muted); font-size: 11px;
 }
-[data-aether-ui="model-picker-family-count"] { font-size: 10px; font-weight: normal; font-variant-numeric: tabular-nums; }
+[data-aether-ui="model-picker-family-quota"] { font-size: 10px; font-weight: normal; white-space: nowrap; }
+[data-aether-ui="model-picker-family-quota-value"] {
+  color: var(--picker-quota-text); font-weight: 600; font-variant-numeric: tabular-nums;
+}
 [data-aether-ui="model-picker"] button[data-model-card] {
   display: flex; align-items: center; justify-content: stretch;
   min-inline-size: 0; inline-size: 100%; min-block-size: 28px; padding: 4px 8px;
@@ -103,7 +105,7 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
 }
 [data-aether-ui="model-picker-model-name"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 [data-model-card][aria-pressed="true"] [data-aether-ui="model-picker-model-name"] { font-weight: 600; }
-[data-aether-ui="model-picker-active-dot"], [data-aether-ui="model-picker-quota-dot"] {
+[data-aether-ui="model-picker-active-dot"] {
   box-sizing: border-box; flex: none; inline-size: 6px; block-size: 6px; border-radius: 50%;
 }
 [data-aether-ui="model-picker-active-dot"] { border: 1px solid var(--aether-ui-muted); }
@@ -116,19 +118,23 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
 }
 [${triggerStyleAttr}="c3"] {
   display: inline-flex !important; align-items: center !important;
-  padding: 3px 9px !important; min-block-size: 26px !important; border-radius: 7px !important;
-  border: 1px solid var(--aether-ui-border, light-dark(#dfe5ef, #353d4e)) !important;
-  background: color-mix(in srgb, var(--aether-ui-track, light-dark(#eef2f8, #232a3b)) 82%, transparent) !important;
+  padding: 3px 6px !important; min-block-size: 26px !important; border-radius: 7px !important;
+  border: 0 !important; background: transparent !important; box-shadow: none !important;
   font-size: 0 !important; line-height: 1 !important;
   white-space: nowrap !important; flex-wrap: nowrap !important;
-  transition: border-color 150ms ease, background 150ms ease !important;
+  transition: background 150ms ease !important;
 }
 [${triggerStyleAttr}="c3"]:hover {
-  background: color-mix(in srgb, var(--aether-ui-track, light-dark(#eef2f8, #232a3b)) 100%, transparent) !important;
+  border: 0 !important;
+  background: color-mix(in srgb, var(--aether-ui-fg, light-dark(#151926, #eef2fa)) 6%, transparent) !important;
 }
 [${triggerStyleAttr}="c3"][${triggerOpenAttr}="true"] {
-  border-color: var(--aether-ui-accent, light-dark(#6482f6, #9ab7ff)) !important;
-  background: color-mix(in srgb, var(--aether-ui-accent, light-dark(#6482f6, #9ab7ff)) 12%, transparent) !important;
+  border: 0 !important;
+  background: color-mix(in srgb, var(--aether-ui-accent, light-dark(#6482f6, #9ab7ff)) 8%, transparent) !important;
+}
+[${triggerStyleAttr}="c3"]:focus-visible {
+  outline: 2px solid var(--aether-ui-accent, light-dark(#6482f6, #9ab7ff)) !important;
+  outline-offset: 2px !important;
 }
 [${triggerStyleAttr}="c3"] > :not([data-aether-ui="model-picker-trigger-view"]) {
   display: none !important;
@@ -147,7 +153,7 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
 }
 [data-aether-ui="model-picker-effort-badge"] {
   display: inline-flex; align-items: center; white-space: nowrap; flex: none;
-  pointer-events: none; font-size: 11px; font-weight: 600;
+  pointer-events: none; font-size: inherit; font-weight: 600;
   color: var(--aether-ui-accent, light-dark(#5572ec, #8aa8ff));
 }
 [data-aether-ui="model-picker-trigger-chevron"] {
@@ -158,14 +164,8 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
 [${triggerStyleAttr}="c3"][${triggerOpenAttr}="true"] [data-aether-ui="model-picker-trigger-chevron"] {
   transform: rotate(180deg);
 }
-[data-aether-ui="model-picker-quota"] {
-  display: inline-flex; align-items: center; gap: 5px; margin-inline-start: auto; flex: none;
-  color: var(--picker-quota-text); font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-variant-numeric: tabular-nums;
-}
-[data-aether-ui="model-picker-quota-dot"] { background: var(--picker-quota-color); }
 [data-aether-ui="model-picker-effort"] {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
   gap: 0 8px; border-block-start: 1px solid var(--aether-ui-border); padding-block-start: 5px;
 }
 [data-aether-ui="model-picker-effort-title"] { font-size: 11px; white-space: nowrap; }
@@ -173,10 +173,15 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
 [data-aether-ui="model-picker-effort"] .aether-slider-track { block-size: 3px; }
 [data-aether-ui="model-picker-effort"] .aether-slider-fill {
   background: linear-gradient(90deg, var(--aether-ui-info), var(--aether-ui-accent));
+}
+[data-aether-ui="model-picker-effort"] .aether-slider[data-animated="true"] .aether-slider-fill {
   transition: inline-size 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-aether-ui="model-picker-effort"] .aether-slider-thumb {
   inline-size: 13px; block-size: 13px;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+[data-aether-ui="model-picker-effort"] .aether-slider[data-animated="true"] .aether-slider-thumb {
   transition: inset-inline-start 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms ease, box-shadow 140ms ease;
 }
 [data-aether-ui="model-picker-effort"] .aether-slider[data-dragging="true"] .aether-slider-fill,
@@ -188,13 +193,9 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
   transform: translate(-50%, -50%) scale(1.16);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--aether-ui-accent) 42%, transparent);
 }
-[data-aether-ui="model-picker-effort"] > .aether-button { border-radius: 6px; }
-[data-aether-ui="model-picker-effort"] > .aether-button:enabled:not([data-loading]):hover {
-  background: var(--aether-ui-track);
-}
-[data-aether-ui="model-picker-ticks"] { grid-column: 2; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+[data-aether-ui="model-picker-ticks"] { grid-column: 2; display: grid; grid-template-columns: repeat(7, minmax(max-content, 1fr)); }
 [data-aether-ui="model-picker-ticks"] .aether-button {
-  min-inline-size: 0; min-block-size: 20px; padding: 0; font-size: 10px;
+  min-inline-size: 0; min-block-size: 20px; padding: 0; font-size: 10px; white-space: nowrap;
   transition: color 180ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
 }
 [data-aether-ui="model-picker-ticks"] [aria-pressed="true"] {
@@ -206,20 +207,21 @@ section.aether-ui[data-aether-ui="model-picker"] [data-aether-ui="model-picker-s
   [data-aether-ui="model-picker-effort"] .aether-slider-thumb,
   [data-aether-ui="model-picker-ticks"] .aether-button,
   [data-aether-ui="model-picker"] button[data-model-card],
+  [${triggerStyleAttr}="c3"],
   [data-aether-ui="model-picker-trigger-chevron"] {
     transition: none !important;
   }
 }
 [data-aether-ui="model-picker-status"] { margin: 0; color: var(--aether-ui-muted); }
 [data-aether-ui="model-picker-status"]:empty { display: none; }
-[data-aether-ui="model-picker-switch-aether"] {
-  position: fixed; z-index: 10001; pointer-events: auto;
-  backdrop-filter: blur(12px);
-  background: color-mix(in srgb, var(--aether-ui-popover) 94%, transparent);
-}
 `;
 
-type HostOption = ReturnType<typeof readNativeModelOptions>[number];
+type HostOption = ReturnType<typeof readNativeModelOptions>[number] & {
+  isSubmenuTrigger?: boolean;
+};
+type CachedOption = Omit<HostOption, 'element'>;
+const catalogTtlMs = 10 * 60 * 1000;
+
 type Card = ModelCard<HostOption>;
 type EffortControl = NonNullable<ReturnType<typeof findNativeEffortControl>>;
 
@@ -280,7 +282,6 @@ export function getModelPickerDiagnostics(doc: Document) {
 export function createModelPicker(doc: Document): RendererModule {
   const win = doc.defaultView;
   let state: RendererState;
-  let context: RendererContext | undefined;
   const trace: NonNullable<ReturnType<typeof traces.get>> = {};
   let mounted = false;
   let listeners: AbortController | undefined;
@@ -296,6 +297,12 @@ export function createModelPicker(doc: Document): RendererModule {
   let panel: HTMLElement | undefined;
   let trigger: HTMLElement | null = null;
   const masked = new Map<Element, string | null>();
+  let catalogCache:
+    { expires: number; models: CachedOption[]; separate: CachedOption[] } | undefined;
+  const submenuCache = new Map<
+    string,
+    { options: Map<EffortLevel, Omit<HostOption, 'element'>>; selected: EffortLevel | undefined }
+  >();
   let effortToggle: HTMLElement | undefined;
   let effortMenu: HTMLElement | undefined;
   let synthetic = false;
@@ -305,12 +312,6 @@ export function createModelPicker(doc: Document): RendererModule {
   let badgeModel: string | undefined;
   let repaint: (() => void) | undefined;
   let hostObserver: MutationObserver | undefined;
-  let activeMode: boolean | undefined;
-  let pendingMode: { enhanced: boolean } | undefined;
-  let nativeAnchor: HTMLElement | null = null;
-  let switchRoot: HTMLElement | undefined;
-  let switchButton: HTMLElement | undefined;
-
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, name: string, label?: string) {
     const node = doc.createElement(tag);
     node.setAttribute('data-aether-ui', `model-picker-${name}`);
@@ -442,7 +443,9 @@ export function createModelPicker(doc: Document): RendererModule {
     if (!menu || !masked.has(menu)) return;
     const Key = win?.KeyboardEvent;
     if (typeof Key === 'function') {
-      menu.dispatchEvent(new Key('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      invoke(menu, () =>
+        menu.dispatchEvent(new Key('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+      );
     }
     if (findNativeModelMenu(doc, anchor) === menu && anchor.isConnected) toggleNative(anchor);
   }
@@ -492,7 +495,7 @@ export function createModelPicker(doc: Document): RendererModule {
   }
 
   function releaseKit() {
-    if (panel || switchRoot) return;
+    if (panel) return;
     if (
       ownedKitStyle &&
       !doc.querySelector(
@@ -620,37 +623,83 @@ export function createModelPicker(doc: Document): RendererModule {
       anchor.setAttribute(triggerStyleAttr, 'c3');
   }
 
-  function read(options: HostOption[], separate: EffortControl | null) {
-    return groupModelOptions(
-      options.filter(({ element: node }) => {
-        if (!separate) return true;
-        return (
-          node !== separate.element &&
+  function modelOptions(options: HostOption[], separate: EffortControl | null) {
+    return options.filter(
+      ({ element: node }) =>
+        !separate ||
+        (node !== separate.element &&
           !separate.container.contains(node) &&
-          !separate.element.contains(node)
-        );
-      }),
+          !separate.element.contains(node)),
     );
   }
 
-  function open(anchor: HTMLElement, initialMenu: HTMLElement, signal: AbortSignal) {
+  function snapshot({ element, ...option }: HostOption): CachedOption {
+    return { ...option, isSubmenuTrigger: element.getAttribute('aria-haspopup') === 'menu' };
+  }
+
+  function storeCatalog(models: HostOption[], separate: HostOption[]) {
+    catalogCache = {
+      expires: Date.now() + catalogTtlMs,
+      models: models.map(snapshot),
+      separate: separate.map(snapshot),
+    };
+  }
+
+  function currentFromTrigger<T extends CachedOption>(cards: ModelCard<T>[], anchor: HTMLElement) {
+    const { baseName } = parseModelOption({ id: '', label: readModelTriggerLabel(anchor) });
+    const name = baseName.toLowerCase();
+    if (!name) return undefined;
+    const exact = cards.find((card) => card.baseName.toLowerCase() === name);
+    const matches = cards.filter((card) => card.baseName.toLowerCase().includes(name));
+    return exact ?? (matches.length === 1 ? matches[0] : undefined);
+  }
+
+  function validCatalog(anchor: HTMLElement) {
+    return catalogCache &&
+      catalogCache.expires > Date.now() &&
+      currentFromTrigger(
+        groupModelOptions(catalogCache.models).flatMap(({ cards }) => cards),
+        anchor,
+      )
+      ? catalogCache
+      : undefined;
+  }
+
+  function dropCatalog() {
+    catalogCache = undefined;
+    submenuCache.clear();
+  }
+
+  async function open(
+    anchor: HTMLElement,
+    initialMenu: HTMLElement | undefined,
+    signal: AbortSignal,
+  ) {
     if (signal.aborted) return;
-    let separate = findNativeEffortControl(doc, initialMenu);
-    const options = readNativeModelOptions(initialMenu);
-    const groups = read(options, separate);
+    const placeholder = doc.createElement('div');
+    const materialize = (option: CachedOption): HostOption => ({ ...option, element: placeholder });
+    const liveSeparate = initialMenu ? findNativeEffortControl(doc, initialMenu) : null;
+    const options = initialMenu ? readNativeModelOptions(initialMenu) : [];
+    const models = initialMenu
+      ? modelOptions(options, liveSeparate)
+      : (catalogCache?.models.map(materialize) ?? []);
+    let separateOptions = liveSeparate?.options ?? catalogCache?.separate.map(materialize) ?? [];
+    const groups = groupModelOptions(models);
     if (!groups.length) return;
-    mask(initialMenu);
+    if (initialMenu) {
+      mask(initialMenu);
+      storeCatalog(models, separateOptions);
+    }
     stopCapturing();
     const hostLabel = readModelTriggerLabel(anchor);
     const hostModel = parseModelOption({ id: '', label: hostLabel });
-    const hostName = hostModel.baseName.toLowerCase();
     const cards = groups.flatMap((group) => group.cards);
-    const opened: OpenTrace = {
+    const opened: OpenTrace | undefined = initialMenu && {
       menuTag: initialMenu.localName,
       menuRole: initialMenu.getAttribute('role'),
       optionCount: options.length,
       cardCount: cards.length,
-      separateEffortCount: separate?.options.length ?? 0,
+      separateEffortCount: separateOptions.length,
       dismissedForFocusTrap: false,
       optionShapes: options.slice(0, 16).map((opt) => {
         const parsed = parseModelOption(opt);
@@ -667,17 +716,22 @@ export function createModelPicker(doc: Document): RendererModule {
         };
       }),
     };
-    trace.lastOpen = opened;
-    let current =
-      cards.find(({ selected }) => selected) ??
-      cards.find(({ baseName }) => baseName.toLowerCase() === hostName);
-    if (!current && hostName) {
-      const matches = cards.filter(({ baseName }) => baseName.toLowerCase().includes(hostName));
-      if (matches.length === 1) current = matches[0];
-    }
-    const separateEffort = () => separate?.options.find(({ selected }) => selected);
-    const selected = separateEffort();
+    if (opened) trace.lastOpen = opened;
+    const matching = currentFromTrigger(cards, anchor);
+    let current = initialMenu ? (cards.find(({ selected }) => selected) ?? matching) : matching;
+    const item = current?.activeVariant.element;
+    const submenuCard =
+      initialMenu &&
+      current?.variants.size === 1 &&
+      item &&
+      (item.getAttribute('aria-haspopup') === 'menu' ||
+        (!separateOptions.length && item.getAttribute('role') === 'menuitem'))
+        ? current
+        : undefined;
+    const selected = separateOptions.find(({ selected }) => selected);
+    const cachedSubmenu = current && submenuCache.get(current.baseName);
     const initialEffort =
+      cachedSubmenu?.selected ??
       (selected && normalizeEffort(selected.label)) ??
       hostModel.effort ??
       knownEffort(current) ??
@@ -701,7 +755,18 @@ export function createModelPicker(doc: Document): RendererModule {
     let matrix: { card: Card; button: HTMLElement }[][] = [];
 
     const submenuOptions = new Map<string, Map<EffortLevel, HostOption>>();
-    const activeSubmenuEffort = (card: Card) => submenuOptions.get(card.baseName);
+    const isSubmenuTrigger = (option: HostOption) =>
+      option.isSubmenuTrigger ?? option.element.getAttribute('aria-haspopup') === 'menu';
+    const submenuEffort = (card: Card) => {
+      const live = submenuOptions.get(card.baseName);
+      if (live) return live;
+      const cached = submenuCache.get(card.baseName);
+      return (
+        cached &&
+        new Map([...cached.options].map(([level, option]) => [level, materialize(option)]))
+      );
+    };
+    let previewEffortCard: Card | undefined;
     let activeSubmenuTrigger: HTMLElement | undefined;
 
     const isSubmenuOpenFor = (itemElement: HTMLElement) =>
@@ -733,7 +798,11 @@ export function createModelPicker(doc: Document): RendererModule {
       }
     }
 
-    async function openEffortSubmenu(itemElement: HTMLElement, parentMenu: HTMLElement) {
+    async function openEffortSubmenu(
+      itemElement: HTMLElement,
+      parentMenu: HTMLElement,
+      keyboardFallback = false,
+    ) {
       if (!itemElement.isConnected || signal.aborted) return null;
       const existing = findNativeEffortSubmenu(doc, parentMenu);
       if (
@@ -764,7 +833,7 @@ export function createModelPicker(doc: Document): RendererModule {
       try {
         hoverSubmenuTrigger(itemElement);
         let found = await waitFor(probe, signal, 140);
-        if (!found && !signal.aborted && itemElement.isConnected) {
+        if (!found && keyboardFallback && !signal.aborted && itemElement.isConnected) {
           const Key = win?.KeyboardEvent;
           if (typeof Key === 'function') {
             synthetic = true;
@@ -779,13 +848,24 @@ export function createModelPicker(doc: Document): RendererModule {
             found = await waitFor(probe, signal, 150);
           }
         }
+        if (
+          !found &&
+          keyboardFallback &&
+          !signal.aborted &&
+          itemElement.isConnected &&
+          itemElement.getAttribute('aria-haspopup') === 'menu'
+        ) {
+          invoke(itemElement, () => itemElement.click());
+          found = await waitFor(probe, signal, 150);
+        }
+        if (signal.aborted) return null;
         if (found) {
           mask(found.container);
           activeSubmenuTrigger = itemElement;
         }
         return found ?? null;
       } finally {
-        stopCapturing();
+        if (!signal.aborted) stopCapturing();
       }
     }
 
@@ -795,7 +875,13 @@ export function createModelPicker(doc: Document): RendererModule {
         const level = normalizeEffort(opt.label);
         if (level) map.set(level, opt);
       }
-      if (map.size >= 2) submenuOptions.set(card.baseName, map);
+      if (map.size) {
+        submenuOptions.set(card.baseName, map);
+        submenuCache.set(card.baseName, {
+          options: new Map([...map].map(([level, option]) => [level, snapshot(option)])),
+          selected: [...map].find(([, option]) => option.selected)?.[0],
+        });
+      }
       return map;
     }
 
@@ -816,7 +902,7 @@ export function createModelPicker(doc: Document): RendererModule {
 
     const input = createInput(doc, {
       ariaLabel: '搜索模型',
-      placeholder: '搜索模型或家族（如 helium / claude / gpt）…',
+      placeholder: '搜索模型',
       signal,
       onChange: () => {
         cursor = undefined;
@@ -842,13 +928,17 @@ export function createModelPicker(doc: Document): RendererModule {
       ariaLabel: effortTitle,
       min: 0,
       max: EFFORT_LEVELS.length - 1,
+      value: EFFORT_LEVELS.indexOf(effective ?? effortOf(current) ?? 'auto'),
       signal,
       formatValue: (value) => EFFORT_LABELS[EFFORT_LEVELS[value] ?? 'auto'],
       onChange(value) {
         const desired = EFFORT_LEVELS[value];
         if (!desired || !current) return;
-        const resolved = resolveEffortForModel(effortCard(current), desired);
+        const resolved = resolveEffortForModel(previewEffortCard ?? effortCard(current), desired);
         if (resolved) {
+          if (resolved.effort !== (effective ?? effortOf(current) ?? 'auto')) {
+            slider.element.setAttribute('data-animated', 'true');
+          }
           slider.setValue(EFFORT_LEVELS.indexOf(resolved.effort));
           changeEffort(resolved.effort);
         }
@@ -889,47 +979,40 @@ export function createModelPicker(doc: Document): RendererModule {
       }),
     );
     ticks.append(...choices.map(({ element: button }) => button));
-    const native = createButton(doc, {
-      label: '原生菜单',
-      variant: 'ghost',
-      size: 'sm',
-      signal,
-      onClick: () => switchMode(false, anchor),
-    });
-    effortBar.append(
-      element('strong', 'effort-title', effortTitle),
-      slider.element,
-      native.element,
-      ticks,
-    );
+    effortBar.append(element('strong', 'effort-title', effortTitle), slider.element, ticks);
     root.append(top, grid, effortBar, status);
-    (doc.body ?? doc.documentElement).append(root);
 
     function effortCard(card: Card): Card {
-      const subMap = activeSubmenuEffort(card);
+      const subMap = submenuEffort(card);
       if (subMap?.size) return { ...card, variants: subMap };
       // An explicit effort menu applies to plain models. Flattened effort variants remain authoritative.
       if (
-        !separate?.options.length ||
+        !separateOptions.length ||
+        isSubmenuTrigger(card.activeVariant) ||
         card.variants.size !== 1 ||
         parseModelOption(card.activeVariant).effort
       )
         return card;
       const variants = new Map<EffortLevel, HostOption>();
-      for (const option of separate.options) {
+      for (const option of separateOptions) {
         const level = normalizeEffort(option.label);
         if (level) variants.set(level, option);
       }
       return { ...card, variants };
     }
 
-    function renderEffort() {
-      const card = current && effortCard(current);
+    function renderEffort(animate = false) {
+      const card = previewEffortCard ?? (current && effortCard(current));
       slider.setDisabled(
         !card || [...card.variants.values()].filter((option) => !option.disabled).length < 2,
       );
       const levelInUse = effective ?? effortOf(current) ?? 'auto';
-      slider.setValue(EFFORT_LEVELS.indexOf(levelInUse));
+      const value = EFFORT_LEVELS.indexOf(levelInUse);
+      if (slider.getValue() !== value) {
+        if (animate) slider.element.setAttribute('data-animated', 'true');
+        else slider.element.removeAttribute('data-animated');
+        slider.setValue(value);
+      }
       for (const [index, level] of EFFORT_LEVELS.entries()) {
         const option = card?.variants.get(level);
         choices[index]?.setDisabled(!option || !!option.disabled);
@@ -949,8 +1032,29 @@ export function createModelPicker(doc: Document): RendererModule {
         .map(({ family, cards }) => {
           const column = element('section', 'family');
           column.setAttribute('data-family', family);
-          const heading = element('strong', 'family-title', FAMILY_LABELS[family]);
-          heading.append(element('span', 'family-count', String(cards.length)));
+          const heading = element('div', 'family-title');
+          heading.append(element('strong', 'family-name', FAMILY_LABELS[family]));
+          const familyCards = groups.find((group) => group.family === family)?.cards ?? cards;
+          const remaining = resolveFamilyQuota(familyCards, state.quota?.groups ?? []);
+          for (const [window, label] of quotaWindows) {
+            const fraction = remaining[window];
+            if (fraction === undefined) continue;
+            const tone = resolveQuotaTone(fraction, flags.quotaThresholds);
+            const muted = flags.indicatorTone === 'muted' && tone !== 'critical';
+            const custom = colors[tone];
+            const textColor = muted
+              ? 'var(--aether-ui-muted)'
+              : custom
+                ? readableQuotaColor(custom)
+                : quotaThemeColors[tone];
+            const item = element('span', 'family-quota', ` ${label} `);
+            item.setAttribute('data-window', window);
+            const value = element('span', 'family-quota-value', `${Math.round(fraction * 100)}%`);
+            value.setAttribute('data-tone', tone);
+            value.style.setProperty('--picker-quota-text', textColor);
+            item.append(value);
+            heading.append(item);
+          }
           column.append(heading);
           columns.push(column);
           return cards
@@ -961,25 +1065,6 @@ export function createModelPicker(doc: Document): RendererModule {
               marker.setAttribute('aria-hidden', 'true');
               content.append(marker, element('span', 'model-name', card.baseName));
               if (card.isNew) content.append(element('span', 'new', 'New'));
-              const quota = state.quota && matchQuotaGroupForModel(card, state.quota.groups);
-              if (quota) {
-                const { fraction } = quota;
-                const tone = resolveQuotaTone(fraction, flags.quotaThresholds);
-                const percent = Math.round(fraction * 100);
-                const meter = element('span', 'quota', `${percent}%`);
-                const color =
-                  flags.indicatorTone === 'muted'
-                    ? 'var(--aether-ui-muted)'
-                    : (colors[tone] ?? quotaColors[tone]);
-                meter.setAttribute('data-tone', flags.indicatorTone === 'muted' ? 'muted' : tone);
-                meter.style.setProperty('--picker-quota-color', color);
-                meter.style.setProperty(
-                  '--picker-quota-text',
-                  `color-mix(in srgb, ${color} 55%, var(--aether-ui-fg))`,
-                );
-                meter.prepend(element('span', 'quota-dot'));
-                content.append(meter);
-              }
               const button = createButton(doc, {
                 icon: content,
                 variant: 'ghost',
@@ -991,11 +1076,7 @@ export function createModelPicker(doc: Document): RendererModule {
                   void apply(card, preferred ?? effective ?? 'auto', false);
                 },
               }).element;
-              const summary = [
-                ...(card.isNew ? ['New'] : []),
-                ...(quota ? [`剩余配额 ${Math.round(quota.fraction * 100)}%`] : []),
-              ];
-              if (summary.length) button.setAttribute('aria-description', summary.join('，'));
+              if (card.isNew) button.setAttribute('aria-description', 'New');
               button.setAttribute('data-model-card', '');
               button.setAttribute('aria-pressed', String(active));
               column.append(button);
@@ -1014,16 +1095,22 @@ export function createModelPicker(doc: Document): RendererModule {
       position();
     }
 
+    function readLiveCatalog(menu: HTMLElement) {
+      const liveEffort = findNativeEffortControl(doc, menu);
+      if (liveEffort?.options.length) separateOptions = liveEffort.options;
+      const options = modelOptions(readNativeModelOptions(menu), liveEffort);
+      if (options.length) storeCatalog(options, separateOptions);
+      return options;
+    }
+
     function freshOption(card: Card, effort: EffortLevel, anyEffort = false) {
       const liveAnchor = anchor.isConnected ? anchor : findModelSelectorTrigger(doc);
       if (!liveAnchor) return undefined;
       const menu = findNativeModelMenu(doc, liveAnchor);
       if (!menu) return undefined;
       mask(menu);
-      const liveEffort = findNativeEffortControl(doc, menu);
-      separate = liveEffort ?? separate;
-      const options = readNativeModelOptions(menu);
-      const matchedCard = read(options, liveEffort)
+      const options = readLiveCatalog(menu);
+      const matchedCard = groupModelOptions(options)
         .flatMap(({ cards }) => cards)
         .find(({ baseName }) => baseName === card.baseName);
       const grouped = matchedCard?.variants.get(effort);
@@ -1049,18 +1136,17 @@ export function createModelPicker(doc: Document): RendererModule {
       attempt: ApplyTrace,
       anyEffort = false,
     ) {
-      const cached = card.variants.get(effort);
-      if (cached?.element.isConnected && !cached.disabled) {
-        attempt.usedCached = true;
-        return cached;
-      }
       const liveAnchor = anchor.isConnected ? anchor : findModelSelectorTrigger(doc);
       if (!liveAnchor) return undefined;
       if (!findNativeModelMenu(doc, liveAnchor)) {
         attempt.reopened = true;
         if (!(await reopenNativeMenu(liveAnchor, signal))) return undefined;
       }
-      return waitFor(() => freshOption(card, effort, anyEffort), signal);
+      const option = await waitFor(() => freshOption(card, effort, anyEffort), signal);
+      attempt.usedCached = Boolean(
+        !attempt.reopened && option && card.variants.get(effort)?.element === option.element,
+      );
+      return option;
     }
 
     function optimisticPreview(
@@ -1069,15 +1155,24 @@ export function createModelPicker(doc: Document): RendererModule {
       resolvedEffort: EffortLevel,
       sliderChange: boolean,
     ) {
+      const previous = previewEffortCard ?? (current && effortCard(current));
+      const next = effortCard(card);
+      previewEffortCard =
+        applying &&
+        next === card &&
+        card.variants.size === 1 &&
+        (isSubmenuTrigger(card.activeVariant) || !parseModelOption(card.activeVariant).effort)
+          ? previous
+          : undefined;
       current = card;
       effective = resolvedEffort;
       if (sliderChange) preferred = desired;
       const liveAnchor = anchor.isConnected ? anchor : (findModelSelectorTrigger(doc) ?? anchor);
-      const usesSubmenu = Boolean(activeSubmenuEffort(card)?.size);
+      const usesSubmenu = Boolean(submenuEffort(card)?.size);
       const optimisticEffort =
         usesSubmenu || resolvedEffort !== 'auto' ? resolvedEffort : knownEffort(card);
       updateBadge(liveAnchor, optimisticEffort, card.baseName);
-      renderEffort();
+      renderEffort(true);
       if (!sliderChange) renderCards();
     }
 
@@ -1097,16 +1192,19 @@ export function createModelPicker(doc: Document): RendererModule {
         result: 'aborted',
       };
       trace.lastApply = attempt;
+      const focusTarget = doc.activeElement as HTMLElement | null;
       applying = true;
       status.textContent = '';
       const prevHostModelName = confirmed.card?.baseName;
       optimisticPreview(card, desired, resolved.effort, sliderChange);
-      const usesSubmenu = Boolean(activeSubmenuEffort(card)?.size);
-      const usesSeparate = !usesSubmenu && ![...card.variants.values()].includes(resolved.variant);
+      const knownSubmenu = Boolean(submenuEffort(card)?.size);
+      const usesSeparate = !knownSubmenu && ![...card.variants.values()].includes(resolved.variant);
+      const usesSubmenu = knownSubmenu || (!usesSeparate && card.variants.size === 1);
+      let appliedModel: HostOption | undefined;
       let appliedEffort: EffortLevel = resolved.effort;
       let appliedMapped = resolved.mapped;
       try {
-        if (usesSubmenu || (!usesSeparate && card.variants.size === 1)) {
+        if (usesSubmenu) {
           const baseEffort = effortOf(card) ?? 'auto';
           const modelOpt = await getLiveOption(card, baseEffort, attempt, true);
           if (signal.aborted) return;
@@ -1115,16 +1213,17 @@ export function createModelPicker(doc: Document): RendererModule {
             throw new Error('模型选项不可用');
           }
           attempt.foundLiveOption = true;
+          appliedModel = modelOpt;
           const liveAnchor = anchor.isConnected ? anchor : findModelSelectorTrigger(doc);
           const liveMenu = liveAnchor ? findNativeModelMenu(doc, liveAnchor) : null;
           const sub =
             liveMenu &&
             (modelOpt.element.getAttribute('role') === 'menuitem' ||
               modelOpt.element.getAttribute('aria-haspopup') === 'menu')
-              ? await openEffortSubmenu(modelOpt.element, liveMenu)
+              ? await openEffortSubmenu(modelOpt.element, liveMenu, true)
               : null;
           if (signal.aborted) return;
-          if (sub && sub.options.length >= 2) {
+          if (sub?.options.length) {
             const subMap = storeSubmenu(card, sub.options);
             const subResolved = resolveEffortForModel({ ...card, variants: subMap }, desired);
             if (!subResolved || !subResolved.variant.element.isConnected) {
@@ -1139,7 +1238,13 @@ export function createModelPicker(doc: Document): RendererModule {
             ) {
               activate(subResolved.variant.element);
             }
+            const cached = submenuCache.get(card.baseName);
+            if (cached) cached.selected = appliedEffort;
           } else {
+            if (knownSubmenu) {
+              attempt.result = 'effort-unavailable';
+              throw new Error('思考档位不可用');
+            }
             if (!isNativeModelOptionSelected(modelOpt.element)) activate(modelOpt.element);
           }
         } else if (!usesSeparate || prevHostModelName !== card.baseName) {
@@ -1151,6 +1256,7 @@ export function createModelPicker(doc: Document): RendererModule {
             throw new Error('模型选项不可用');
           }
           attempt.foundLiveOption = true;
+          appliedModel = option;
           if (!isNativeModelOptionSelected(option.element)) activate(option.element);
         }
         if (usesSeparate) {
@@ -1162,13 +1268,9 @@ export function createModelPicker(doc: Document): RendererModule {
           let control = getControl();
           if (!control && !findNativeModelMenu(doc, anchor)) {
             attempt.reopened = true;
-            await reopenNativeMenu(anchor, signal);
-            control =
-              (await waitFor(() => {
-                const menu = findNativeModelMenu(doc, anchor);
-                if (menu) mask(menu);
-                return getControl() ?? undefined;
-              }, signal)) ?? null;
+            const menu = await reopenNativeMenu(anchor, signal);
+            if (menu && !signal.aborted) readLiveCatalog(menu);
+            control = (await waitFor(() => getControl() ?? undefined, signal)) ?? null;
           }
           if (signal.aborted) return;
           let option = findLevel(control);
@@ -1183,11 +1285,17 @@ export function createModelPicker(doc: Document): RendererModule {
           }
           attempt.foundLiveOption = true;
           if (!isNativeModelOptionSelected(option.element)) activate(option.element);
-          separate = control ?? separate;
+          if (control) {
+            separateOptions = control.options.map((entry) => ({
+              ...entry,
+              selected: entry.element === option.element,
+            }));
+            if (catalogCache) catalogCache.separate = separateOptions.map(snapshot);
+          }
           closeEffortMenu();
         }
         const finalEffort =
-          usesSubmenu || usesSeparate || appliedEffort !== 'auto'
+          submenuEffort(card)?.size || usesSeparate || appliedEffort !== 'auto'
             ? appliedEffort
             : knownEffort(card);
         confirmed = {
@@ -1195,7 +1303,12 @@ export function createModelPicker(doc: Document): RendererModule {
           effective: finalEffort,
           preferred: sliderChange ? desired : confirmed.preferred,
         };
+        if (catalogCache && appliedModel) {
+          const id = appliedModel.id;
+          for (const option of catalogCache.models) option.selected = option.id === id;
+        }
         attempt.result = 'ok';
+        previewEffortCard = undefined;
         if (!pendingApply) {
           current = card;
           const liveAnchor = anchor.isConnected
@@ -1211,8 +1324,7 @@ export function createModelPicker(doc: Document): RendererModule {
       } catch (error) {
         if (!signal.aborted) {
           if (attempt.result === 'aborted') attempt.result = 'unavailable';
-          closeEffortMenu();
-          reveal();
+          previewEffortCard = undefined;
           if (!pendingApply) {
             current = confirmed.card;
             effective = confirmed.effective;
@@ -1227,13 +1339,31 @@ export function createModelPicker(doc: Document): RendererModule {
           }
         }
       } finally {
-        applying = false;
-        if (pendingApply && !signal.aborted) {
-          const next = pendingApply;
-          pendingApply = undefined;
-          void apply(next.card, next.desired, next.sliderChange, next.confirm);
+        if (!signal.aborted) {
+          closeEffortMenu();
+          const liveAnchor = anchor.isConnected ? anchor : findModelSelectorTrigger(doc);
+          if (liveAnchor) dismissNative(liveAnchor);
+          reveal();
+          if (!root.contains(doc.activeElement)) {
+            if (focusTarget && root.contains(focusTarget)) focusTarget.focus();
+            else input.element.focus();
+          }
         }
+        applying = false;
+        applyPendingEffort();
       }
+    }
+
+    function applyPendingEffort() {
+      if (!pendingApply || applying || discoveringEffort || signal.aborted) return;
+      const next = pendingApply;
+      pendingApply = undefined;
+      void apply(next.card, next.desired, next.sliderChange, next.confirm);
+    }
+
+    function finishEffortDiscovery() {
+      discoveringEffort = false;
+      applyPendingEffort();
     }
 
     function changeEffort(effort: EffortLevel) {
@@ -1258,7 +1388,7 @@ export function createModelPicker(doc: Document): RendererModule {
     }
 
     function onKey(event: KeyboardEvent) {
-      if (event.isComposing) return;
+      if (synthetic || event.isComposing) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -1279,85 +1409,72 @@ export function createModelPicker(doc: Document): RendererModule {
     }
 
     doc.addEventListener('keydown', onKey, { signal, capture: true });
+    if (initialMenu && submenuCard) {
+      const found = await openEffortSubmenu(submenuCard.activeVariant.element, initialMenu, true);
+      if (signal.aborted) return;
+      if (found) {
+        storeSubmenu(submenuCard, found.options);
+        const level = submenuCache.get(submenuCard.baseName)?.selected;
+        if (level) {
+          updateBadge(anchor, level, submenuCard.baseName);
+          if (preferred === initialEffort) preferred = level;
+          confirmed = { card: submenuCard, effective: level, preferred };
+        }
+      }
+    }
+    if (!anchor.isConnected) {
+      close();
+      return;
+    }
     repaint = () => {
       renderCards();
       renderEffort();
     };
-    repaint();
+    renderCards();
+    renderEffort(false);
+    (doc.body ?? doc.documentElement).append(root);
+    position();
     input.element.focus();
     // A modal host menu can trap focus until it closes. Options are reacquired on commit.
     if (doc.activeElement !== input.element) {
-      opened.dismissedForFocusTrap = true;
+      if (opened) opened.dismissedForFocusTrap = true;
       dismissNative(anchor);
       reveal();
       input.element.focus();
     }
     if (
-      separate &&
-      !separate.options.length &&
+      initialMenu &&
+      liveSeparate &&
+      !separateOptions.length &&
       current &&
       effortCard(current) === current &&
       current.variants.size === 1 &&
       !parseModelOption(current.activeVariant).effort &&
-      separate.element.matches("button, [role='button'], [aria-haspopup]") &&
-      separate.element.getAttribute('aria-expanded') !== 'true'
+      liveSeparate.element.matches("button, [role='button'], [aria-haspopup]") &&
+      liveSeparate.element.getAttribute('aria-expanded') !== 'true'
     ) {
-      const control = separate.element;
+      const control = liveSeparate.element;
       discoveringEffort = true;
-      void readEffortMenu(anchor, control, signal).then((found) => {
-        if (signal.aborted) return;
-        discoveringEffort = false;
-        closeEffortMenu();
-        if (!found) return;
-        separate = found;
-        opened.separateEffortCount = found.options.length;
-        const active = found.options.find(({ selected }) => selected);
-        const level = active && normalizeEffort(active.label);
-        if (level && !applying && !pendingApply) {
-          updateBadge(anchor, level, current?.baseName);
-          if (preferred === initialEffort) preferred = level;
-          confirmed = { card: current, effective: level, preferred };
-        }
-        renderEffort();
-        if (pendingApply && !applying) {
-          const next = pendingApply;
-          pendingApply = undefined;
-          void apply(next.card, next.desired, next.sliderChange, next.confirm);
-        }
-        if (doc.activeElement === control || found.container.contains(doc.activeElement))
-          input.element.focus();
-      });
-    } else if (
-      current &&
-      !separate?.options.length &&
-      current.variants.size === 1 &&
-      initialMenu.isConnected &&
-      (current.activeVariant.element.getAttribute('role') === 'menuitem' ||
-        current.activeVariant.element.getAttribute('aria-haspopup') === 'menu')
-    ) {
-      const targetCard = current;
-      void openEffortSubmenu(targetCard.activeVariant.element, initialMenu).then((found) => {
-        if (signal.aborted || !found || found.options.length < 2) return;
-        storeSubmenu(targetCard, found.options);
-        const active = found.options.find(({ selected }) => selected);
-        const level = active && normalizeEffort(active.label);
-        if (level && current?.baseName === targetCard.baseName && !applying && !pendingApply) {
-          updateBadge(anchor, level, targetCard.baseName);
-          if (preferred === initialEffort) preferred = level;
-          confirmed = { card: targetCard, effective: level, preferred };
-        }
-        renderEffort();
-        if (pendingApply && !applying) {
-          const next = pendingApply;
-          pendingApply = undefined;
-          void apply(next.card, next.desired, next.sliderChange, next.confirm);
-        }
-        if (
-          found.container.contains(doc.activeElement) ||
-          doc.activeElement === targetCard.activeVariant.element
-        )
-          input.element.focus();
-      });
+      void readEffortMenu(anchor, control, signal)
+        .then((found) => {
+          if (signal.aborted) return;
+          closeEffortMenu();
+          if (!found) return;
+          separateOptions = found.options;
+          storeCatalog(models, separateOptions);
+          if (opened) opened.separateEffortCount = found.options.length;
+          const active = found.options.find(({ selected }) => selected);
+          const level = active && normalizeEffort(active.label);
+          if (level && !applying && !pendingApply) {
+            updateBadge(anchor, level, current?.baseName);
+            if (preferred === initialEffort) preferred = level;
+            confirmed = { card: current, effective: level, preferred };
+          }
+          renderEffort();
+          if (doc.activeElement === control || found.container.contains(doc.activeElement))
+            input.element.focus();
+        })
+        .finally(finishEffortDiscovery);
     }
   }
 
@@ -1412,11 +1529,12 @@ export function createModelPicker(doc: Document): RendererModule {
     const anchor = findModelSelectorTrigger(doc);
     if (!anchor || !anchor.contains(event.target as Node)) return;
     if (event.shiftKey) {
+      dropCatalog();
       if (session) {
         close({ native: true });
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (listeners) void reopenNativeMenu(anchor, listeners.signal);
+        if (listeners) void reopenNativeMenu(anchor, listeners.signal, { maskMenu: false });
       }
       return;
     }
@@ -1426,33 +1544,40 @@ export function createModelPicker(doc: Document): RendererModule {
       close({ focus: true });
       return;
     }
-    startSession(anchor);
-    if (findNativeModelMenu(doc, anchor)) {
+    const cached = validCatalog(anchor);
+    if (cached || findNativeModelMenu(doc, anchor)) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
+    if (!cached) dropCatalog();
+    startSession(anchor, Boolean(cached));
   }
 
-  function startSession(anchor: HTMLElement, openHost = false) {
+  function startSession(anchor: HTMLElement, cached: boolean) {
     trigger = anchor;
     session = new AbortController();
     const { signal } = session;
+    if (cached) {
+      void open(anchor, undefined, signal);
+      return;
+    }
     const initial = findNativeModelMenu(doc, anchor);
     if (initial) mask(initial);
     // When the host opens on click, the original event reaches its handlers before probing.
-    queueMicrotask(async () => {
+    queueMicrotask(() => {
       if (signal.aborted) return;
-      if (openHost) await reopenNativeMenu(anchor, signal);
       void waitFor(() => {
         const menu = findNativeModelMenu(doc, anchor);
         if (!menu) return undefined;
         mask(menu);
-        return read(readNativeModelOptions(menu), findNativeEffortControl(doc, menu)).length
+        return groupModelOptions(
+          modelOptions(readNativeModelOptions(menu), findNativeEffortControl(doc, menu)),
+        ).length
           ? menu
           : undefined;
       }, signal).then((menu) => {
         if (signal.aborted) return;
-        if (menu) open(anchor, menu, signal);
+        if (menu) return open(anchor, menu, signal);
         else {
           reveal();
           close();
@@ -1465,12 +1590,12 @@ export function createModelPicker(doc: Document): RendererModule {
     const target = event.target as Node;
     if (synthetic) return;
     if (!session) {
-      if (
-        !event.shiftKey &&
-        event.button === 0 &&
-        findModelSelectorTrigger(doc)?.contains(target)
-      ) {
-        startCapturing();
+      const anchor = findModelSelectorTrigger(doc);
+      if (!event.shiftKey && event.button === 0 && anchor?.contains(target)) {
+        if (validCatalog(anchor)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        } else startCapturing();
       }
       return;
     }
@@ -1491,119 +1616,13 @@ export function createModelPicker(doc: Document): RendererModule {
     if (doc.hidden) close();
   }
 
-  function removeNativeSwitch() {
-    switchRoot?.remove();
-    switchRoot = undefined;
-    switchButton = undefined;
-    releaseKit();
-  }
-
-  function syncNativeSwitch() {
-    if (!win || activeMode !== false) return;
-    const anchor = nativeAnchor?.isConnected ? nativeAnchor : findModelSelectorTrigger(doc);
-    const menu = anchor && findNativeModelMenu(doc, anchor);
-    const rect = menu?.getBoundingClientRect();
-    if (
-      !anchor ||
-      anchor.getAttribute('aria-expanded') === 'false' ||
-      !menu ||
-      !rect ||
-      !rect.width ||
-      !rect.height ||
-      doc.hidden ||
-      rect.bottom <= 0 ||
-      rect.top >= win.innerHeight ||
-      rect.right <= 0 ||
-      rect.left >= win.innerWidth ||
-      menu.checkVisibility?.({ opacityProperty: true }) === false
-    ) {
-      removeNativeSwitch();
-      return;
-    }
-    nativeAnchor = anchor;
-    if (!switchButton) {
-      const root = element('div', 'switch-root');
-      root.className = 'aether-ui';
-      ensureKit();
-      root.append(element('style', 'style', css));
-      const button = createButton(doc, {
-        label: '切换 Aether 菜单',
-        variant: 'ghost',
-        size: 'sm',
-        onClick: () => {
-          if (findNativeModelMenu(doc, anchor)) switchMode(true, anchor);
-          else removeNativeSwitch();
-        },
-      }).element;
-      button.setAttribute('data-aether-ui', 'model-picker-switch-aether');
-      // Keep pointer activation from dismissing modal host menus before click.
-      button.addEventListener('pointerdown', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      });
-      root.append(button);
-      doc.body.append(root);
-      switchRoot = root;
-      switchButton = button;
-    }
-    const button = switchButton.getBoundingClientRect();
-    const maxLeft = win.innerWidth - button.width - 8;
-    const maxTop = win.innerHeight - button.height - 8;
-    let x = rect.right - button.width;
-    const aboveTop = rect.top - button.height - 6;
-    let y = aboveTop >= 8 ? aboveTop : rect.bottom + 4;
-    if (y > maxTop) {
-      y = rect.bottom - button.height;
-      if (rect.right + 4 <= maxLeft) x = rect.right + 4;
-      else if (rect.left - button.width - 4 >= 8) x = rect.left - button.width - 4;
-      else y = rect.top - button.height - 4;
-    }
-    const left = `${Math.max(8, Math.min(x, maxLeft))}px`;
-    const top = `${Math.max(8, Math.min(y, maxTop))}px`;
-    if (switchButton.style.left !== left) switchButton.style.left = left;
-    if (switchButton.style.top !== top) switchButton.style.top = top;
-  }
-
-  function nativeTriggerActivity(event: Event) {
-    const anchor = findModelSelectorTrigger(doc);
-    if (!anchor?.contains(event.target as Node)) return;
-    nativeAnchor = anchor;
-    queueMicrotask(syncNativeSwitch);
-  }
-
-  function switchMode(enhanced: boolean, anchor: HTMLElement) {
-    const request = { enhanced };
-    pendingMode = request;
-    const bridge = context?.bridge;
-    if (!enhanced) close({ native: true });
-    update(state);
-    if (enhanced) startSession(anchor, true);
-    else if (listeners) {
-      nativeAnchor = anchor;
-      void reopenNativeMenu(anchor, listeners.signal, { maskMenu: false }).then(syncNativeSwitch);
-    }
-    void bridge?.call('config:patch', { workflow: { modelPickerEnhanced: enhanced } }).then(
-      () => {
-        if (pendingMode === request && state.config.workflow.modelPickerEnhanced === enhanced)
-          pendingMode = undefined;
-      },
-      () => {
-        if (pendingMode !== request) return;
-        pendingMode = undefined;
-        update(state);
-      },
-    );
-  }
-
   function stop() {
     close();
+    dropCatalog();
     listeners?.abort();
     listeners = undefined;
     hostObserver?.disconnect();
     hostObserver = undefined;
-    removeNativeSwitch();
-    nativeAnchor = null;
-    activeMode = undefined;
     removeTriggerView();
     badgeTrigger?.removeAttribute(triggerStyleAttr);
     badgeTrigger?.removeAttribute(triggerOpenAttr);
@@ -1618,67 +1637,17 @@ export function createModelPicker(doc: Document): RendererModule {
   function update(next: RendererState) {
     const previous = state;
     state = next;
-    if (
-      previous?.config !== next.config &&
-      pendingMode?.enhanced === next.config.workflow.modelPickerEnhanced
-    )
-      pendingMode = undefined;
-    if (!mounted || !win || !next.config.enabled) {
-      pendingMode = undefined;
-      stop();
+    if (!mounted || !win || !next.config.enabled || !next.config.workflow.modelPickerEnhanced) {
+      if (listeners) stop();
       return;
     }
-    const enhanced = pendingMode?.enhanced ?? next.config.workflow.modelPickerEnhanced;
-    if (listeners && activeMode === enhanced) {
-      if (
-        enhanced &&
-        (previous?.quota !== next.quota || previous?.config.telemetry !== next.config.telemetry)
-      )
+    if (listeners) {
+      if (previous?.quota !== next.quota || previous?.config.telemetry !== next.config.telemetry)
         repaint?.();
       return;
     }
-    stop();
-    activeMode = enhanced;
     listeners = new AbortController();
     const { signal } = listeners;
-    if (!enhanced) {
-      doc.addEventListener('click', nativeTriggerActivity, {
-        signal,
-        capture: true,
-        passive: true,
-      });
-      doc.addEventListener('pointerdown', nativeTriggerActivity, {
-        signal,
-        capture: true,
-        passive: true,
-      });
-      doc.addEventListener('visibilitychange', syncNativeSwitch, { signal });
-      win.addEventListener('resize', syncNativeSwitch, { signal });
-      win.addEventListener('scroll', syncNativeSwitch, { signal, capture: true, passive: true });
-      const Observer = win.MutationObserver;
-      if (Observer) {
-        hostObserver = new Observer((records) => {
-          if (records.some(({ target }) => !(target as Element).closest?.('[data-aether-ui]')))
-            syncNativeSwitch();
-        });
-        hostObserver.observe(doc.body ?? doc.documentElement, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: [
-            'aria-expanded',
-            'aria-hidden',
-            'aria-controls',
-            'data-state',
-            'hidden',
-            'class',
-            'style',
-          ],
-        });
-      }
-      syncNativeSwitch();
-      return;
-    }
     scopedStyle = element('style', 'style', css);
     (doc.head ?? doc.documentElement).append(scopedStyle);
     doc.addEventListener('click', click, { signal, capture: true });
@@ -1721,17 +1690,14 @@ export function createModelPicker(doc: Document): RendererModule {
   }
 
   return {
-    mount(next, nextContext) {
+    mount(next) {
       traces.set(doc, trace);
-      context = nextContext;
       mounted = true;
       update(next);
     },
     update,
     unmount() {
       mounted = false;
-      context = undefined;
-      pendingMode = undefined;
       stop();
       delete trace.lastOpen;
       delete trace.lastApply;
