@@ -19,7 +19,9 @@ import {
   cancelStoredWorker,
   captureWorkerChildIdentity,
   reconcileWorker,
+  validStoredWorkerProgress,
   workerObservation,
+  workerProgressSummary,
   workerSummary,
   writeManagedWorker,
 } from '../core/workers-monitor.ts';
@@ -30,6 +32,13 @@ import {
   parseTarget,
   redactSensitiveText,
   sanitizeWorkerActivity,
+  sanitizeWorkerPhase,
+  sanitizeWorkerProgressSummary,
+  WORKER_HEARTBEAT_INTERVAL_MS,
+  MAX_WORKER_PROGRESS_EVENTS,
+  type WorkerProgressEvent,
+  type WorkerProgressKind,
+  type WorkerProgressUpdate,
   REASONING_EFFORTS,
   SUBAGENT_PERMISSIONS,
   type BatchWaitResult,
@@ -40,6 +49,7 @@ import {
   type WorkerRunRecord,
   type WorkerStatus,
 } from '../shared/subagents.ts';
+import { isConversationId } from '../shared/telemetry.ts';
 import { createMcpDiagnostics } from './diagnostics.ts';
 import { detectClaudeBackend, runClaudeAsk, runClaudeWorker } from './providers/claude.ts';
 import { emptyUsage, sensitiveCliEnvironment, type CliBackendOptions } from './providers/cli.ts';
@@ -143,7 +153,7 @@ const MAX_WAIT_MS = 150_000;
 const MAX_ASK_MS = 150_000;
 const MAX_BACKEND_MS = 86_400_000;
 const DEFAULT_WORKER_TIMEOUT_MS = 300_000;
-const HEARTBEAT_MS = 3000;
+const HEARTBEAT_MS = WORKER_HEARTBEAT_INTERVAL_MS;
 const ACTIVITY_INTERVAL_MS = 2500;
 const MAX_OUTPUT = 32_000;
 const MAX_CONTEXT = 8_000;
@@ -204,9 +214,21 @@ function lockSession(lockFile: string) {
   return () => rmSync(lockFile, { force: true });
 }
 
+const progressPhases: Record<WorkerProgressKind, string> = {
+  phase: '运行中',
+  thinking: '思考中',
+  read: '读文件',
+  edit: '改文件',
+  command: '执行命令',
+  tool: '调用工具',
+  output: '生成结果',
+  error: '遇到错误',
+};
+
 function validWorker(raw: unknown): raw is PersistedWorker {
   return (
     isRecord(raw) &&
+    validStoredWorkerProgress(raw) &&
     isWakeupId(raw.sessionId) &&
     raw.id === raw.sessionId &&
     isWakeupId(raw.runId) &&
@@ -390,6 +412,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       createdAt,
       finishedAt,
       ...observation,
+      ...workerProgressSummary(record, secrets),
       ...(lastActivity ? { lastActivity } : {}),
     };
   }
@@ -489,6 +512,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       const lastActivity = sanitizeWorkerActivity(activity ?? '', secrets);
       return {
         ...fields,
+        ...workerProgressSummary(summary, secrets),
         target: scrub(summary.target),
         ...(summary.role ? { role: scrub(summary.role) } : {}),
         ...(lastActivity ? { lastActivity } : {}),
@@ -800,16 +824,6 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     })();
   }
 
-  function resolveOwner(
-    settings: SubagentsConfig,
-    tool: 'aether_worker_run' | 'aether_wait_workers',
-    input: RunWorkerInput & WaitWorkersInput,
-  ) {
-    return settings.nativeWakeup
-      ? resolveVerifiedWakeOwner(paths, { ...input, tool }, wakeup).catch(() => null)
-      : Promise.resolve(null);
-  }
-
   async function ack(batchId: string, ownerId: string | null) {
     if (!ownerId) return;
     try {
@@ -886,19 +900,55 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     let childPid: number | null = null;
     let lastActivityWrite: number | undefined;
     let pendingActivity: string | undefined;
+    let pendingProgress:
+      { currentPhase: string; progressEvents: WorkerProgressEvent[] } | undefined;
     const heartbeat = setInterval(updateHeartbeat, HEARTBEAT_MS);
     heartbeat.unref();
 
+    function flushActivityWhenDue() {
+      if (lastActivityWrite === undefined || Date.now() - lastActivityWrite >= ACTIVITY_INTERVAL_MS)
+        updateHeartbeat();
+    }
+
+    function onProgress({ at, kind, summary, phase }: WorkerProgressUpdate) {
+      if (signal.aborted) return;
+      const safe = sanitizeWorkerProgressSummary(clean(summary));
+      if (!safe) return;
+      const currentPhase = sanitizeWorkerPhase(clean(phase ?? '')) || progressPhases[kind];
+      const events = pendingProgress?.progressEvents ?? result.progressEvents ?? [];
+      const last = events.at(-1);
+      const duplicate = last?.kind === kind && last.summary === safe;
+      if (duplicate && currentPhase === (pendingProgress?.currentPhase ?? result.currentPhase))
+        return;
+      pendingProgress = {
+        currentPhase,
+        progressEvents: duplicate
+          ? events
+          : [
+              ...events.slice(-(MAX_WORKER_PROGRESS_EVENTS - 1)),
+              {
+                at: at !== undefined && Number.isSafeInteger(at) && at >= 0 ? at : Date.now(),
+                kind,
+                summary: safe,
+              },
+            ],
+      };
+      pendingActivity = safe;
+      flushActivityWhenDue();
+    }
+
     function updateHeartbeat() {
+      if (signal.aborted) return;
       const now = Date.now();
       const canPublish =
-        pendingActivity !== undefined &&
+        (pendingActivity !== undefined || pendingProgress !== undefined) &&
         (lastActivityWrite === undefined || now - lastActivityWrite >= ACTIVITY_INTERVAL_MS);
       try {
         const updated = saveWorker({
           ...result,
           childPid,
           heartbeatAt: now,
+          ...(canPublish ? pendingProgress : undefined),
           ...(canPublish && pendingActivity ? { lastActivity: pendingActivity } : {}),
         });
         if (!updated) return;
@@ -910,6 +960,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
         if (canPublish) {
           lastActivityWrite = now;
           pendingActivity = undefined;
+          pendingProgress = undefined;
         }
       } catch {
         // Keep the latest progress for the next heartbeat retry.
@@ -929,6 +980,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           ...common,
           provider: target.provider,
           apiKey: key,
+          onProgress,
           model: target.model,
           prompt: contextPrompt(
             prompt,
@@ -973,15 +1025,13 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
               activeWorkers: activeWorkers.size,
             });
           },
+          onProgress,
           onActivity(summary) {
+            if (signal.aborted || pendingProgress || result.progressEvents?.length) return;
             const safe = sanitizeWorkerActivity(clean(summary));
             if (!safe || safe === (pendingActivity ?? result.lastActivity)) return;
             pendingActivity = safe;
-            if (
-              lastActivityWrite === undefined ||
-              Date.now() - lastActivityWrite >= ACTIVITY_INTERVAL_MS
-            )
-              updateHeartbeat();
+            flushActivityWhenDue();
           },
         });
         result = {
@@ -1010,6 +1060,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     result.finishedAt = Date.now();
     result.durationMs = result.finishedAt - startedAt;
     if (pendingActivity) result.lastActivity = pendingActivity;
+    if (pendingProgress) Object.assign(result, pendingProgress);
     const saved = await saveRequiredWorker(result);
     diagnostics.worker('worker_finish', {
       ...worker,
@@ -1057,7 +1108,13 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     if (waitOnly && input.batchId && previous?.batchId !== input.batchId)
       throw new Error('Worker does not belong to the requested batch');
 
-    const owner = resolveOwner(settings, 'aether_worker_run', input);
+    const verifiedOwner =
+      !waitOnly || settings.nativeWakeup
+        ? resolveVerifiedWakeOwner(paths, { ...input, tool: 'aether_worker_run' }, wakeup).catch(
+            () => null,
+          )
+        : Promise.resolve(null);
+    const owner = settings.nativeWakeup ? verifiedOwner : Promise.resolve(null);
     const batchId = input.batchId ?? previous?.batchId ?? sessionId;
     const releaseBatch = holdBatch(batchId);
     try {
@@ -1081,7 +1138,13 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
             settings,
             latest ?? undefined,
           );
-          const wakeOwnerId = await owner;
+          const verified = await verifiedOwner;
+          const conversationId =
+            latest?.conversationId ??
+            (isConversationId(verified) && scrub(verified, target) === verified
+              ? verified
+              : undefined);
+          const wakeOwnerId = settings.nativeWakeup ? verified : null;
           requireOpen();
           const cwd = resolve(defaultCwd, input.cwd ?? latest?.cwd ?? '.');
           safeMetadata(target, cwd, sessionId, batchId);
@@ -1122,6 +1185,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
             nativeSessionId: latest?.nativeSessionId ?? null,
             reasoningEffort: effort,
             ...(wakeOwnerId ? { wakeOwnerId } : {}),
+            ...(conversationId ? { conversationId } : {}),
             ...(latest ? { previousRuns: recentRuns(latest) } : {}),
             permission,
             cwd,
@@ -1232,7 +1296,11 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
     if (!snapshot().length) throw new Error('Unknown worker batch');
     const until = input.until ?? 'all';
     if (until !== 'any' && until !== 'all') throw new Error('Invalid batch wait condition');
-    const owner = resolveOwner(settings, 'aether_wait_workers', input);
+    const owner = settings.nativeWakeup
+      ? resolveVerifiedWakeOwner(paths, { ...input, tool: 'aether_wait_workers' }, wakeup).catch(
+          () => null,
+        )
+      : Promise.resolve(null);
     const releaseBatch = holdBatch(batchId);
     try {
       let outcome = await readUntil(snapshot, until, safeWait(input.waitMs));

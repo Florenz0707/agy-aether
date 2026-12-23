@@ -59,6 +59,55 @@ export interface SubagentUsage {
   cachedInputTokens: number;
   totalTokens: number;
 }
+export const WORKER_PROGRESS_KINDS = [
+  'phase',
+  'thinking',
+  'read',
+  'edit',
+  'command',
+  'tool',
+  'output',
+  'error',
+] as const;
+export type WorkerProgressKind = (typeof WORKER_PROGRESS_KINDS)[number];
+
+export interface WorkerProgressEvent {
+  at: number;
+  kind: WorkerProgressKind;
+  summary: string;
+}
+
+export const MAX_WORKER_PROGRESS_EVENTS = 20;
+export const MAX_WORKER_PROGRESS_SUMMARY = 120;
+export const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
+export const MAX_WORKER_PHASE = 32;
+
+export type WorkerProgressUpdate = Omit<WorkerProgressEvent, 'at'> & {
+  phase?: string;
+  at?: number;
+};
+
+export function isWorkerProgressText(value: unknown, maxLength: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value.length <= maxLength &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+  );
+}
+
+export function isWorkerProgressEvent(value: unknown): value is WorkerProgressEvent {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { at, kind, summary } = value as Record<keyof WorkerProgressEvent, unknown>;
+  return (
+    typeof at === 'number' &&
+    Number.isSafeInteger(at) &&
+    at >= 0 &&
+    WORKER_PROGRESS_KINDS.some((entry) => entry === kind) &&
+    isWorkerProgressText(summary, MAX_WORKER_PROGRESS_SUMMARY)
+  );
+}
+
 export interface WorkerSummary {
   id: string;
   runId?: string;
@@ -72,6 +121,9 @@ export interface WorkerSummary {
   finishedAt: number | null;
   heartbeatAt?: number;
   lastActivity?: string;
+  conversationId?: string;
+  currentPhase?: string;
+  progressEvents?: WorkerProgressEvent[];
   timeoutMs?: number;
   elapsedMs?: number;
   alive?: boolean;
@@ -193,12 +245,28 @@ export function redactSensitiveText(text: string, secrets: readonly string[] = [
     );
 }
 
-export function sanitizeWorkerActivity(text: string, secrets: readonly string[] = []): string {
+function sanitizeWorkerText(text: string, limit: number, secrets: readonly string[]): string {
   return redactSensitiveText(text, secrets)
     .replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
     .trim()
-    .slice(0, 160)
+    .slice(0, limit)
+    .replace(/[\uD800-\uDBFF]$/u, '')
     .trimEnd();
+}
+
+export function sanitizeWorkerActivity(text: string, secrets: readonly string[] = []): string {
+  return sanitizeWorkerText(text, 160, secrets);
+}
+
+export function sanitizeWorkerProgressSummary(
+  text: string,
+  secrets: readonly string[] = [],
+): string {
+  return sanitizeWorkerText(text, MAX_WORKER_PROGRESS_SUMMARY, secrets);
+}
+
+export function sanitizeWorkerPhase(text: string, secrets: readonly string[] = []): string {
+  return sanitizeWorkerText(text, MAX_WORKER_PHASE, secrets);
 }
 
 export function isApiKey(value: unknown): value is string {

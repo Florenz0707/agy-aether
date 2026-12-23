@@ -39,6 +39,15 @@ if (prompt === 'observe progress') {
   process.stdout.write('Working ' + secret.slice(0, 6));
   setTimeout(() => process.stdout.write(secret.slice(6) + ' ' + 'x'.repeat(170) + '\n'), 40);
   setInterval(() => {}, 25);
+} else if (prompt === 'structured progress') {
+  const report = (type, item) => console.log(JSON.stringify({ type, item }));
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'native-thread' }));
+  report('item.completed', { type: 'agent_message', text: 'done' });
+  for (let i = 0; i < 21; i++) {
+    const item = { type: 'command_execution', command: 'step-' + i + ' ' + process.env.OPENAI_API_KEY + '\n' + 'x'.repeat(140) };
+    report('item.started', item);
+    report('item.completed', item);
+  }
 } else if (prompt === 'watchdog') {
   const child = cp.spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => require('node:fs').appendFileSync('heartbeat', 'x'), 25)"], {stdio: 'ignore'});
   fs.writeFileSync('descendant', String(child.pid));
@@ -280,6 +289,11 @@ test('Direct-API uses the first enabled model, preserves safe context, and rejec
   assert.equal(first.status, 'completed');
   assert.equal(second.status, 'completed');
   assert.equal(second.role, 'reviewer');
+  assert.equal(second.currentPhase, '生成结果');
+  assert.deepEqual(
+    second.progressEvents?.map(({ kind }) => kind),
+    ['thinking', 'output'],
+  );
   assert.match(prompts.at(-1) ?? '', /Direct result \[redacted\]/);
   assert.match(prompts.at(-1) ?? '', /next prompt/);
   assert.doesNotMatch(prompts.at(-1) ?? '', new RegExp(SECRET));
@@ -535,11 +549,11 @@ test('worker persists a heartbeat and redacted progress, and stops writing after
   assert.equal(first.lastActivity?.length, 160);
   assert.doesNotMatch(readFileSync(file, 'utf8'), new RegExp(SECRET));
   const heartbeatAt = first.heartbeatAt;
-  await until(() => (record().heartbeatAt ?? 0) > heartbeatAt);
+  await until(() => (record().heartbeatAt ?? 0) > heartbeatAt, 7000);
   const active = (await manager.listWorkers()).active.find(({ id }) => id === started.sessionId);
   assert.equal(active?.alive, true);
   assert.equal(active?.timeoutMs, 15_000);
-  assert.ok((active?.elapsedMs ?? 0) >= 2500);
+  assert.ok((active?.elapsedMs ?? 0) >= 4500);
   assert.equal(active?.lastActivity, first.lastActivity);
   assert.equal((await manager.cancelWorker(started.sessionId))?.status, 'aborted');
   await until(() => {
@@ -568,7 +582,7 @@ test('listing a running worker whose child PID died persists failed state', asyn
     JSON.stringify({
       ...prior,
       childPid: deadPid,
-      heartbeatAt: Date.now() - 5000,
+      heartbeatAt: Date.now() - 6000,
       status: 'running',
       finishedAt: null,
     }),
@@ -593,4 +607,54 @@ test('global and subagent toggles reject jobs before invoking a backend', async 
   const globallyDisabled = create();
   assert.equal((await globallyDisabled.listWorkers()).config.enabled, false);
   await assert.rejects(globallyDisabled.waitWorkers({ batchId: 'anything' }), /disabled/);
+});
+
+test('worker records verified conversation ownership with wakeup and notifications disabled', async (t) => {
+  const { cwd, env, paths, create } = setup(t, { nativeWakeup: false });
+  fakeCodex(cwd);
+  const unowned = await create().runWorker({ prompt: 'legacy task', notifyOnComplete: false });
+  assert.equal(unowned.conversationId, undefined);
+  const manager = create({ env: { ...env, ANTIGRAVITY_CONVERSATION_ID: 'conversation-a' } });
+  const fresh = await manager.runWorker({ prompt: 'new task', notifyOnComplete: false });
+  const resumed = await manager.runWorker({
+    sessionId: unowned.sessionId,
+    notifyOnComplete: false,
+  });
+  for (const worker of [fresh, resumed]) {
+    assert.equal(worker.conversationId, 'conversation-a');
+    assert.equal(worker.wakeArmed, false);
+    const stored = JSON.parse(
+      readFileSync(join(paths.workersDir, worker.sessionId + '.json'), 'utf8'),
+    );
+    assert.equal(stored.conversationId, 'conversation-a');
+    assert.equal(stored.wakeOwnerId, undefined);
+  }
+  const other = create({ env: { ...env, ANTIGRAVITY_CONVERSATION_ID: 'conversation-b' } });
+  assert.equal(
+    (await other.runWorker({ sessionId: fresh.sessionId, notifyOnComplete: false })).conversationId,
+    'conversation-a',
+  );
+});
+
+test('worker keeps only the latest 20 unique progress events and flushes them on completion', async (t) => {
+  const { cwd, paths, create } = setup(t);
+  fakeCodex(cwd);
+  const worker = await create().runWorker({
+    prompt: 'structured progress',
+    notifyOnComplete: false,
+  });
+  assert.equal(worker.status, 'completed');
+  assert.equal(worker.currentPhase, '执行命令');
+  assert.ok(worker.progressEvents);
+  assert.equal(worker.progressEvents.length, 20);
+  for (const [index, event] of worker.progressEvents.entries()) {
+    assert.equal(event.kind, 'command');
+    assert.ok(Number.isSafeInteger(event.at) && event.at >= worker.createdAt);
+    assert.equal(event.summary.length, 120);
+    assert.ok(event.summary.startsWith(`执行命令: step-${index + 1} [redacted] x`));
+  }
+  assert.equal(worker.lastActivity, worker.progressEvents?.at(-1)?.summary);
+  const raw = readFileSync(join(paths.workersDir, worker.sessionId + '.json'), 'utf8');
+  assert.ok(!raw.includes(SECRET));
+  assert.deepEqual(JSON.parse(raw).progressEvents, worker.progressEvents);
 });

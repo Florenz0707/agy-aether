@@ -13,6 +13,7 @@ import {
   DIRECT_API_PROTOCOLS,
   type DirectApiProtocol,
   type ProviderMetadata,
+  type WorkerProgressUpdate,
 } from '../src/shared/subagents.ts';
 import { tempDir } from './helpers.ts';
 
@@ -275,6 +276,57 @@ for (const protocol of DIRECT_API_PROTOCOLS) {
     },
   );
 }
+
+test('Direct-API emits progress for each model round and redacts workspace tool targets', async (t) => {
+  const cwd = tempDir(t);
+  const path = apiKey + '.txt';
+  writeFileSync(join(cwd, path), 'input');
+  let round = 0;
+  const fixture = await server(t, () => {
+    if (++round > 1) return response('openai', []);
+    return {
+      choices: [
+        {
+          message: {
+            tool_calls: [
+              { id: 'read', function: { name: 'read_file', arguments: JSON.stringify({ path }) } },
+              {
+                id: 'edit',
+                function: {
+                  name: 'write_file',
+                  arguments: JSON.stringify({ path, content: 'output' }),
+                },
+              },
+              {
+                id: 'command',
+                function: { name: 'run_command', arguments: JSON.stringify({ command: apiKey }) },
+              },
+              { id: 'other', function: { name: 'other_tool', arguments: '{}' } },
+            ],
+          },
+        },
+      ],
+    };
+  });
+  const progress: WorkerProgressUpdate[] = [];
+  await runDirectApiWorker({
+    ...fixture,
+    cwd,
+    provider: makeProvider('openai', fixture.baseUrl),
+    apiKey,
+    prompt: 'progress',
+    onProgress: (event) => progress.push(event),
+  });
+  assert.deepEqual(progress, [
+    { kind: 'thinking', phase: '思考中', summary: '第 1 轮推理中' },
+    { kind: 'read', phase: '读文件', summary: '读取工作区: [redacted].txt' },
+    { kind: 'edit', phase: '改文件', summary: '修改文件: [redacted].txt' },
+    { kind: 'command', phase: '执行命令', summary: '执行命令: [redacted]' },
+    { kind: 'tool', phase: '调用工具', summary: '调用工具: other_tool' },
+    { kind: 'thinking', phase: '思考中', summary: '第 2 轮推理中' },
+    { kind: 'output', phase: '生成结果', summary: '正在生成任务结果' },
+  ]);
+});
 
 test('workspace permission, bounds, symlinks, and step caps precede model-supplied actions', async (t) => {
   const cwd = tempDir(t);

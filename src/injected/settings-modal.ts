@@ -227,6 +227,9 @@ const dialogCss = `
 .aether-settings-row-info { flex: 1 0 125px; }
 .aether-settings-row-info p { margin-top: 2px; font-size: 11.5px; }
 .aether-settings-meta { color: var(--aether-ui-muted); overflow-wrap: anywhere; }
+[data-aether-ui="subagent-worker-owner"][data-orphan] {
+  color: var(--aether-ui-fg); font-weight: 650;
+}
 .aether-settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .aether-settings-actions > :is(.aether-input, .aether-combobox) { width: min(210px, 100%); }
 .aether-settings-actions > .aether-select { width: min(190px, 100%); }
@@ -411,6 +414,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       if (signal.aborted) return;
       confirmation?.close();
       confirmation = createPopConfirm(doc, { ...options, container: dialog });
+      return confirmation;
     }
 
     function action(
@@ -1744,6 +1748,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     sections
       .get('subagents')
       ?.panel.append(
+        subagentSettings.workersCard,
         group(...subagentToggleRows.slice(0, 4)),
         group(targetRow, effortRow, permissionRow, ...subagentToggleRows.slice(4)),
         subagentSettings.cliCard,
@@ -2228,8 +2233,9 @@ export function createSettingsModal(doc: Document): RendererModule {
     closeButton.focus();
 
     return {
-      update({ config, assets, quota, mascots }: RendererState) {
+      update({ config, assets, quota, mascots, workers }: RendererState) {
         updateMascotPacks(mascots);
+        subagentSettings.setWorkers(workers ?? []);
         for (const sync of updateConfig) sync(config);
         dictionary.update(assets.customI18n);
         css.update(assets.customCss);

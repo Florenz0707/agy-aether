@@ -1,5 +1,9 @@
 import {
   isApiKey,
+  isWorkerProgressEvent,
+  isWorkerProgressText,
+  MAX_WORKER_PHASE,
+  MAX_WORKER_PROGRESS_EVENTS,
   isProviderMetadata,
   isSafeModel,
   isSafeProviderId,
@@ -277,8 +281,20 @@ type WorkerSummaryRequired = Pick<
 
 function isWorkerSummary(value: unknown): value is WorkerSummary {
   if (!isRecord(value)) return false;
-  const { runId, batchId, role, heartbeatAt, lastActivity, timeoutMs, elapsedMs, alive, ...base } =
-    value;
+  const {
+    runId,
+    batchId,
+    role,
+    heartbeatAt,
+    lastActivity,
+    timeoutMs,
+    elapsedMs,
+    alive,
+    conversationId,
+    currentPhase,
+    progressEvents,
+    ...base
+  } = value;
   return (
     fields<WorkerSummaryRequired>(base, {
       id: isConversationId,
@@ -306,7 +322,14 @@ function isWorkerSummary(value: unknown): value is WorkerSummary {
         !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(lastActivity))) &&
     (!Object.hasOwn(value, 'timeoutMs') || positiveCount(timeoutMs)) &&
     (!Object.hasOwn(value, 'elapsedMs') || count(elapsedMs)) &&
-    (!Object.hasOwn(value, 'alive') || isBoolean(alive))
+    (!Object.hasOwn(value, 'alive') || isBoolean(alive)) &&
+    (!Object.hasOwn(value, 'conversationId') || isConversationId(conversationId)) &&
+    (!Object.hasOwn(value, 'currentPhase') ||
+      isWorkerProgressText(currentPhase, MAX_WORKER_PHASE)) &&
+    (!Object.hasOwn(value, 'progressEvents') ||
+      (Array.isArray(progressEvents) &&
+        progressEvents.length <= MAX_WORKER_PROGRESS_EVENTS &&
+        progressEvents.every(isWorkerProgressEvent)))
   );
 }
 

@@ -7,7 +7,9 @@ import {
   type DirectApiProvider,
   type SaveDirectApiProviderInput,
   type SubagentBackendsSnapshot,
+  type WorkerSummary,
 } from '../shared/subagents.ts';
+import { formatDuration } from '../shared/telemetry.ts';
 import type { RendererContext } from './index.ts';
 import {
   createButton,
@@ -19,6 +21,7 @@ import {
   type ButtonOptions,
   type InputOptions,
   type NoticeTone,
+  type PopConfirm,
   type PopConfirmOptions,
   type UiOption,
 } from './ui-kit.ts';
@@ -35,7 +38,7 @@ export function createSubagentSettings({
   bridge: RendererContext['bridge'];
   signal: AbortSignal;
   report: (message: string, tone?: NoticeTone) => void;
-  confirmAction: (options: Omit<PopConfirmOptions, 'container'>) => void;
+  confirmAction: (options: Omit<PopConfirmOptions, 'container'>) => PopConfirm | undefined;
   writeTarget: (value: string) => void;
 }) {
   let providers: DirectApiProvider[] = [];
@@ -58,6 +61,123 @@ export function createSubagentSettings({
     variant: ButtonOptions['variant'] = 'secondary',
   ) {
     return createButton(doc, { label, onClick, variant, signal });
+  }
+
+  const backendLabels = { codex: 'Codex CLI', claude: 'Claude CLI', 'direct-api': 'Direct API' };
+  const workersCard = element('section', '', 'aether-settings-details');
+  workersCard.setAttribute('data-aether-ui', 'subagent-running-workers');
+  const workersHeading = element('h3', '运行中后台任务');
+  workersHeading.setAttribute('data-aether-ui', 'subagent-workers-heading');
+  const workersEmpty = element('p', '当前无运行中的后台任务', 'aether-settings-meta');
+  workersEmpty.setAttribute('data-aether-ui', 'subagent-workers-empty');
+  workersCard.append(workersHeading, workersEmpty);
+  const workerRows = new Map<string, ReturnType<typeof createWorkerRow>>();
+
+  function createWorkerRow(worker: WorkerSummary) {
+    const row = element('div', '', 'aether-settings-row');
+    row.setAttribute('data-aether-ui', 'subagent-worker');
+    const info = element('div', '', 'aether-settings-row-info');
+    info.setAttribute('data-aether-ui', 'subagent-worker-info');
+    const title = element('h3');
+    title.setAttribute('data-aether-ui', 'subagent-worker-title');
+    const owner = element('p', '', 'aether-settings-meta');
+    owner.setAttribute('data-aether-ui', 'subagent-worker-owner');
+    const activity = element('p', '', 'aether-settings-meta');
+    activity.setAttribute('data-aether-ui', 'subagent-worker-activity');
+    const duration = element('p', '', 'aether-settings-meta');
+    duration.setAttribute('data-aether-ui', 'subagent-worker-duration');
+    let confirmation: PopConfirm | undefined;
+    const cancel = createButton(doc, {
+      label: '中止',
+      variant: 'danger',
+      size: 'sm',
+      signal,
+      onClick() {
+        confirmation = confirmAction({
+          anchor: cancel.element,
+          title: '中止后台任务？',
+          confirmLabel: '确认中止',
+          tone: 'danger',
+          async onConfirm() {
+            cancel.setLoading(true);
+            try {
+              const result = await bridge.call('subagents:cancelWorker', { sessionId: worker.id });
+              if (!result || result.status === 'running') throw new Error('任务尚未中止');
+            } finally {
+              cancel.setLoading(false);
+            }
+          },
+        });
+        confirmation?.element.setAttribute('data-aether-ui', 'subagent-worker-confirmation');
+        for (const node of confirmation?.element.querySelectorAll('*') ?? []) {
+          if (!node.hasAttribute('data-aether-ui'))
+            node.setAttribute('data-aether-ui', 'subagent-worker-confirmation-content');
+        }
+      },
+    });
+    cancel.element.setAttribute('data-aether-ui', 'subagent-worker-cancel');
+    for (const node of cancel.element.children)
+      node.setAttribute('data-aether-ui', 'subagent-worker-cancel-content');
+    info.append(title, owner, activity, duration);
+    row.append(info, cancel.element);
+    return {
+      row,
+      runId: worker.runId,
+      createdAt: worker.createdAt,
+      update(next: WorkerSummary, now: number) {
+        function setText(node: HTMLElement, value: string) {
+          if (node.textContent !== value) node.textContent = value;
+        }
+        setText(
+          title,
+          [backendLabels[next.kind], next.role, next.target].filter(Boolean).join(' · '),
+        );
+        setText(
+          owner,
+          next.conversationId
+            ? `会话 ${next.conversationId.slice(0, 8)}`
+            : '未归属会话（孤儿任务）',
+        );
+        const orphan = !next.conversationId;
+        if (orphan !== owner.hasAttribute('data-orphan')) {
+          if (orphan) owner.setAttribute('data-orphan', '');
+          else owner.removeAttribute('data-orphan');
+        }
+        const latest = next.progressEvents?.at(-1)?.summary ?? next.lastActivity;
+        const progress = [next.currentPhase, latest === next.currentPhase ? undefined : latest]
+          .filter(Boolean)
+          .join(' · ');
+        setText(activity, progress || '等待子智能体回报进展…');
+        setText(duration, `已运行 ${formatDuration(Math.max(0, now - next.createdAt))}`);
+      },
+      remove() {
+        confirmation?.close();
+        row.remove();
+      },
+    };
+  }
+
+  function setWorkers(workers: readonly WorkerSummary[]) {
+    const running = new Map(
+      workers.filter(({ status }) => status === 'running').map((worker) => [worker.id, worker]),
+    );
+    for (const [id, row] of workerRows) {
+      const worker = running.get(id);
+      if (worker && worker.runId === row.runId && worker.createdAt === row.createdAt) continue;
+      row.remove();
+      workerRows.delete(id);
+    }
+    const now = Date.now();
+    for (const worker of running.values()) {
+      let row = workerRows.get(worker.id);
+      if (!row) {
+        row = createWorkerRow(worker);
+        workerRows.set(worker.id, row);
+        workersCard.append(row.row);
+      }
+      row.update(worker, now);
+    }
+    workersEmpty.hidden = running.size > 0;
   }
 
   const targetError = createFieldError(doc);
@@ -449,6 +569,8 @@ export function createSubagentSettings({
   renderTargets();
 
   return {
+    workersCard,
+    setWorkers,
     target,
     targetError: targetError.element,
     setTargetError,

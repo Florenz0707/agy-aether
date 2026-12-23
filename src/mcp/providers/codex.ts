@@ -1,8 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isRecord } from '../../shared/protocol.ts';
-import { isSafeModel, REASONING_EFFORTS, redactSensitiveText } from '../../shared/subagents.ts';
+import {
+  isSafeModel,
+  REASONING_EFFORTS,
+  redactSensitiveText,
+  type WorkerProgressUpdate,
+} from '../../shared/subagents.ts';
 import {
   checkSessionId,
   cliEnvironment,
@@ -92,6 +97,78 @@ function parseOutput(raw: string) {
   return { text: messages.join('\n'), sessionId, usage };
 }
 
+function parseProgress(event: Record<string, unknown>, cwd: string): WorkerProgressUpdate[] {
+  switch (event.type) {
+    case 'turn.started':
+      return [{ kind: 'phase', phase: '运行中', summary: '处理任务中' }];
+    case 'turn.completed':
+      return [{ kind: 'phase', phase: '运行中', summary: '任务输出已完成' }];
+    case 'turn.failed':
+    case 'error':
+      return [{ kind: 'error', phase: '遇到错误', summary: 'Codex 执行失败' }];
+    case 'item.started':
+    case 'item.updated':
+    case 'item.completed':
+      break;
+    default:
+      return [];
+  }
+  const item = event.item;
+  if (!isRecord(item)) return [];
+  switch (item.type) {
+    case 'command_execution':
+      return [
+        {
+          kind: 'command',
+          phase: '执行命令',
+          summary:
+            typeof item.command === 'string' && item.command
+              ? '执行命令: ' + item.command
+              : '执行命令',
+        },
+      ];
+    case 'file_change': {
+      const changes: unknown[] = Array.isArray(item.changes) ? item.changes : [];
+      const paths = changes.flatMap((change) => {
+        if (!isRecord(change) || typeof change.path !== 'string' || !change.path) return [];
+        const path = isAbsolute(change.path) ? relative(cwd, change.path) : change.path;
+        return [!path || path === '..' || path.startsWith('../') ? basename(change.path) : path];
+      });
+      return [
+        {
+          kind: 'edit',
+          phase: '改文件',
+          summary: paths.length ? `修改 ${paths.length} 个文件: ${paths.join(', ')}` : '修改文件',
+        },
+      ];
+    }
+    case 'mcp_tool_call':
+      return [
+        {
+          kind: 'tool',
+          phase: '调用工具',
+          summary:
+            typeof item.tool === 'string' && item.tool ? '调用工具: ' + item.tool : '调用工具',
+        },
+      ];
+    case 'reasoning':
+      return [{ kind: 'thinking', phase: '思考中', summary: '正在推理分析' }];
+    case 'agent_message':
+      return [
+        {
+          kind: 'output',
+          phase: '生成结果',
+          summary:
+            typeof item.text === 'string' && item.text.trim()
+              ? '任务输出: ' + item.text
+              : '正在生成任务结果',
+        },
+      ];
+    default:
+      return [{ kind: 'phase', phase: '运行中', summary: '正在处理任务步骤' }];
+  }
+}
+
 async function disabledMcpOverrides(options: CliRunOptions) {
   const env = cliEnvironment('codex', options);
   const command = findExecutable(options.command ?? 'codex', env);
@@ -169,6 +246,7 @@ async function run(options: CliRunOptions, worker: boolean) {
     args,
     permission,
     parseOutput,
+    (event) => parseProgress(event, options.cwd),
   );
 }
 

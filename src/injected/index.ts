@@ -28,6 +28,7 @@ import { createStyleEngine } from './style-engine.ts';
 import { createTelemetryUi } from './telemetry-ui.ts';
 import { createTurnOutline } from './turn-outline.ts';
 import { createToastManager } from './ui-kit.ts';
+import { createWorkerProgressUi } from './worker-progress-ui.ts';
 
 const QUOTA_REFRESH_MS = 60_000;
 const QUOTA_RETRY_MS = 2000;
@@ -92,6 +93,7 @@ function startRenderer(host: Window) {
   ];
   if (context.document) {
     modules.push(
+      createWorkerProgressUi(context.document),
       createModelPicker(context.document),
       createTurnOutline(context.document),
       createFileContextMenu(context.document),

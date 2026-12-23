@@ -20,6 +20,7 @@ import {
   type RpcResults,
   VERSION,
 } from '../src/shared/protocol.ts';
+import type { WorkerSummary } from '../src/shared/subagents.ts';
 import {
   EMPTY_QUOTA,
   type ProjectPartitionsState,
@@ -1437,6 +1438,81 @@ test('opening settings preserves the ambient glow and its diagnostic while the c
   assert.equal(f.doc.querySelector('[data-aether-ui="ambient-glow"]'), glow);
   assert.equal(f.doc.querySelector('[data-aether-ui="ambient-ripple"]'), null);
   assert.equal(collectUiDiagnostics(f.document, state.config).ambientGlow.mounted, true);
+});
+
+test('external subagent settings manage active workers with and without a conversation', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100_000 });
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('外部子智能体');
+  const card = f.root().querySelector('[data-aether-ui="subagent-running-workers"]');
+  assert.ok(card);
+  assert.equal(f.root().querySelector('#aether-settings-subagents')?.firstChild, card);
+  const empty = card.querySelector('[data-aether-ui="subagent-workers-empty"]');
+  assert.equal(empty?.hidden, false);
+  const orphan: WorkerSummary = {
+    id: 'orphan-worker',
+    kind: 'codex',
+    role: '审校',
+    target: 'gpt-6.2-sol',
+    status: 'running',
+    permission: 'read-only',
+    createdAt: Date.now() - 72_000,
+    finishedAt: null,
+    currentPhase: '读文件',
+    lastActivity: '读取 README.md',
+  };
+  const assigned: WorkerSummary = {
+    ...orphan,
+    id: 'assigned-worker',
+    kind: 'claude',
+    conversationId: 'abcd1234-remaining',
+  };
+  const ended: WorkerSummary = {
+    ...orphan,
+    id: 'ended-worker',
+    status: 'aborted',
+    finishedAt: Date.now(),
+  };
+  f.modal.update({ ...state, workers: [orphan, assigned, ended] });
+  assert.equal(empty?.hidden, true);
+  const rows = card.querySelectorAll('[data-aether-ui="subagent-worker"]');
+  assert.equal(rows.length, 2);
+  const orphanRow = rows[0];
+  assert.ok(orphanRow);
+  assert.match(orphanRow.innerText, /Codex CLI · 审校 · gpt-6.2-sol/);
+  assert.match(orphanRow.innerText, /未归属会话（孤儿任务）/);
+  assert.match(orphanRow.innerText, /读文件 · 读取 README\.md/);
+  assert.match(orphanRow.innerText, /已运行 1 分 12 秒/);
+  assert.match(rows[1]?.innerText ?? '', /Claude CLI.*会话 abcd1234/);
+
+  const cancel = orphanRow.querySelector('button');
+  assert.ok(cancel);
+  const pending = f.requests.length;
+  cancel.click();
+  const dialog = f.root().querySelector('[data-aether-ui="subagent-worker-confirmation"]');
+  assert.ok(dialog);
+  assert.equal(f.requests.length, pending);
+  f.modal.update({ ...state, workers: [{ ...orphan, currentPhase: '思考中' }, assigned] });
+  assert.match(orphanRow.innerText, /思考中/);
+  assert.equal(dialog.isConnected, true);
+  const confirm = f.click('确认中止');
+  f.assertRequest('subagents:cancelWorker', { sessionId: orphan.id });
+  assert.equal(loading(confirm), 'true');
+  f.fail();
+  await until(() => loading(confirm) === null);
+  assert.match(dialog.innerText, /操作失败，请重试。/);
+  confirm.click();
+  f.assertRequest('subagents:cancelWorker', { sessionId: orphan.id });
+  f.reply({ ...ended, id: orphan.id });
+  await until(() => !dialog.isConnected);
+  f.modal.update({ ...state, workers: [assigned] });
+  assert.equal(orphanRow.isConnected, false);
+  f.modal.update({ ...state, workers: [ended] });
+  assert.equal(card.querySelector('[data-aether-ui="subagent-worker"]'), null);
+  assert.equal(empty?.hidden, false);
 });
 
 test('external subagent settings discover targets and manage credentials without pre-filling the key', async (t) => {

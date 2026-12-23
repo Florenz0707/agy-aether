@@ -14,9 +14,14 @@ import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isRecord, type PushEvent } from '../shared/protocol.ts';
 import {
+  isWorkerProgressEvent,
+  MAX_WORKER_PROGRESS_EVENTS,
   redactSensitiveText,
+  sanitizeWorkerPhase,
+  sanitizeWorkerProgressSummary,
   sanitizeWorkerActivity,
   SUBAGENT_PERMISSIONS,
+  WORKER_HEARTBEAT_INTERVAL_MS,
   type WorkerSummary,
 } from '../shared/subagents.ts';
 import { isConversationId } from '../shared/telemetry.ts';
@@ -34,7 +39,7 @@ export interface StoredWorker extends WorkerSummary {
 }
 
 const statuses = ['queued', 'running', 'completed', 'failed', 'aborted', 'timeout'];
-const scanIntervalMs = 3000;
+const scanIntervalMs = WORKER_HEARTBEAT_INTERVAL_MS;
 const timeoutGraceMs = 15_000;
 const maxRecordBytes = 8 * 1024 * 1024;
 
@@ -69,6 +74,34 @@ function pidAlive(pid: number | undefined | null) {
   return validPid(pid) && signal(pid, 0);
 }
 
+export function validStoredWorkerProgress(value: Record<string, unknown>): boolean {
+  return (
+    (value.conversationId === undefined || isConversationId(value.conversationId)) &&
+    (value.currentPhase === undefined || typeof value.currentPhase === 'string') &&
+    (value.progressEvents === undefined ||
+      (Array.isArray(value.progressEvents) && value.progressEvents.every(isWorkerProgressEvent)))
+  );
+}
+
+export function workerProgressSummary(worker: WorkerSummary, secrets?: readonly string[]) {
+  const { conversationId, currentPhase, progressEvents } = worker;
+  const phase = currentPhase && sanitizeWorkerPhase(currentPhase, secrets);
+  return {
+    ...(isConversationId(conversationId) ? { conversationId } : {}),
+    ...(phase ? { currentPhase: phase } : {}),
+    ...(progressEvents
+      ? {
+          progressEvents: progressEvents
+            .slice(-MAX_WORKER_PROGRESS_EVENTS)
+            .flatMap(({ at, kind, summary }) => {
+              const safe = sanitizeWorkerProgressSummary(summary, secrets);
+              return safe ? [{ at, kind, summary: safe }] : [];
+            }),
+        }
+      : {}),
+  };
+}
+
 function readStoredWorker(file: string): StoredWorker | null {
   let fd: number | undefined;
   try {
@@ -98,10 +131,14 @@ function readStoredWorker(file: string): StoredWorker | null {
       (value.childIdentity !== undefined && typeof value.childIdentity !== 'string') ||
       (value.heartbeatAt !== undefined && !count(value.heartbeatAt)) ||
       (value.timeoutMs !== undefined && (!count(value.timeoutMs) || value.timeoutMs === 0)) ||
+      !validStoredWorkerProgress(value) ||
       (value.lastActivity !== undefined && typeof value.lastActivity !== 'string')
     )
       return null;
-    return value as unknown as StoredWorker;
+    const worker = value as unknown as StoredWorker;
+    if (worker.progressEvents)
+      worker.progressEvents = worker.progressEvents.slice(-MAX_WORKER_PROGRESS_EVENTS);
+    return worker;
   } catch (error) {
     if (error instanceof SyntaxError || hasCode(error, 'ENOENT') || hasCode(error, 'ELOOP'))
       return null;
@@ -284,6 +321,7 @@ export function workerSummary(
     createdAt,
     finishedAt,
     ...workerObservation(worker, options),
+    ...workerProgressSummary(worker),
   };
 }
 

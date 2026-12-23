@@ -1,4 +1,5 @@
 import { isRecord } from '../../shared/protocol.ts';
+import type { WorkerProgressUpdate } from '../../shared/subagents.ts';
 import {
   checkSessionId,
   cliEvents,
@@ -55,6 +56,66 @@ function parseResult(result: Record<string, unknown>) {
   };
 }
 
+function toolProgress(name: string, rawInput: unknown): WorkerProgressUpdate {
+  const input = isRecord(rawInput) ? rawInput : {};
+  const detail = (label: string, ...values: unknown[]) => {
+    const target = values.filter((value) => typeof value === 'string' && value).join(' ');
+    return target ? label + ': ' + target : label;
+  };
+  switch (name) {
+    case 'Read':
+    case 'Grep':
+    case 'Glob':
+      return {
+        kind: 'read',
+        phase: '读文件',
+        summary: detail('读取工作区', input.file_path, input.path, input.pattern),
+      };
+    case 'Edit':
+    case 'Write':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return {
+        kind: 'edit',
+        phase: '改文件',
+        summary: detail('修改文件', input.file_path, input.notebook_path),
+      };
+    case 'Bash':
+      return { kind: 'command', phase: '执行命令', summary: detail('执行命令', input.command) };
+    default:
+      return { kind: 'tool', phase: '调用工具', summary: detail('调用工具', name) };
+  }
+}
+
+function parseProgress(event: Record<string, unknown>): WorkerProgressUpdate[] {
+  if (event.type === 'assistant' && isRecord(event.message) && Array.isArray(event.message.content))
+    return event.message.content.flatMap((block: unknown): WorkerProgressUpdate[] => {
+      if (!isRecord(block)) return [];
+      switch (block.type) {
+        case 'thinking':
+          return [{ kind: 'thinking', phase: '思考中', summary: '正在推理分析' }];
+        case 'tool_use':
+          return typeof block.name === 'string' ? [toolProgress(block.name, block.input)] : [];
+        case 'text':
+          return [{ kind: 'output', phase: '生成结果', summary: '正在生成任务结果' }];
+        default:
+          return [];
+      }
+    });
+  if (
+    event.type === 'error' ||
+    (event.type === 'result' &&
+      (event.is_error === true ||
+        (typeof event.subtype === 'string' && event.subtype !== 'success')))
+  )
+    return [{ kind: 'error', phase: '遇到错误', summary: 'Claude 执行失败' }];
+  if (event.type === 'result')
+    return [{ kind: 'output', phase: '生成结果', summary: '已收到任务结果' }];
+  if (event.type === 'system')
+    return [{ kind: 'phase', phase: '运行中', summary: 'Claude 会话已启动' }];
+  return [];
+}
+
 function run(options: CliRunOptions, worker: boolean) {
   checkSessionId(options.sessionId);
   const permission = cliPermission('claude', options, worker || options.sessionId !== undefined);
@@ -80,7 +141,7 @@ function run(options: CliRunOptions, worker: boolean) {
       '{"mcpServers":{}}',
     );
   }
-  return invokeCli('claude', options, args, permission, parseOutput);
+  return invokeCli('claude', options, args, permission, parseOutput, parseProgress);
 }
 
 export const runClaudeAsk = (options: CliRunOptions) => run(options, false);
