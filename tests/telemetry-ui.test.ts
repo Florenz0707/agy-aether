@@ -214,7 +214,7 @@ test('keeps the telemetry dashboard and composer free of worker controls', (t) =
 
   const dashboard = f.popover();
   assert.ok(dashboard);
-  assert.match(dashboard.innerText, /Aether 遥测仪表盘/);
+  assert.match(dashboard.innerText, /遥测概览/);
   assert.equal(dashboard.querySelector(workerCard), null);
   assert.doesNotMatch(dashboard.innerText, /外部子智能体|正在检查配置/);
 });
@@ -376,7 +376,7 @@ test('retries an empty activation once on popover open and once on tab return', 
   assert.equal(f.requests.length, 3);
 });
 
-test('renders flat metrics, the three dashboard cards, and correctly keyed turn footers', async (t) => {
+test('renders flat metrics, a sectioned dashboard, and correctly keyed turn footers', async (t) => {
   const f = fixture();
   t.after(f.close);
   const second = f.response(7);
@@ -431,41 +431,86 @@ test('renders flat metrics, the three dashboard cards, and correctly keyed turn 
   assert.equal(details.hidden, false);
   assert.equal(button.getAttribute('aria-controls'), details.id);
   assert.equal(button.getAttribute('aria-expanded'), 'true');
-  assert.match(details.innerText, /Aether 遥测仪表盘离线缓存/);
-  const quotaCard = details.querySelector('.aether-telemetry-card');
-  assert.equal(quotaCard?.firstElementChild?.innerText, '模型配额');
-  const alert = quotaCard?.querySelector('.aether-telemetry-note[data-tone="warning"]');
+  const sections = details.querySelectorAll('.aether-telemetry-section');
+  assert.equal(sections.length, 4);
+  assert.deepEqual(details.children, sections);
+  assert.equal(details.querySelector('.aether-telemetry-card'), null);
+  const [header, quotas, context, performance] = sections;
+  assert.ok(header && quotas && context && performance);
+  assert.equal(header.children[0]?.children[0]?.innerText, '遥测概览');
+  assert.equal(header.querySelector('.aether-telemetry-status')?.innerText, '离线缓存');
+  assert.equal(quotas.children[0]?.innerText, '模型配额');
+  const alert = quotas.querySelector('.aether-telemetry-note[data-tone="warning"]');
   assert.ok(alert);
-  assert.equal(alert.getAttribute('data-tone'), 'warning');
-  assert.equal(quotaCard?.querySelector('.aether-alert'), null);
+  assert.equal(quotas.querySelector('.aether-alert'), null);
   assert.match(alert.innerText, /配额服务离线，正在显示最近缓存的数据。/);
+
+  const quotaRows = quotas.querySelectorAll('.aether-telemetry-quota-row');
+  assert.equal(quotaRows.length, 2);
   assert.deepEqual(
-    details
-      .querySelectorAll('.aether-telemetry-card')
-      .map((node) => node.children[0]?.children[0]?.innerText ?? node.children[0]?.innerText),
-    ['模型配额', '上下文窗口', '速率与会话用量'],
+    quotaRows.map((node) => node.children.length),
+    [3, 3],
   );
-  assert.match(details.innerText, /Claude5 小时窗口65%重置 \d+ 分钟一周窗口40%/);
-  assert.match(details.innerText, /Gemini5 小时窗口90%一周窗口—/);
-  assert.match(details.innerText, /1K \/ 200K Token · 压缩 2 次系统700工具0对话历史300本轮输入0/);
-  assert.match(
-    details.innerText,
-    /合计 1\.2K Token.*42 tok\/s.*命中率80%.*首字耗时（TTFT）600 ms.*输入200缓存读取800输出234/,
+  assert.match(quotaRows[0]?.innerText ?? '', /Claude5h65%· \d+m周40%/);
+  assert.match(quotaRows[1]?.innerText ?? '', /Gemini5h90%周—/);
+  assert.equal(context.children[0]?.children[0]?.innerText, '上下文窗口');
+  assert.match(context.innerText, /1K \/ 200K Token · 压缩 2 次系统700用户0助手300工具0/);
+  const stats = performance.querySelector('.aether-telemetry-kpis');
+  assert.ok(stats);
+  assert.deepEqual(
+    stats.children.map((node) => node.innerText),
+    ['42 tok/s生成速率', '600ms首字耗时', '80%缓存命中', '1.2K2 轮 · 6s'],
   );
+  assert.equal(stats.children[1]?.querySelector('.aether-progress'), null);
+  assert.equal(stats.children[0]?.querySelector('svg')?.getAttribute('aria-hidden'), 'true');
+  assert.doesNotMatch(details.innerText, /实际模型/);
+  assert.equal(details.querySelector(workerCard), null);
+  for (const [section, labels, values] of [
+    [context, ['系统', '用户', '助手', '工具'], ['700', '0', '300', '0']],
+    [performance, ['输入', '缓存', '输出'], ['200', '800', '234']],
+  ] as const) {
+    const legend = section.querySelector('.aether-telemetry-legend');
+    assert.ok(legend);
+    assert.equal(legend.children.length, labels.length);
+    for (const [index, item] of legend.children.entries()) {
+      assert.equal(item.className, 'aether-telemetry-legend-item');
+      const [dot, label, value] = item.children;
+      assert.equal(item.children.length, 3);
+      assert.equal(dot?.className, 'aether-telemetry-dot');
+      assert.ok(dot?.style.background);
+      assert.equal(label?.innerText, labels[index]);
+      assert.equal(value?.innerText, values[index]);
+    }
+  }
+  const css = f.doc.querySelector("[data-aether-ui='telemetry-styles']")?.textContent ?? '';
+  const legendItemCss = css.match(/\.aether-telemetry-legend-item\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(legendItemCss, /display: inline-flex/);
+  assert.match(legendItemCss, /gap: 4px/);
+  assert.match(legendItemCss, /white-space: nowrap/);
+  assert.doesNotMatch(legendItemCss, /space-between/);
   assert.equal(details.querySelectorAll('progress').length, 0);
   assert.deepEqual(
     details
       .querySelectorAll('[role="progressbar"]')
       .map((node) => node.getAttribute('aria-valuenow')),
-    ['65', '40', '90', '0', '80'],
+    ['65', '40', '90', '0'],
   );
   const bars = details.querySelectorAll('.aether-stacked-bar');
   assert.equal(bars.length, 2);
-  assert.match(bars[0]?.getAttribute('aria-label') ?? '', /系统 700.*对话历史 300.*可用 199K/);
+  assert.match(bars[0]?.getAttribute('aria-label') ?? '', /系统 700.*助手 300.*可用 199K/);
   assert.match(bars[1]?.getAttribute('aria-label') ?? '', /输入 200.*缓存读取 800.*输出 234/);
   assert.match(details.querySelector('path')?.getAttribute('d') ?? '', /^M2 3 C41 3 41 21 80 21$/);
   const cachedQuota = f.state.quota;
   assert.ok(cachedQuota);
+  f.ui.update({
+    ...f.state,
+    quota: {
+      ...cachedQuota,
+      groups: [...cachedQuota.groups, { id: 'other', label: 'Other', buckets: [] }],
+    },
+  });
+  assert.equal(quotas.isConnected, false);
+  assert.equal(details.querySelectorAll('.aether-telemetry-quota-row').length, 3);
   f.ui.update({ ...f.state, quota: { ...cachedQuota, stale: true, offline: false } });
   assert.equal(details.querySelector('.aether-telemetry-status')?.innerText, '缓存');
   assert.match(
@@ -558,11 +603,18 @@ test('portals the dashboard above its button and tracks viewport and ancestor sc
   assert.equal(details.parentNode, f.doc.body);
   assert.equal(details.className, 'aether-ui aether-telemetry aether-telemetry-popover');
   assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), '');
+  const css = f.doc.querySelector("[data-aether-ui='telemetry-styles']")?.textContent ?? '';
   assert.match(
-    f.doc.querySelector("[data-aether-ui='telemetry-styles']")?.textContent ?? '',
-    /\.aether-telemetry\.aether-telemetry-popover\s*\{\s*position: fixed; z-index: 2147483640;/,
+    css,
+    /\.aether-telemetry\.aether-telemetry-popover\s*\{\s*position: fixed; z-index: 2147483640;[^}]*width: min\(476px, calc\(100vw - 16px\)\);/,
   );
-  assert.equal(details.style.left, '792px');
+  assert.match(
+    css,
+    /\.aether-telemetry-section \+ \.aether-telemetry-section \{\s*border-block-start: 1px solid var\(--aether-telemetry-quiet\);/,
+  );
+  details.rect = { left: 0, top: 0, right: 476, bottom: 275, width: 476, height: 275 };
+  f.window.dispatchEvent(new Event('resize'));
+  assert.equal(details.style.left, '716px');
   assert.equal(details.style.bottom, '148px');
 
   f.window.innerWidth = 640;
@@ -581,6 +633,10 @@ test('portals the dashboard above its button and tracks viewport and ancestor sc
   f.window.dispatchEvent(new Event('scroll'));
   assert.equal(details.style.left, '8px');
   assert.equal(details.style.bottom, '158px');
+
+  button.rect = { left: 40, top: 30, right: 68, bottom: 58, width: 28, height: 28 };
+  f.window.dispatchEvent(new Event('scroll'));
+  assert.equal(details.style.bottom, '379px');
 
   f.ui.unmount();
   assert.equal(f.popover(), null);
@@ -634,12 +690,9 @@ test('renders each direct telemetry metric independently', (t) => {
   assert.equal(f.quotaRefreshes(), 1);
   const details = f.popover();
   assert.ok(details);
-  assert.deepEqual(
-    details
-      .querySelectorAll('.aether-telemetry-card')
-      .map((node) => node.children[0]?.children[0]?.innerText ?? node.children[0]?.innerText),
-    ['模型配额', '上下文窗口', '速率与会话用量'],
-  );
+  assert.equal(details.querySelectorAll('.aether-telemetry-section').length, 4);
+  assert.ok(details.querySelector('.aether-telemetry-kpis'));
+  assert.equal(details.querySelector('.aether-telemetry-card'), null);
 });
 
 test('updates reset countdowns and uses a baseline with fewer than two usable turns', (t) => {
@@ -649,7 +702,10 @@ test('updates reset countdowns and uses a baseline with fewer than two usable tu
   f.attach();
   f.mount();
   const snapshot = telemetry();
-  f.ui.update({ ...f.state, telemetry: { ...snapshot, turns: snapshot.turns.slice(0, 1) } });
+  f.ui.update({
+    ...f.state,
+    telemetry: { ...snapshot, compactions: 0, turns: snapshot.turns.slice(0, 1) },
+  });
   const toolbar = f.toolbar();
   assert.ok(toolbar);
   toolbar.querySelector('button')?.click();
@@ -657,11 +713,12 @@ test('updates reset countdowns and uses a baseline with fewer than two usable tu
   assert.ok(details);
   assert.equal(details.querySelector('svg[data-empty]')?.getAttribute('data-empty'), '');
   assert.equal(details.querySelector('path')?.getAttribute('d'), 'M2 12H80');
-  assert.match(details?.innerText ?? '', /重置 8 分钟/);
+  assert.doesNotMatch(details.innerText, /压缩 0 次/);
+  assert.match(details.innerText, /5h65%· 8m/);
   t.mock.timers.tick(60_000);
-  assert.match(details?.innerText ?? '', /重置 7 分钟/);
+  assert.match(details.innerText, /5h65%· 7m/);
   t.mock.timers.tick(7 * 60_000);
-  assert.match(details?.innerText ?? '', /已到重置时间/);
+  assert.match(details.innerText, /5h65%· 待重置/);
 });
 
 test('reacts to late anchors, switches conversations without leaking prior turns, and tears down on toggle', async (t) => {
@@ -1107,10 +1164,7 @@ test('updates footer fields, token units and quota style across all telemetry su
     response.querySelector(footer)?.innerText ?? '',
     /18\.2K Token · 4 秒 · 缓存 82\.4% · GEMINI FLASH · 子智能体 35 Token/,
   );
-  assert.match(
-    dashboard.innerText,
-    /合计 18\.2K Token.*2 轮 · 总耗时 6 s平均速率 39 tok\/s实际模型GEMINI FLASH/,
-  );
+  assert.match(dashboard.innerText, /18\.2K2 轮 · 6s/);
   const quotaSelector = '[data-quota][data-tone="normal"]';
   assert.equal(toolbar.querySelectorAll(quotaSelector).length, 2);
   update({
@@ -1128,13 +1182,13 @@ test('updates footer fields, token units and quota style across all telemetry su
   });
   assert.equal(toolbar.getAttribute('data-indicator-tone'), 'muted');
   assert.match(toolbar.innerText, /速度 2,500 tok\/s/);
-  assert.match(dashboard.innerText, /1\.8万 \/ 20万 Token.*合计 1\.8万 Token/);
+  assert.match(dashboard.innerText, /1\.8万 \/ 20万 Token.*1\.8万2 轮 · 6s/);
   assert.equal(response.querySelector(footer)?.innerText, '1.8万 Token · GEMINI FLASH');
   assert.equal(toolbar.querySelectorAll(quotaSelector).length, 1);
   assert.equal(toolbar.querySelector('[data-quota][data-tone="critical"]')?.innerText, '40%');
   assert.match(
     dashboard.querySelector('[data-quota][data-tone="critical"]')?.innerText ?? '',
-    /一周窗口40%/,
+    /周40%/,
   );
   for (const styles of [toolbarStyles, popoverStyles]) {
     const calls = styles.mock.calls.map(({ arguments: args }) => args);

@@ -1,4 +1,4 @@
-import type { QuotaGroup, QuotaSnapshot } from './telemetry.ts';
+import type { QuotaBucket, QuotaGroup, QuotaSnapshot } from './telemetry.ts';
 
 export const EFFORT_LEVELS = ['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
@@ -12,7 +12,7 @@ export const EFFORT_LABELS = {
   xhigh: 'XHigh',
   max: 'Max',
 } satisfies Record<EffortLevel, string>;
-export const EFFORT_BADGES = { ...EFFORT_LABELS, auto: 'Auto', off: 'Off', medium: 'Med' };
+export const EFFORT_BADGES = { ...EFFORT_LABELS, auto: 'Auto', off: 'Off' };
 
 const effortAliases = {
   auto: 'auto',
@@ -253,12 +253,31 @@ export function filterModelGroups<T extends NativeOption>(
     .filter(({ cards }) => cards.length);
 }
 
-export function matchQuotaGroupForModel(card: ModelCard, groups: QuotaSnapshot['groups']) {
+const genericQuotaWords = new Set(['quota', 'models', 'model', 'oss', '配额', '模型']);
+
+function modelQuotaContext(card: ModelCard) {
   const name = tokens(card.baseName);
   const context = new Set([...(card.family === 'other' ? [] : [card.family]), ...name]);
   if (context.has('claude')) context.add('anthropic');
   if (context.has('gpt')) context.add('openai');
-  const generic = new Set(['quota', 'models', 'model', 'oss', '配额', '模型']);
+  return context;
+}
+
+function quotaGroupScore(group: QuotaGroup, context: ReadonlySet<string>) {
+  let score = 0;
+  for (const value of [group.id, group.label]) {
+    for (const clause of value.split(/[/,&+·|]+|\band\b|[与和、]/i)) {
+      const words = new Set(tokens(clause).filter((word) => !genericQuotaWords.has(word)));
+      if (words.size && [...words].every((word) => context.has(word)))
+        score = Math.max(score, words.size);
+    }
+  }
+  return score;
+}
+
+export function matchQuotaGroupForModel(card: ModelCard, groups: QuotaSnapshot['groups']) {
+  const name = tokens(card.baseName).join(' ');
+  const context = modelQuotaContext(card);
   let best: { group: QuotaGroup; fraction: number } | undefined;
   let bestScore = 0;
   for (const group of groups) {
@@ -266,18 +285,24 @@ export function matchQuotaGroupForModel(card: ModelCard, groups: QuotaSnapshot['
       group.buckets.find((bucket) => bucket.window === '5h')?.remainingFraction ??
       Math.min(...group.buckets.map((bucket) => bucket.remainingFraction));
     if (!Number.isFinite(fraction)) continue;
-    let score = 0;
-    for (const value of [group.id, group.label]) {
-      for (const clause of value.split(/[/,&+·|]+|\band\b|[与和、]/i)) {
-        const words = new Set(tokens(clause).filter((word) => !generic.has(word)));
-        if (words.size && [...words].every((word) => context.has(word)))
-          score = Math.max(score, words.size);
-      }
-    }
-    if (score && tokens(group.label).join(' ') === name.join(' ')) score += 0.25;
+    let score = quotaGroupScore(group, context);
+    if (score && tokens(group.label).join(' ') === name) score += 0.25;
     if (score <= bestScore) continue;
     best = { group, fraction };
     bestScore = score;
   }
   return best;
+}
+
+export function resolveFamilyQuota(cards: readonly ModelCard[], groups: QuotaSnapshot['groups']) {
+  const contexts = cards.map(modelQuotaContext);
+  const remaining: Partial<Record<QuotaBucket['window'], number>> = {};
+  for (const group of groups) {
+    if (!contexts.some((context) => quotaGroupScore(group, context) > 0)) continue;
+    for (const { window, remainingFraction } of group.buckets) {
+      if (!Number.isFinite(remainingFraction)) continue;
+      remaining[window] = Math.min(remaining[window] ?? Infinity, remainingFraction);
+    }
+  }
+  return remaining;
 }

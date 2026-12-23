@@ -3,7 +3,6 @@ import {
   formatDuration,
   formatModelShortName,
   formatPercent,
-  formatResetCountdown,
   formatTokens,
   resolveQuotaColorMap,
   resolveQuotaTone,
@@ -55,9 +54,9 @@ const quotaWindows = [
 ] as const;
 const contextSegments = {
   system: { label: '系统', color: 'var(--aether-ui-accent)' },
+  current: { label: '用户', color: 'var(--aether-telemetry-amber)' },
+  history: { label: '助手', color: 'var(--aether-telemetry-violet)' },
   tools: { label: '工具', color: 'var(--aether-telemetry-cyan)' },
-  history: { label: '对话历史', color: 'var(--aether-telemetry-violet)' },
-  current: { label: '本轮输入', color: 'var(--aether-telemetry-amber)' },
 } as const satisfies Record<ContextCategory['kind'], Omit<StackedBarSegment, 'value'>>;
 
 type TelemetryFlags = AetherConfig['telemetry'];
@@ -134,44 +133,75 @@ ${Object.entries(quotaThemeColors)
 }
 .aether-telemetry.aether-telemetry-popover {
   position: fixed; z-index: 2147483640; left: 8px; bottom: 8px;
-  width: min(404px, 90vw, calc(100vw - 16px)); max-height: min(560px, 62vh); overflow: auto;
-  display: grid; gap: 10px; margin: 0; padding: 12px; border-radius: 16px;
-  border: 1px solid var(--aether-ui-border); background: var(--aether-ui-popover);
+  box-sizing: border-box; width: min(476px, calc(100vw - 16px));
+  max-height: calc(100vh - 24px); overflow-y: auto;
+  display: block; margin: 0; padding: 0; border-radius: 16px;
+  border: 1px solid var(--aether-ui-border);
+  background: color-mix(in srgb, var(--aether-ui-popover) 94%, transparent);
+  backdrop-filter: blur(12px);
   box-shadow: light-dark(0 12px 32px #19274c26, 0 14px 36px #0009);
 }
 .aether-telemetry.aether-telemetry-popover[hidden] { display: none; }
 .aether-telemetry :is(h2, h3, h4, p) { margin: 0; }
 .aether-telemetry h2 { font-size: 13px; }
 .aether-telemetry h3 { font-size: 12px; }
-.aether-telemetry h4 { font-size: 11.5px; font-weight: 600; overflow-wrap: anywhere; }
 .aether-telemetry-row {
-  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px;
+  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 4px;
 }
 .aether-telemetry-note { color: var(--aether-ui-muted); }
 .aether-telemetry-note[data-tone="warning"] { color: var(--aether-ui-warning); }
 .aether-telemetry-status {
-  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px;
   color: var(--aether-ui-fg); background: color-mix(in srgb, var(--aether-ui-fg) 7%, transparent);
 }
-.aether-telemetry-card {
-  display: grid; gap: 8px; min-inline-size: 0; padding: 10px 11px; border-radius: 11px;
-  background: var(--aether-ui-card); border: 1px solid var(--aether-telemetry-quiet);
-  box-shadow: 0 1px 3px light-dark(#16223e10, #0004);
+.aether-telemetry-section { display: grid; gap: 4px; padding: 12px 14px; }
+.aether-telemetry-section + .aether-telemetry-section {
+  border-block-start: 1px solid var(--aether-telemetry-quiet);
 }
-.aether-telemetry-quota-group, .aether-telemetry-meter { display: grid; gap: 4px; min-inline-size: 0; }
-.aether-telemetry-quota-group + .aether-telemetry-quota-group {
-  border-block-start: 1px solid var(--aether-telemetry-quiet); padding-block-start: 8px;
+.aether-telemetry-quota-row {
+  display: grid; grid-template-columns: minmax(84px, 118px) repeat(2, minmax(0, 1fr));
+  gap: 8px; align-items: center;
 }
-.aether-telemetry-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; }
-.aether-telemetry-usage { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.aether-telemetry-usage .aether-telemetry-row { display: grid; gap: 2px; }
-.aether-telemetry-legend-label { display: inline-flex; align-items: center; gap: 4px; }
+.aether-telemetry-quota-name {
+  font-size: 11px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.aether-telemetry-meter {
+  display: grid; grid-template-columns: auto minmax(8px, 1fr) auto auto;
+  align-items: center; gap: 4px; min-inline-size: 0; white-space: nowrap;
+}
+.aether-telemetry-countdown { font-size: 10px; }
 .aether-telemetry-meter[data-tone] strong { color: var(--telemetry-tone); }
+.aether-telemetry .aether-progress { block-size: 5px; }
 .aether-telemetry-meter[data-tone] .aether-progress-fill { background: var(--telemetry-tone); }
-.aether-telemetry .aether-stacked-bar { block-size: 8px; }
-.aether-telemetry-rate { font-size: 15px; font-weight: 600; }
-.aether-telemetry-sparkline { width: 82px; height: 24px; color: var(--aether-telemetry-cyan); }
+.aether-telemetry .aether-stacked-bar { block-size: 7px; }
+.aether-telemetry-kpis {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.aether-telemetry-legend {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px;
+}
+.aether-telemetry-legend-item {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+}
+.aether-telemetry-kpis { margin-block-end: 3px; }
+.aether-telemetry-stat { display: grid; align-content: start; min-inline-size: 0; padding-inline: 8px; }
+.aether-telemetry-stat:first-child { padding-inline-start: 0; }
+.aether-telemetry-stat + .aether-telemetry-stat {
+  border-inline-start: 1px solid var(--aether-telemetry-quiet);
+}
+.aether-telemetry-value { display: flex; align-items: center; gap: 4px; }
+.aether-telemetry-value strong { font-size: 13px; font-weight: 700; }
+.aether-telemetry-stat .aether-telemetry-note { font-size: 10px; }
+.aether-telemetry-sparkline {
+  width: 34px; min-inline-size: 0; height: 13px; color: var(--aether-telemetry-cyan);
+}
 .aether-telemetry-sparkline[data-empty] { color: var(--aether-ui-muted); opacity: .55; }
+@media (max-width: 440px) {
+  .aether-telemetry-quota-row {
+    grid-template-columns: minmax(72px, 1fr) minmax(0, 2fr); gap: 2px 8px;
+  }
+  .aether-telemetry-meter { grid-column: 2; }
+}
 .aether-ui[data-aether-ui='turn-metrics'] {
   display: inline-flex; align-items: center; min-inline-size: 0;
   margin-inline-start: auto; white-space: nowrap; color: var(--aether-ui-muted, GrayText);
@@ -258,6 +288,14 @@ function hasNativeResponseControl(element: Element) {
 
 function recentSpeed(value: number | null, unit: TokenUnit) {
   return value === null ? '— tok/s' : `${formatTokens(value, unit)} tok/s`;
+}
+
+function compactResetCountdown(resetAt: number, now: number) {
+  if (resetAt <= now) return '待重置';
+  const minutes = Math.ceil((resetAt - now) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24) return `${Math.floor(hours / 24)}d${hours % 24}h`;
+  return `${hours ? `${hours}h` : ''}${minutes % 60}m`;
 }
 
 function quotaStatus(quota: QuotaSnapshot | undefined) {
@@ -465,24 +503,26 @@ export function createTelemetryUi(
     return node;
   }
 
-  function card(title: string, note?: string) {
-    const node = styled('section', 'card');
-    const heading = element('h3', title);
-    node.append(note ? row(heading, styled('span', 'note', note)) : heading);
+  function section(...children: HTMLElement[]) {
+    const node = styled('section', 'section');
+    node.append(...children);
     return node;
   }
 
-  function meter(label: string, value: number | undefined, ariaLabel = label) {
+  function meter(label: HTMLElement, value: number | undefined, ariaLabel: string) {
     const node = styled('div', 'meter');
     const bar = createProgressBar(doc, { value: (value ?? 0) * 100, ariaLabel }).element;
     if (value === undefined) bar.setAttribute('aria-hidden', 'true');
-    node.append(
-      row(
-        styled('span', 'note', label),
-        element('strong', value === undefined ? '—' : formatPercent(value)),
-      ),
-      bar,
-    );
+    node.append(label, bar, element('strong', value === undefined ? '—' : formatPercent(value)));
+    return node;
+  }
+
+  function stat(label: string, value: string, trend?: SVGElement) {
+    const node = styled('div', 'stat');
+    const reading = styled('div', 'value');
+    reading.append(element('strong', value));
+    if (trend) reading.append(trend);
+    node.append(reading, styled('span', 'note', label));
     return node;
   }
 
@@ -490,7 +530,7 @@ export function createTelemetryUi(
     label: string,
     segments: StackedBarSegment[],
     barSegments = segments,
-    compact = false,
+    shortLabels?: readonly string[],
   ) {
     const unit = state.config.telemetry.tokenUnit;
     const bar = createStackedBar(doc, { ariaLabel: label, segments: barSegments }).element;
@@ -500,14 +540,19 @@ export function createTelemetryUi(
     bar.setAttribute('aria-label', [label, ...descriptions].join(' · '));
     for (const [index, child] of Array.from(bar.children).entries())
       child.setAttribute('title', descriptions[index] ?? '');
-    const legend = styled('div', 'grid');
-    if (compact) legend.className += ' aether-telemetry-usage';
-    for (const segment of segments) {
-      const key = styled('span', 'legend-label');
+    const legend = styled('div', 'legend');
+    for (const [index, segment] of segments.entries()) {
+      const entry = styled('span', 'legend-item');
       const dot = styled('span', 'dot');
       dot.style.background = segment.color;
-      key.append(dot, element('span', segment.label));
-      legend.append(row(key, element('strong', formatTokens(segment.value, unit))));
+      entry.append(
+        dot,
+        element('span', shortLabels?.[index] ?? segment.label),
+        element('strong', formatTokens(segment.value, unit)),
+      );
+      if (segment.label === contextSegments.history.label)
+        entry.title = '对话历史（含历史用户消息）';
+      legend.append(entry);
     }
     return [bar, legend];
   }
@@ -548,7 +593,7 @@ export function createTelemetryUi(
       if (doc.hidden) return;
       const now = Date.now();
       for (const { node, resetAt } of countdowns) {
-        const text = `重置 ${formatResetCountdown(resetAt, now)}`;
+        const text = `· ${compactResetCountdown(resetAt, now)}`;
         if (node.textContent !== text) node.textContent = text;
       }
     }
@@ -560,9 +605,12 @@ export function createTelemetryUi(
       const status = quotaStatus(quota);
       const badge = styled('span', 'status');
       badge.setAttribute('data-tone', status.tone);
-      badge.append(styled('span', 'dot'), element('span', status.label));
-
-      const quotas = card('模型配额');
+      badge.append(
+        styled('span', 'dot'),
+        element('span', status.tone === 'healthy' ? '已连接' : status.label),
+      );
+      const header = section(row(element('h2', '遥测概览'), badge));
+      const quotas = section(element('h3', '模型配额'));
       if (quota?.offline || quota?.stale) {
         const message = quota.offline
           ? quota.groups.length
@@ -574,11 +622,14 @@ export function createTelemetryUi(
         quotas.append(note);
       }
       for (const group of quota?.groups ?? []) {
-        const groupNode = styled('div', 'quota-group');
-        const grid = styled('div', 'grid');
-        for (const { key, label } of quotaWindows) {
+        const groupNode = styled('div', 'quota-row');
+        const name = styled('h4', 'quota-name', group.label);
+        name.title = group.label;
+        groupNode.append(name);
+        for (const { key, label, short } of quotaWindows) {
           const bucket = group.buckets.find(({ window }) => window === key);
-          const item = meter(label, bucket?.remainingFraction, `${group.label} ${label}剩余配额`);
+          const caption = styled('span', 'note', short);
+          const item = meter(caption, bucket?.remainingFraction, `${group.label} ${label}剩余配额`);
           if (bucket) {
             item.setAttribute('data-quota', '');
             item.setAttribute(
@@ -587,44 +638,52 @@ export function createTelemetryUi(
             );
             if (bucket.resetAt !== null) {
               const countdown = styled('span', 'note');
+              countdown.className += ' aether-telemetry-countdown';
+              countdown.title = '重置倒计时';
               countdowns.push({ node: countdown, resetAt: bucket.resetAt });
               item.append(countdown);
             }
           }
-          grid.append(item);
+          groupNode.append(item);
         }
-        groupNode.append(element('h4', group.label), grid);
         quotas.append(groupNode);
       }
       if (!quota?.groups.length) quotas.append(styled('p', 'note', '暂无配额数据'));
 
       const usage = snapshot;
-      const contextCard = card(
-        '上下文窗口',
+      const contextHeading = element('h3', '上下文窗口');
+      const contextSection = section(
         usage
-          ? `${formatTokens(usage.contextUsedTokens, tokenUnit)} / ${formatTokens(usage.contextMaxTokens, tokenUnit)} Token · 压缩 ${usage.compactions} 次`
-          : undefined,
+          ? row(
+              contextHeading,
+              styled(
+                'span',
+                'note',
+                `${formatTokens(usage.contextUsedTokens, tokenUnit)} / ${formatTokens(usage.contextMaxTokens, tokenUnit)} Token` +
+                  (usage.compactions > 0 ? ` · 压缩 ${usage.compactions} 次` : ''),
+              ),
+            )
+          : contextHeading,
       );
-      const performance = card(
-        '速率与会话用量',
-        usage ? `合计 ${formatTokens(usage.totalTokens, tokenUnit)} Token` : undefined,
-      );
-      const speed = styled('div', 'meter');
-      speed.append(
-        styled('span', 'note', 'Token 生成速率'),
-        row(
-          styled('strong', 'rate', recentSpeed(usage?.speedTokensPerSec ?? null, tokenUnit)),
+      const measured = usage?.turns.filter(({ durationMs }) => durationMs !== null) ?? [];
+      const duration = measured.reduce((sum, turn) => sum + (turn.durationMs ?? 0), 0);
+      const totalTime = formatDuration(measured.length ? duration : null).replace(/ (?=m?s$)/, '');
+      const stats = styled('div', 'kpis');
+      stats.append(
+        stat(
+          '生成速率',
+          recentSpeed(usage?.speedTokensPerSec ?? null, tokenUnit),
           sparkline(usage?.turns ?? []),
         ),
-      );
-      performance.append(
-        speed,
-        meter('Prompt 缓存命中率', usage?.cacheHitRate),
-        row(
-          styled('span', 'note', '首字耗时（TTFT）'),
-          element('strong', formatDuration(usage?.latestTtftMs ?? null)),
+        stat('首字耗时', formatDuration(usage?.latestTtftMs ?? null).replace(/ (?=m?s$)/, '')),
+        stat('缓存命中', usage ? formatPercent(usage.cacheHitRate) : '—'),
+        stat(
+          usage ? `${usage.turns.length} 轮 · ${totalTime}` : '会话用量',
+          usage ? formatTokens(usage.totalTokens, tokenUnit) : '—',
         ),
       );
+      stats.lastElementChild?.setAttribute('aria-label', '会话用量');
+      const performance = section(stats);
       if (usage) {
         const categories = Object.entries(contextSegments).map(([kind, segment]) => ({
           ...segment,
@@ -644,7 +703,7 @@ export function createTelemetryUi(
             color: 'transparent',
           },
         ];
-        contextCard.append(...stackedData('上下文占比分布', categories, contextBar));
+        contextSection.append(...stackedData('上下文占比分布', categories, contextBar));
         const totals = [
           { label: '输入', value: usage.inputTokens, color: 'var(--aether-ui-accent)' },
           {
@@ -654,39 +713,14 @@ export function createTelemetryUi(
           },
           { label: '输出', value: usage.outputTokens, color: 'var(--aether-telemetry-violet)' },
         ];
-        performance.append(...stackedData('会话用量分布', totals, totals, true));
-        const measured = usage.turns.filter(({ durationMs }) => durationMs !== null);
-        const duration = measured.reduce((sum, turn) => sum + (turn.durationMs ?? 0), 0);
-        const generated = measured.reduce((sum, turn) => sum + turn.outputTokens, 0);
-        const model = formatModelShortName(
-          usage.turns.findLast((turn) => turn.model)?.model ?? usage.model,
-        );
         performance.append(
-          row(
-            styled(
-              'span',
-              'note',
-              `${usage.turns.length} 轮 · 总耗时 ${formatDuration(measured.length ? duration : null)}`,
-            ),
-            styled(
-              'span',
-              'note',
-              `平均速率 ${recentSpeed(duration ? (generated * 1000) / duration : null, tokenUnit)}`,
-            ),
-          ),
+          ...stackedData('会话用量分布', totals, totals, ['输入', '缓存', '输出']),
         );
-        if (model)
-          performance.append(row(styled('span', 'note', '实际模型'), element('strong', model)));
       } else {
-        contextCard.append(styled('p', 'note', '暂无会话数据'));
+        contextSection.append(styled('p', 'note', '暂无会话数据'));
       }
 
-      details.replaceChildren(
-        row(element('h2', dashboardTitle), badge),
-        quotas,
-        contextCard,
-        performance,
-      );
+      details.replaceChildren(header, quotas, contextSection, performance);
       tick();
     }
 
@@ -694,14 +728,18 @@ export function createTelemetryUi(
       const win = doc.defaultView;
       if (!win || details.hidden || !(win.innerWidth > 0 && win.innerHeight > 0)) return;
       const anchor = button.getBoundingClientRect?.();
-      const width = details.getBoundingClientRect?.().width;
-      if (!anchor || !(anchor.width > 0) || !width) return;
-      const left = Math.max(8, Math.min(anchor.left, win.innerWidth - width - 8));
+      const bounds = details.getBoundingClientRect?.();
+      if (!anchor || !(anchor.width > 0) || !bounds?.width) return;
+      const left = Math.max(8, Math.min(anchor.left, win.innerWidth - bounds.width - 8));
+      const above = win.innerHeight - anchor.top + 8;
+      const below = win.innerHeight - anchor.bottom - bounds.height - 8;
+      const maxBottom = Math.max(8, win.innerHeight - bounds.height - 8);
+      const bottom = above <= maxBottom ? Math.max(8, above) : Math.max(8, below);
       details.style.left = `${left}px`;
-      details.style.bottom = `${win.innerHeight - anchor.top + 8}px`;
+      details.style.bottom = `${Math.min(bottom, maxBottom)}px`;
     }
 
-    function setOpen(open: boolean) {
+    function setOpen(open: boolean | string) {
       if (open === !details.hidden) return;
       tooltip.hide();
       details.hidden = !open;
