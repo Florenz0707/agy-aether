@@ -116,10 +116,17 @@ function fixture(t: { after(callback: () => void): void }) {
     return editor;
   }
 
-  function dispatch(type: string, element: StubNode | null = doc.activeElement, init = {}) {
-    const event = Object.assign(new Event(type), init);
+  function dispatch(
+    type: string,
+    element: StubNode | null = doc.activeElement,
+    init = {},
+    throughWindow = false,
+  ) {
+    const event = Object.assign(new Event(type, { cancelable: true }), init);
     Object.defineProperty(event, 'target', { value: element });
+    if (throughWindow) window.dispatchEvent(event);
     doc.dispatchEvent(event);
+    return event;
   }
 
   function focus(editor: StubNode) {
@@ -189,6 +196,159 @@ test('textarea takes over only on focus with a collapsed selection and restores 
   assert.ok(f.ui('smooth-caret'));
   other.focus();
   f.dispatch('focusout', editor);
+  f.assertRestored(editor);
+});
+
+test('an outside pointer press blurs once and suppresses host refocus throughout the gesture', (t) => {
+  const f = fixture(t);
+  const editor = f.field('textarea');
+  editor.value = 'beginning to end';
+  const message = f.doc.createElement('p');
+  f.doc.body.append(message);
+  const blur = t.mock.fn(() => {
+    f.doc.body.focus();
+    f.dispatch('focusout', editor);
+  });
+  Object.assign(editor, { blur });
+  f.focus(editor);
+  assert.equal(f.ui('smooth-caret')?.style.transform, 'translate(0px, 0px)');
+  Object.assign(editor, { selectionStart: 1, selectionEnd: 1 });
+  f.dispatch('input');
+  assert.equal(f.frames.size, 1);
+
+  f.window.addEventListener(
+    'pointerdown',
+    () => {
+      assert.equal(f.doc.activeElement, f.doc.body);
+      f.assertRestored(editor);
+      f.focus(editor);
+    },
+    { once: true, capture: true },
+  );
+  for (const type of ['mousedown', 'mouseup', 'click']) {
+    message.addEventListener(type, () => {
+      Object.assign(editor, { selectionStart: 0, selectionEnd: 0 });
+      f.focus(editor);
+      f.assertRestored(editor);
+      Object.assign(editor, {
+        selectionStart: editor.value.length,
+        selectionEnd: editor.value.length,
+      });
+      f.dispatch('selectionchange');
+      f.assertRestored(editor);
+    });
+  }
+  const press = f.dispatch('pointerdown', message, {}, true);
+  assert.equal(press.defaultPrevented, false);
+  assert.equal(blur.mock.callCount(), 1);
+  f.assertRestored(editor);
+
+  message.dispatchEvent(new Event('mousedown'));
+  f.dispatch('pointerup', message);
+  message.dispatchEvent(new Event('mouseup'));
+  message.dispatchEvent(new Event('click'));
+  f.dispatch('select', editor);
+  f.assertRestored(editor);
+
+  f.dispatch('pointerdown', editor);
+  f.dispatch('pointerup', editor);
+  assert.equal(f.ui('smooth-caret')?.style.transform, 'translate(128px, 0px)');
+  assert.ok(f.ui('smooth-caret')?.hasAttribute('data-settled'));
+  assert.equal(f.frames.size, 0);
+  assert.equal(editor.hasAttribute(target), true);
+  Object.assign(editor, { selectionStart: 0, selectionEnd: 0 });
+  f.dispatch('input');
+  assert.equal(f.frames.size, 1);
+});
+
+for (const edit of ['input', 'keydown']) {
+  test(`Tab focus snaps a contenteditable selection into place until ${edit}`, (t) => {
+    const f = fixture(t);
+    const editor = f.field('div');
+    editor.setAttribute('contenteditable', 'true');
+    const text = f.doc.createTextNode('beginning to end');
+    editor.append(text);
+    const outside = f.doc.createElement('button');
+    f.doc.body.append(outside);
+    Object.assign(editor, {
+      blur() {
+        outside.focus();
+        f.dispatch('focusout', editor);
+      },
+    });
+    f.select(text, rect(30, 34, 0, 18));
+    f.focus(editor);
+    f.dispatch('pointerdown', outside);
+    f.focus(editor);
+    f.assertRestored(editor);
+
+    outside.focus();
+    f.dispatch('keydown', outside, { key: 'Tab' });
+    f.setTime(200);
+    f.focus(editor);
+    const caret = f.ui('smooth-caret');
+    const trail = f.ui('smooth-caret-trail');
+    assert.ok(caret && trail);
+    const trailStyle = trail.style as unknown as CSSStyleDeclaration;
+    assert.equal(caret.style.transform, 'translate(0px, 4px)');
+    assert.equal(trailStyle.display, 'none');
+    assert.equal(f.frames.size, 0);
+
+    f.setTime(319);
+    f.select(text, rect(158, 34, 0, 18), true, text.data.length);
+    assert.equal(caret.style.transform, 'translate(128px, 4px)');
+    assert.equal(trailStyle.display, 'none');
+    assert.equal(f.frames.size, 0);
+
+    f.dispatch(edit, editor, { key: 'ArrowLeft' });
+    f.select(text, rect(78, 34, 0, 18), true, 6);
+    assert.equal(f.frames.size, 1);
+    assert.equal(caret.hasAttribute('data-settled'), false);
+    assert.equal(trailStyle.display, '');
+  });
+}
+
+test('a composer control keeps focus and suppresses the pointer gesture until editing resumes', (t) => {
+  const f = fixture(t);
+  const editor = f.field('textarea');
+  editor.value = 'beginning to end';
+  const blur = t.mock.fn();
+  Object.assign(editor, { blur });
+  const control = f.doc.createElement('div');
+  control.setAttribute('role', 'combobox');
+  const label = f.doc.createElement('span');
+  control.append(label);
+  f.box.append(control);
+  f.focus(editor);
+
+  const press = f.dispatch('pointerdown', f.box, {
+    composedPath: () => [label, control, f.box],
+  });
+  assert.equal(press.defaultPrevented, false);
+  assert.equal(blur.mock.callCount(), 0);
+  assert.equal(f.doc.activeElement, editor);
+  Object.assign(editor, { selectionStart: 9, selectionEnd: 9 });
+  f.dispatch('selectionchange');
+  f.dispatch('pointerup', control);
+  f.dispatch('select', editor);
+  f.assertRestored(editor);
+
+  f.dispatch('keydown', editor);
+  assert.equal(f.ui('smooth-caret')?.style.transform, 'translate(72px, 0px)');
+  assert.equal(f.frames.size, 0);
+});
+
+test('refresh clears a running caret when the document loses focus before the blur event', (t) => {
+  const f = fixture(t);
+  const editor = f.field('textarea');
+  editor.value = 'hello';
+  f.focus(editor);
+  Object.assign(editor, { selectionStart: 5, selectionEnd: 5 });
+  f.dispatch('input');
+  assert.equal(f.frames.size, 1);
+
+  f.doc.focused = false;
+  f.dispatch('selectionchange');
   f.assertRestored(editor);
 });
 

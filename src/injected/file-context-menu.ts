@@ -130,8 +130,19 @@ const pathEvidence = fileAttributes.filter(
 const fileEvidence = ['a[href]', ...pathEvidence.map((name) => `[${name}]`)].join(', ');
 const editable = "input, textarea, [contenteditable='true'], [contenteditable='']";
 const excluded = `.xterm, ${editable}`;
-const excludedEffectSurface =
-  "[data-testid='sidebar'], aside, [data-testid='titlebar'], [data-testid='titlebar-actions'], [data-testid='agent-input-box']";
+const excludedSurface = [
+  "[data-testid='sidebar']",
+  'aside',
+  'nav',
+  "[data-testid='conversation-row-sidebar']",
+  "[data-testid='conversation-row-history']",
+  "[data-testid='project-name']",
+  "[data-testid='workspace-name']",
+  '[data-aether-partition-member]',
+  "[data-testid='titlebar']",
+  "[data-testid='titlebar-actions']",
+  "[data-testid='agent-input-box']",
+].join(', ');
 const styles = `
 [data-aether-ui="file-context-menu"], [data-aether-ui="file-context-submenu"] {
   position: fixed; z-index: 10001; inline-size: max-content;
@@ -1184,7 +1195,9 @@ export function createFileContextMenu(doc: Document): RendererModule {
     const decision: ContextDecision = {
       enabled: Boolean(context && lifecycle),
       inAetherUi: [...path, ...frameChain].some((element) => element.closest('[data-aether-ui]')),
-      inExcluded: [...path, ...frameChain].some((element) => element.closest(excluded)),
+      inExcluded: [...path, ...frameChain].some((element) =>
+        element.closest(`${excluded}, ${excludedSurface}`),
+      ),
       hadSelection: selection ?? false,
       currentSelection: hasSelection(source),
       inChatScope: false,
@@ -1211,11 +1224,14 @@ export function createFileContextMenu(doc: Document): RendererModule {
     selection: boolean | undefined,
   ): ContextDecision['reason'] {
     const target = path[0];
+    if (decision.inExcluded) {
+      closeMenu();
+      return 'excluded';
+    }
     if (decision.inAetherUi) return 'aether-ui';
     closeMenu();
     if (event.shiftKey) return 'shift';
     if (!target) return 'no-target';
-    if (decision.inExcluded) return 'excluded';
 
     const bridge = context?.bridge;
     if (!bridge) return 'disabled';
@@ -1228,11 +1244,14 @@ export function createFileContextMenu(doc: Document): RendererModule {
     };
     decision.inChatScope = [...path, ...frameChain].some((element) => element.closest(chatScope));
     decision.inEffectSurface =
-      ![...path, ...frameChain].some((element) =>
-        element.closest(`${excludedEffectSurface}, ${excluded}`),
-      ) &&
-      (inSurface(localSurface, path) || Boolean(topFrame && inSurface(topSurface, [topFrame])));
-    const file = probe(() => findFile(target, doc));
+      inSurface(localSurface, path) || Boolean(topFrame && inSurface(topSurface, [topFrame]));
+    const inConversation = decision.inChatScope || decision.inEffectSurface;
+    // Changes and standalone file rows can live outside the conversation.
+    const file =
+      inConversation ||
+      path.some((element) => element.closest(`${fileContainers}, ${fileEvidence}`))
+        ? probe(() => findFile(target, doc))
+        : undefined;
     if (file) {
       decision.fileKind =
         absolutePath.test(file.path) || file.path.startsWith('~/')
@@ -1241,14 +1260,13 @@ export function createFileContextMenu(doc: Document): RendererModule {
             ? 'rel'
             : 'bare';
     }
-    const conversationId =
-      decision.inChatScope || decision.inEffectSurface
-        ? (probe(() => findActiveConversationId(source)) ??
-          localSurface?.conversationId ??
-          (topFrame ? probe(() => findActiveConversationId(doc)) : null) ??
-          topSurface?.conversationId ??
-          null)
-        : null;
+    const conversationId = inConversation
+      ? (probe(() => findActiveConversationId(source)) ??
+        localSurface?.conversationId ??
+        (topFrame ? probe(() => findActiveConversationId(doc)) : null) ??
+        topSurface?.conversationId ??
+        null)
+      : null;
     decision.hasConversationId = Boolean(conversationId);
     const exportId = (selection ?? decision.currentSelection) ? null : conversationId;
     if (!file && !exportId) return conversationId ? 'selection' : 'no-match';

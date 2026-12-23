@@ -349,8 +349,8 @@ for (const [kind, invoke, prompt] of [
       invoke({
         ...mock,
         prompt,
-        timeoutMs: prompt === 'hard' ? 700 : 1500,
-        idleTimeoutMs: 350,
+        timeoutMs: prompt === 'hard' ? 900 : 1500,
+        idleTimeoutMs: prompt === 'hard' ? 600 : 350,
       }),
       prompt === 'idle' ? /idle-timeout/ : /CLI timeout/,
     );
