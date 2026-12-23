@@ -4,6 +4,9 @@ import {
   isSafeModel,
   redactSensitiveText,
   sanitizeWorkerActivity,
+  sanitizeWorkerPhase,
+  sanitizeWorkerProgressSummary,
+  type WorkerProgressUpdate,
   type CliBackendStatus,
   type ReasoningEffort,
   type SubagentPermission,
@@ -30,6 +33,7 @@ export interface CliRunOptions extends CliBackendOptions {
   signal?: AbortSignal;
   onSpawn?: (pid: number) => void;
   onActivity?: (summary: string) => void;
+  onProgress?: (event: WorkerProgressUpdate) => void;
 }
 
 export interface CliRunResult {
@@ -124,7 +128,13 @@ const ACTIVITY_LABELS = new Map([
   ['error', '后端报告错误'],
 ]);
 
-function streamActivity(env: NodeJS.ProcessEnv, onActivity: (summary: string) => void) {
+type ProgressParser = (event: Record<string, unknown>) => WorkerProgressUpdate[];
+
+function streamActivity(
+  env: NodeJS.ProcessEnv,
+  { onActivity, onProgress }: CliRunOptions,
+  parseProgress: ProgressParser | undefined,
+) {
   const pending: Record<'stdout' | 'stderr', string | null> = { stdout: '', stderr: '' };
   return (chunk: string, stream: 'stdout' | 'stderr') => {
     let newest = '';
@@ -137,6 +147,19 @@ function streamActivity(env: NodeJS.ProcessEnv, onActivity: (summary: string) =>
       pending[stream] = complete ? '' : value;
       if (!complete || !value?.trim()) continue;
       const event = cliEvents(value)[0];
+      if (event && onProgress && parseProgress && stream === 'stdout') {
+        const updates = parseProgress(event);
+        for (const update of updates) {
+          const summary = sanitizeWorkerProgressSummary(redactCli(update.summary, env, true));
+          const phase = update.phase && sanitizeWorkerPhase(redactCli(update.phase, env, true));
+          if (summary) onProgress({ kind: update.kind, summary, ...(phase ? { phase } : {}) });
+        }
+        if (updates.length) {
+          newest = '';
+          continue;
+        }
+      }
+      if (!onActivity) continue;
       const label = event
         ? (ACTIVITY_LABELS.get(String(event.type)) ?? '收到后端进展')
         : /^[\s]*[{[]/.test(value)
@@ -145,7 +168,7 @@ function streamActivity(env: NodeJS.ProcessEnv, onActivity: (summary: string) =>
       const safe = redactCli(label, env, true);
       if (safe) newest = safe;
     }
-    if (newest) onActivity(newest);
+    if (newest) onActivity?.(newest);
   };
 }
 
@@ -190,6 +213,7 @@ export async function invokeCli(
   args: string[],
   permission: SubagentPermission,
   parse: (raw: string) => { text: string; sessionId: string | null; usage?: SubagentUsage },
+  parseProgress?: ProgressParser,
 ): Promise<CliRunResult> {
   if (options.model !== undefined && !isSafeModel(options.model))
     throw new Error('Invalid CLI model');
@@ -197,6 +221,10 @@ export async function invokeCli(
   const env = cliEnvironment(kind, options);
   const command = findExecutable(options.command ?? kind, env);
   if (!command) throw new Error(kind + ' CLI unavailable');
+  const onOutput =
+    options.onActivity || options.onProgress
+      ? streamActivity(env, options, parseProgress)
+      : undefined;
   const result = await runProcess(command, args, {
     cwd: options.cwd,
     env,
@@ -206,8 +234,10 @@ export async function invokeCli(
     idleTimeoutMs: options.idleTimeoutMs ?? 120_000,
     maxOutputBytes: 2 * 1024 * 1024,
     onSpawn: options.onSpawn,
-    onOutput: options.onActivity ? streamActivity(env, options.onActivity) : undefined,
+    onOutput,
   });
+  onOutput?.('\n', 'stdout');
+  onOutput?.('\n', 'stderr');
   if (result.status !== 'exited') throw new Error(kind + ' CLI ' + result.status);
   if (result.code !== 0)
     throw new Error(

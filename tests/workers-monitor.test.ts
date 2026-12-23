@@ -10,8 +10,8 @@ import {
   writeManagedWorker,
   type StoredWorker,
 } from '../src/core/workers-monitor.ts';
-import type { PushEvent } from '../src/shared/protocol.ts';
-import type { WorkerSummary } from '../src/shared/subagents.ts';
+import { decodePushEvent, type PushEvent } from '../src/shared/protocol.ts';
+import type { WorkerProgressEvent, WorkerSummary } from '../src/shared/subagents.ts';
 import { settleWatch, tempDir, until } from './helpers.ts';
 
 function fixture(
@@ -222,4 +222,58 @@ test('worker monitor only reaps an orphan group matching the persisted process i
     const [, signal] = await exited;
     assert.equal(signal, 'SIGKILL');
   }
+});
+
+test('worker monitor publishes bounded, redacted progress and validates optional fields', async (t) => {
+  const watcher: { notify?: (event: string, file: string | null) => void } = {};
+  const { put, snapshots } = fixture(t, {
+    watchDirectory(_, onChange) {
+      watcher.notify = onChange;
+      return { close() {}, on() {} };
+    },
+  });
+  const notify = watcher.notify;
+  assert.ok(notify);
+  const legacy = put('legacy');
+  notify('rename', 'legacy.json');
+  await until(() => snapshots.at(-1)?.some(({ id }) => id === legacy.id) ?? false);
+  assert.equal(snapshots.at(-1)?.[0]?.progressEvents, undefined);
+  const progressEvents: WorkerProgressEvent[] = Array.from({ length: 21 }, (_, at) => ({
+    at,
+    kind: 'read',
+    summary: `file-${at} api_key=private-fixture`,
+  }));
+  put('legacy', {
+    ...legacy,
+    conversationId: 'conversation-a',
+    currentPhase: ' 读文件\n',
+    progressEvents,
+  });
+  put('invalid-owner', { conversationId: '../conversation' });
+  put('invalid-event', { progressEvents: [{ at: -1, kind: 'read', summary: 'file' }] });
+  notify('rename', 'legacy.json');
+  await until(() => snapshots.length === 2);
+  const pushed = snapshots.at(-1);
+  assert.equal(pushed?.length, 1);
+  assert.equal(pushed?.[0]?.conversationId, 'conversation-a');
+  assert.equal(pushed?.[0]?.currentPhase, '读文件');
+  assert.deepEqual(
+    pushed?.[0]?.progressEvents,
+    progressEvents.slice(1).map(({ at, kind }) => ({
+      at,
+      kind,
+      summary: `file-${at} api_key=[redacted]`,
+    })),
+  );
+  assert.ok(decodePushEvent({ event: 'subagents:workersUpdated', data: pushed }));
+
+  put('legacy', {
+    ...legacy,
+    conversationId: 'conversation-a',
+    currentPhase: ' 读文件\n',
+    progressEvents: [...progressEvents, { at: 22, kind: 'read', summary: 'new file' }],
+  });
+  notify('rename', 'legacy.json');
+  await until(() => snapshots.length === 3);
+  assert.equal(snapshots.at(-1)?.[0]?.progressEvents?.at(-1)?.summary, 'new file');
 });

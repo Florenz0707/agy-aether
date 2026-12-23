@@ -5,6 +5,8 @@ import {
   isProviderMetadata,
   isSafeModel,
   redactSensitiveText,
+  sanitizeWorkerProgressSummary,
+  type WorkerProgressUpdate,
   type ProviderMetadata,
   type ProviderTestResult,
   type ReasoningEffort,
@@ -47,6 +49,7 @@ export interface DirectApiWorkerOptions extends DirectApiOptions {
   permissionCeiling?: SubagentPermission;
   maxSteps?: number;
   commandTimeoutMs?: number;
+  onProgress?: (event: WorkerProgressUpdate) => void;
 }
 
 export interface DirectApiWorkerResult extends DirectApiAnswer {
@@ -498,6 +501,31 @@ export async function askDirectApi(options: DirectApiOptions): Promise<DirectApi
   };
 }
 
+function toolProgress(call: DirectApiToolCall): WorkerProgressUpdate {
+  const args = isRecord(call.arguments) ? call.arguments : {};
+  const label = (description: string, target: unknown) =>
+    typeof target === 'string' && target ? description + ': ' + target : description;
+  switch (call.name) {
+    case 'read_file':
+    case 'list_dir':
+    case 'search_text':
+    case 'search_files':
+    case 'glob_files':
+      return {
+        kind: 'read',
+        phase: '读文件',
+        summary: label('读取工作区', args.path ?? args.pattern),
+      };
+    case 'write_file':
+    case 'edit_file':
+      return { kind: 'edit', phase: '改文件', summary: label('修改文件', args.path) };
+    case 'run_command':
+      return { kind: 'command', phase: '执行命令', summary: label('执行命令', args.command) };
+    default:
+      return { kind: 'tool', phase: '调用工具', summary: label('调用工具', call.name) };
+  }
+}
+
 export async function runDirectApiWorker(
   options: DirectApiWorkerOptions,
 ): Promise<DirectApiWorkerResult> {
@@ -527,7 +555,15 @@ export async function runDirectApiWorker(
   let calls: DirectApiToolCall[] = [];
   let steps = 0;
   let finishReason: DirectApiWorkerResult['finishReason'] = 'step-limit';
+  function report(event: WorkerProgressUpdate) {
+    if (options.onProgress && !signal.aborted)
+      options.onProgress({
+        ...event,
+        summary: sanitizeWorkerProgressSummary(event.summary, [options.apiKey ?? '']),
+      });
+  }
   while (steps < maxSteps) {
+    report({ kind: 'thinking', phase: '思考中', summary: `第 ${steps + 1} 轮推理中` });
     const turn = await request(options, model, history, tools.definitions, signal);
     steps++;
     const { inputTokens, outputTokens, cachedInputTokens, totalTokens } = turn.usage;
@@ -535,7 +571,10 @@ export async function runDirectApiWorker(
     totals.outputTokens += outputTokens;
     totals.cachedInputTokens += cachedInputTokens;
     totals.totalTokens += totalTokens;
-    if (turn.text) messages.push(safe(turn.text));
+    if (turn.text) {
+      messages.push(safe(turn.text));
+      report({ kind: 'output', phase: '生成结果', summary: '正在生成任务结果' });
+    }
     calls = turn.toolCalls;
     if (!calls.length) {
       finishReason = 'completed';
@@ -546,6 +585,7 @@ export async function runDirectApiWorker(
     const outcomes: ToolOutcome[] = [];
     for (const call of calls) {
       if (signal.aborted) throw new Error('Direct-API worker cancelled or timed out');
+      if (options.onProgress) report(toolProgress(call));
       const result = await tools.execute(call.name, call.arguments);
       outcomes.push({ ...call, ...result, output: safe(result.output) });
     }

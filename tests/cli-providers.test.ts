@@ -9,6 +9,7 @@ import test, { type TestContext } from 'node:test';
 import { detectClaudeBackend, runClaudeAsk, runClaudeWorker } from '../src/mcp/providers/claude.ts';
 import { detectCodexBackend, runCodexAsk, runCodexWorker } from '../src/mcp/providers/codex.ts';
 import { runProcess } from '../src/mcp/providers/process.ts';
+import type { WorkerProgressUpdate } from '../src/shared/subagents.ts';
 import { tempDir } from './helpers.ts';
 
 function fixture(t: TestContext, kind: 'codex' | 'claude', mcpList = '[]') {
@@ -38,6 +39,8 @@ function fixture(t: TestContext, kind: 'codex' | 'claude', mcpList = '[]') {
       "  fs.writeFileSync('descendant', String(child.pid));",
       "  process.on('SIGTERM', () => {});",
       "  setInterval(() => { if (prompt === 'hard') console.log('activity'); }, 25);",
+      "} else if (prompt === 'progress') {",
+      "  process.stdout.write(fs.readFileSync('progress.jsonl', 'utf8'));",
       '} else if (kind === "codex") {',
       "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-thread' }));",
       "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));",
@@ -361,3 +364,88 @@ for (const [kind, invoke, prompt] of [
     assert.equal(readFileSync(heartbeat, 'utf8'), before);
   });
 }
+
+test('Codex progress classifies streamed items and redacts credential-bearing targets', async (t) => {
+  const mock = fixture(t, 'codex');
+  const secret = 'codex-private-fixture';
+  const events = [
+    { type: 'turn.started' },
+    { type: 'item.started', item: { type: 'command_execution', command: 'pnpm test ' + secret } },
+    {
+      type: 'item.updated',
+      item: {
+        type: 'file_change',
+        changes: [{ path: join(mock.cwd, secret + '.ts') }, { path: 'bar.ts' }],
+      },
+    },
+    { type: 'item.completed', item: { type: 'mcp_tool_call', tool: 'fast_batch_search' } },
+    { type: 'item.completed', item: { type: 'reasoning', text: secret } },
+    { type: 'item.completed', item: { type: 'agent_message', text: '完成 ' + secret } },
+    { type: 'turn.completed' },
+  ];
+  writeFileSync(
+    join(mock.cwd, 'progress.jsonl'),
+    events.map((event) => JSON.stringify(event)).join('\n'),
+  );
+  const progress: WorkerProgressUpdate[] = [];
+  const result = await runCodexWorker({
+    ...mock,
+    env: { ...mock.env, OPENAI_API_KEY: secret },
+    prompt: 'progress',
+    onProgress: (event) => progress.push(event),
+  });
+  assert.equal(result.text, '完成 [redacted]');
+  assert.equal(progress[5]?.summary, '任务输出: 完成 [redacted]');
+  assert.deepEqual(
+    progress.map(({ kind }) => kind),
+    ['phase', 'command', 'edit', 'tool', 'thinking', 'output', 'phase'],
+  );
+  assert.deepEqual(progress.slice(1, 4), [
+    { kind: 'command', phase: '执行命令', summary: '执行命令: pnpm test [redacted]' },
+    { kind: 'edit', phase: '改文件', summary: '修改 2 个文件: [redacted].ts, bar.ts' },
+    { kind: 'tool', phase: '调用工具', summary: '调用工具: fast_batch_search' },
+  ]);
+  assert.ok(!JSON.stringify(progress).includes(secret));
+});
+
+test('Claude reports each assistant content block in order and redacts tool inputs', async (t) => {
+  const mock = fixture(t, 'claude');
+  const secret = 'claude-private-fixture';
+  const events = [
+    { type: 'system', subtype: 'init' },
+    {
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'thinking', thinking: secret },
+          { type: 'tool_use', name: 'Read', input: { file_path: secret + '.txt' } },
+          { type: 'tool_use', name: 'Edit', input: { file_path: 'foo.ts' } },
+          { type: 'tool_use', name: 'Bash', input: { command: 'pnpm test ' + secret } },
+          { type: 'text', text: secret },
+        ],
+      },
+    },
+    { type: 'result', subtype: 'success', result: '完成' },
+  ];
+  writeFileSync(
+    join(mock.cwd, 'progress.jsonl'),
+    events.map((event) => JSON.stringify(event)).join('\n'),
+  );
+  const progress: WorkerProgressUpdate[] = [];
+  await runClaudeWorker({
+    ...mock,
+    env: { ...mock.env, ANTHROPIC_API_KEY: secret },
+    prompt: 'progress',
+    onProgress: (event) => progress.push(event),
+  });
+  assert.deepEqual(
+    progress.map(({ kind }) => kind),
+    ['phase', 'thinking', 'read', 'edit', 'command', 'output', 'output'],
+  );
+  assert.deepEqual(progress.slice(2, 5), [
+    { kind: 'read', phase: '读文件', summary: '读取工作区: [redacted].txt' },
+    { kind: 'edit', phase: '改文件', summary: '修改文件: foo.ts' },
+    { kind: 'command', phase: '执行命令', summary: '执行命令: pnpm test [redacted]' },
+  ]);
+  assert.ok(!JSON.stringify(progress).includes(secret));
+});

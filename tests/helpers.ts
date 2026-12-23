@@ -17,8 +17,8 @@ export async function settleWatch(ms = 50) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function until(check: () => boolean) {
-  const end = Date.now() + 4000;
+export async function until(check: () => boolean, timeoutMs = 4000) {
+  const end = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > end) throw new Error('Timed out waiting for update');
     await new Promise((resolve) => setTimeout(resolve, 20));

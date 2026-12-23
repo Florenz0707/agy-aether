@@ -529,6 +529,9 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
     role: '审查',
     heartbeatAt: 115,
     lastActivity: '正在读取文件',
+    conversationId: 'conversation-1',
+    currentPhase: '读文件',
+    progressEvents: [{ at: 115, kind: 'read', summary: 'src/index.ts' }],
     timeoutMs: 5_000,
     elapsedMs: 20,
     alive: true,
@@ -553,6 +556,22 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
     { lastActivity: undefined },
     { lastActivity: 'two\nlines' },
     { lastActivity: 'x'.repeat(161) },
+    { conversationId: '../conversation' },
+    { conversationId: undefined },
+    { currentPhase: '' },
+    { currentPhase: 'x'.repeat(33) },
+    { currentPhase: 'two\nlines' },
+    { progressEvents: null },
+    { progressEvents: Array(21).fill(current.progressEvents[0]) },
+    ...[
+      { at: -1 },
+      { at: Number.MAX_SAFE_INTEGER + 1 },
+      { at: 1.5 },
+      { kind: 'unknown' },
+      { summary: '' },
+      { summary: 'x'.repeat(121) },
+      { summary: 'two\nlines' },
+    ].map((fields) => ({ progressEvents: [{ ...current.progressEvents[0], ...fields }] })),
   ]) {
     const invalid = { ...current, ...fields };
     assert.equal(isRpcResult('subagents:listWorkers', [invalid]), false);
