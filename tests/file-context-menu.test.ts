@@ -198,6 +198,51 @@ test('reveals files in Finder and opens detected editors with line and column', 
   });
 });
 
+test('passes through project, conversation, sidebar and titlebar context menus before file lookup', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const path = '/Users/alice/project/src/app.ts';
+  let fiberReads = 0;
+  for (const [tag, testId] of [
+    ['div', 'sidebar'],
+    ['aside'],
+    ['nav'],
+    ['div', 'project-name'],
+    ['div', 'workspace-name'],
+    ['div', 'partition-member'],
+    ['div', 'conversation-row-sidebar'],
+    ['div', 'conversation-row-history'],
+    ['div', 'titlebar'],
+    ['div', 'titlebar-actions'],
+    ['div', 'agent-input-box'],
+  ] as const) {
+    const surface = f.doc.createElement(tag);
+    if (testId === 'partition-member') surface.setAttribute('data-aether-partition-member', '');
+    else if (testId) surface.setAttribute('data-testid', testId);
+    surface.setAttribute('data-project-path', '/Users/alice/project');
+    const child = f.doc.createElement('span');
+    child.setAttribute('title', path);
+    Object.defineProperty(child, '__reactFiber$host', {
+      enumerable: true,
+      get() {
+        fiberReads++;
+        return { memoizedProps: { path, projectPath: '/Users/alice/project' } };
+      },
+    });
+    surface.append(child);
+    f.doc.body.append(surface);
+
+    const event = f.context(child);
+    assert.equal(event.defaultPrevented, false, testId ?? tag);
+    assert.equal(event.cancelBubble, false, testId ?? tag);
+    assert.equal(f.menu(), null, testId ?? tag);
+    const diagnostics = collectUiDiagnostics(f.document, f.state.config);
+    assert.equal(diagnostics.recentContextEvents.at(-1)?.decision?.reason, 'excluded');
+    surface.remove();
+  }
+  assert.equal(fiberReads, 0);
+});
+
 test('preserves native context menus in chat inputs and on selected text', (t) => {
   const f = fixture();
   t.after(f.close);
@@ -1082,6 +1127,19 @@ test('captures added same-origin iframes and uses top workspace, conversation an
   assert.deepEqual(snapshot.iframes, { total: 2, sameOrigin: 1 });
   assert.equal(snapshot.recentContextEvents.length, 1);
   assert.equal(snapshot.recentContextEvents[0]?.source, 'iframe');
+
+  const sidebar = f.doc.createElement('aside');
+  f.conversation.append(sidebar);
+  sidebar.append(iframe);
+  const excluded = mouseEvent('contextmenu', code, { button: 2 });
+  child.window.dispatchEvent(excluded);
+  assert.equal(excluded.defaultPrevented, false);
+  assert.equal(f.menu(), null);
+  assert.equal(
+    collectUiDiagnostics(f.document, f.state.config).recentContextEvents.at(-1)?.decision?.reason,
+    'excluded',
+  );
+
   f.state.config.workflow.fileContextMenu = false;
   f.ui.update(f.state);
   const inactive = mouseEvent('contextmenu', code, { button: 2 });

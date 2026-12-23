@@ -30,6 +30,7 @@ const composerSelector = [
   '[data-testid="composer-container"]',
   '[data-testid="composer"]',
 ].join(', ');
+const composerControl = 'button, [role="button"], [role="combobox"], input, select, a[href]';
 const defaultColor = 'var(--aether-ui-accent, light-dark(#6482f6, #9ab7ff))';
 const svgNamespace = 'http://www.w3.org/2000/svg';
 let nextTrailId = 0;
@@ -115,6 +116,15 @@ function findEditor(active: Element | null): HTMLElement | null {
   if (isTextarea(editor) && editor.parentElement?.matches('[data-aether-ui="edit-inline"]'))
     return editor;
   return null;
+}
+
+function eventElements(event: Event) {
+  const path = event.composedPath?.();
+  const elements = path?.filter((node): node is Element => (node as Node).nodeType === 1);
+  if (elements?.length) return elements;
+  const target = event.target as Node | null;
+  const element = target?.nodeType === 1 ? (target as Element) : target?.parentElement;
+  return element ? [element] : [];
 }
 
 function clientBounds(element: Element): Bounds {
@@ -352,6 +362,9 @@ export function createSmoothCaretController(
   let mutations: MutationObserver | undefined;
   let focused = false;
   let field: HTMLElement | null = null;
+  let outsidePointer = false;
+  const pointerDownEvents = new WeakSet<Event>();
+  let snapUntil = 0;
   let composing: 'event' | 'input' | undefined;
   let frame: number | undefined;
   let lastTime = 0;
@@ -386,6 +399,7 @@ export function createSmoothCaretController(
     observer = mutations = undefined;
     field = null;
     composing = undefined;
+    snapUntil = 0;
   }
 
   function activeEditor() {
@@ -439,23 +453,27 @@ export function createSmoothCaretController(
 
   function refresh() {
     if (!win || !interaction || !settings) return;
-    const active = activeEditor();
-    if (active !== field) {
+    if (!doc.hasFocus()) {
       clearField();
-      if (active) {
-        field = active;
-        observer = win.ResizeObserver && new win.ResizeObserver(refresh);
-        observer?.observe(active);
-        if (win.MutationObserver) {
-          mutations = new win.MutationObserver((records) => {
-            if (!active.isConnected || records.some(({ target }) => active.contains(target)))
-              refresh();
-          });
-          mutations.observe(doc.documentElement, { childList: true, subtree: true });
-          if (preview) mutations.observe(preview.root, { childList: true, subtree: true });
-          if (!isTextarea(active))
-            mutations.observe(active, { childList: true, characterData: true, subtree: true });
-        }
+      return;
+    }
+    const active = activeEditor();
+    if (active !== field) clearField();
+    if (outsidePointer || !active) return;
+    if (!field) {
+      field = active;
+      snapUntil = win.performance.now() + 120;
+      observer = win.ResizeObserver && new win.ResizeObserver(refresh);
+      observer?.observe(active);
+      if (win.MutationObserver) {
+        mutations = new win.MutationObserver((records) => {
+          if (!active.isConnected || records.some(({ target }) => active.contains(target)))
+            refresh();
+        });
+        mutations.observe(doc.documentElement, { childList: true, subtree: true });
+        if (preview) mutations.observe(preview.root, { childList: true, subtree: true });
+        if (!isTextarea(active))
+          mutations.observe(active, { childList: true, characterData: true, subtree: true });
       }
     }
     if (!field || composing) return;
@@ -519,6 +537,12 @@ export function createSmoothCaretController(
     layer.style.height = `${clip.bottom - clip.top}px`;
     geometry = { box, clip, color: settings.smoothCaretColor || defaultColor };
     target = next;
+    if (snapUntil > 0 && win.performance.now() < snapUntil) {
+      stopFrame();
+      spring = restDualCaret(next);
+      paint(true);
+      return;
+    }
     spring ??= restDualCaret(next);
     if (frame === undefined && !isDualCaretSettled(spring, next)) {
       spring = stepDualCaret(spring, next, FIRST_FRAME_LEAD_SECONDS, settings.smoothCaretDamping);
@@ -536,14 +560,65 @@ export function createSmoothCaretController(
     }
   }
 
+  function handlePointerDown(event: Event) {
+    if (pointerDownEvents.has(event)) return;
+    pointerDownEvents.add(event);
+    const path = eventElements(event);
+    const active = field ?? activeEditor();
+    if (!active) {
+      // A genuine editor click can restore the caret after an outside press blurred it.
+      if (
+        outsidePointer &&
+        (preview
+          ? path.some((element) => preview.field.contains(element))
+          : findEditor(path[0] ?? null))
+      )
+        outsidePointer = false;
+      return;
+    }
+    if (path.some((element) => active.contains(element))) {
+      outsidePointer = false;
+      return;
+    }
+
+    outsidePointer = true;
+    const previewArea = preview?.field.parentElement;
+    const attachedControl = path.some((element) => {
+      if (previewArea?.contains(element)) return true;
+      const control = element.closest(composerControl);
+      return control
+        ?.closest(`${composerSelector}, [data-aether-ui="edit-inline"]`)
+        ?.contains(active);
+    });
+    if (attachedControl) {
+      clearVisual();
+    } else {
+      active.blur();
+      clearField();
+    }
+  }
+
   function handleEdit(event: Event) {
     if (event.type === 'focusout') {
       clearField();
       return;
     }
     const active = activeEditor();
+    const endsSnap =
+      event.type === 'keydown' || event.type === 'input' || event.type === 'compositionend';
+    const startsEditing =
+      event.type === 'keydown' || event.type === 'input' || event.type === 'compositionstart';
+    const inEditor =
+      active &&
+      (endsSnap || startsEditing) &&
+      eventElements(event).some((element) => active.contains(element));
+    if (outsidePointer) {
+      if (!startsEditing || !inEditor) return;
+      outsidePointer = false;
+    }
     if (active && active !== field) refresh();
     if (!field) return;
+    if (endsSnap && inEditor) snapUntil = 0;
     if (event.type === 'compositionstart') composing = 'event';
     if (event.type === 'compositionend') composing = undefined;
     if (event.type === 'input') {
@@ -557,6 +632,7 @@ export function createSmoothCaretController(
   function suspend() {
     interaction?.abort();
     interaction = undefined;
+    outsidePointer = false;
     clearField();
   }
 
@@ -569,6 +645,15 @@ export function createSmoothCaretController(
       interaction = new AbortController();
       const { signal } = interaction;
       const events = preview?.field ?? doc;
+      win.addEventListener('pointerdown', handlePointerDown, { signal, capture: true });
+      doc.addEventListener('pointerdown', handlePointerDown, { signal, capture: true });
+      doc.addEventListener(
+        'keydown',
+        (event) => {
+          if (event.key === 'Tab') outsidePointer = false;
+        },
+        { signal, capture: true },
+      );
       for (const type of [
         'focusin',
         'focusout',
