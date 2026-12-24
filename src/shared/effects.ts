@@ -193,6 +193,7 @@ export const COMPOSER_GLOW_THEMES = {
   mono: ['#485268 #717d92 #343c50', '#bbc7e1 #f3f6ff #aeb9d1'],
 } as const satisfies Record<ComposerGlowStyle, GlowPalette>;
 
+export const SUBAGENT_GLOW_PALETTE = ['#007c96', '#57dcf7'] as const satisfies GlowPalette;
 export const APPROVAL_GLOW_PALETTE = ['#b46b09', '#ffc164'] as const satisfies GlowPalette;
 
 export const SIDEBAR_GLOW_STYLES = [

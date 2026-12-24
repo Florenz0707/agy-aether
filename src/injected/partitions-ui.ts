@@ -150,10 +150,9 @@ const css = `
   inline-size: auto !important; width: auto !important;
   max-inline-size: calc(100% - 8px) !important;
   align-self: stretch; min-inline-size: 0; overflow-x: clip;
-  --aether-partition-edge: color-mix(in srgb, var(--foreground, CanvasText) 11%, transparent);
-  background-color: color-mix(in srgb, var(--foreground, CanvasText) 6%, transparent);
+  --aether-partition-edge: color-mix(in srgb, var(--foreground, CanvasText) 5.5%, transparent);
+  background-color: color-mix(in srgb, var(--foreground, CanvasText) 2.8%, transparent);
   border-inline: 1px solid var(--aether-partition-edge);
-  border-inline-start: 2px solid color-mix(in srgb, var(--foreground, CanvasText) 18%, transparent);
   margin-inline: 4px;
 }
 [data-aether-partition-pos='single'], [data-aether-partition-pos='first'] {
@@ -166,10 +165,15 @@ const css = `
   margin-block-end: var(--aether-partition-card-gap, 7px);
 }
 ${sidebarHierarchyScope} :is(${sidebarProjectSurface}) {
-  background-color: color-mix(in srgb, var(--foreground, CanvasText) 6%, transparent) !important;
   font-size: 13px !important; font-weight: 500;
 }
-${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is(div, a, button):not([data-aether-ui]):not(:hover) {
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not([data-aether-partition-pos]) {
+  background-color: transparent !important;
+}
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not([data-aether-partition-pos], [data-aether-partition-pos] *):is(:hover, [data-selected="true"], [aria-selected="true"], [aria-current="page"], [aria-current="true"]) {
+  background-color: color-mix(in srgb, var(--foreground, CanvasText) 2.8%, transparent) !important;
+}
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is(div, a, button):not([data-aether-ui], [data-aether-partition-pos], :hover) {
   background-color: transparent !important;
 }
 ${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is([data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], .truncate) {
@@ -179,8 +183,7 @@ ${sidebarHierarchyScope} :is(${sidebarConversationRows}),
 ${sidebarHierarchyScope} :is(${sidebarConversationRows}) :is([data-testid*='conversation-title'], .truncate) {
   font-size: 12px !important;
 }
-[data-aether-partition-member][data-aether-partition-pos]:is(${sidebarProjectSurface}),
-[data-aether-partition-member][data-aether-partition-pos] :is(${sidebarProjectSurface}) {
+[data-aether-partition-member][data-aether-partition-pos] :is(${sidebarProjectSurface}):not([data-aether-partition-pos]) {
   background-color: transparent !important;
 }
 [data-aether-partition-member][data-aether-partition-pos] {

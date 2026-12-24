@@ -3,9 +3,11 @@ import {
   COMPOSER_GLOW_THEMES,
   GLOW_FADE_MS,
   SIDEBAR_GLOW_STYLES,
+  SUBAGENT_GLOW_PALETTE,
 } from '../shared/effects.ts';
 import type { ActivitySignal } from './activity-signal.ts';
 import type { RendererModule, RendererState } from './index.ts';
+import { findSidebarConversationRowsByIds } from './selectors.ts';
 
 export const composerAttr = 'data-aether-composer-glow';
 export const stateAttr = 'data-aether-glow-state';
@@ -15,7 +17,7 @@ const anchorAttr = 'data-aether-glow-anchor';
 const fade = `[${stateAttr}="fading"]`;
 const nativeSpinner =
   ":is(.animate-spin, [data-testid='status-loading-spinner'], [aria-label*='loading' i])";
-const protectedIcon = `:is([${sidebarAttr}="approval"], [data-approval-required="true"], [data-status*="approval" i], [data-status="error" i], [data-status="failed" i], [data-testid*="approval" i], [data-testid*="error" i], [aria-label*="approval" i], [aria-label*="error" i], [aria-label*="failed" i], [aria-label*="审批"], [aria-label*="错误"], [aria-label*="失败"])`;
+const protectedIcon = `:is([${sidebarAttr}="approval"], [data-approval-required="true"], [data-testid="attention-dot"], [data-status-kind="blocked"], [data-testid="status-blocked"], [data-status*="approval" i], [data-status="error" i], [data-status="failed" i], [data-testid*="approval" i], [data-testid*="error" i], [aria-label*="approval" i], [aria-label*="error" i], [aria-label*="failed" i], [aria-label*="审批"], [aria-label*="错误"], [aria-label*="失败"])`;
 const hideNativeSpinnerCss = (scope: string) => `
 ${scope}[${sidebarAttr}="running"]:not(${fade}) ${nativeSpinner}:not(${protectedIcon}, ${protectedIcon} *, :has(${protectedIcon})) {
   display:none !important;
@@ -23,11 +25,10 @@ ${scope}[${sidebarAttr}="running"]:not(${fade}) ${nativeSpinner}:not(${protected
 `;
 
 type Effects = RendererState['config']['effects'];
-type Mark = {
-  kind: 'composer' | 'sidebar';
-  state: 'running' | 'approval';
-  timer?: ReturnType<typeof setTimeout>;
-};
+type Mark = (
+  | { kind: 'composer'; state: 'running' | 'approval' }
+  | { kind: 'sidebar'; state: 'running' | 'approval' | 'subagent' }
+) & { timer?: ReturnType<typeof setTimeout> };
 
 const paletteCss = (scope: string) =>
   Object.entries(COMPOSER_GLOW_THEMES)
@@ -49,6 +50,8 @@ export function buildGlowCss(config: Effects, reducedMotion: boolean, scope = ''
   const compositor = `${scope}[${composerAttr}]`;
   const sidebar = `${scope}[${sidebarAttr}]`;
   const approval = `${scope}[${stateAttr}="approval"], ${sidebar}[${sidebarAttr}="approval"], ${scope}[data-aether-fade-color="approval"]`;
+  const subagent = `${scope}[${sidebarAttr}="subagent"]`;
+  const sidebarWorking = `${scope}:is([${sidebarAttr}="running"], [${sidebarAttr}="subagent"])`;
   const speed = Math.max(0.25, Math.min(2, config.composerGlowSpeed));
   const sidebarSpeed = config.sidebarGlowSpeed;
   const sidebarColor =
@@ -68,6 +71,9 @@ ${sidebar} { --aether-glow-accent:light-dark(${sidebarLight.split(' ')[0]}, ${si
 ${approval} {
   --aether-glow-accent:light-dark(${APPROVAL_GLOW_PALETTE.join(', ')});
   --aether-glow-stops:transparent, var(--aether-glow-accent) 24% 76%, transparent;
+}
+${subagent}, ${scope}[data-aether-fade-color="subagent"] {
+  --aether-glow-accent:light-dark(${SUBAGENT_GLOW_PALETTE.join(', ')});
 }
 ${compositor}::before, ${compositor}::after, ${sidebar}::after {
   content:"";
@@ -125,10 +131,10 @@ ${compositor}[${stateAttr}="approval"]::before, ${compositor}[${stateAttr}="appr
   animation:aether-glow-breathe 2.1s ease-in-out infinite;
 }
 ${sidebar}[${sidebarAttr}="approval"]::after,
-${sidebar}[${sidebarAttr}="running"]:not([${sidebarStyleAttr}="${sweep}"])::after {
+${sidebarWorking}:not([${sidebarStyleAttr}="${sweep}"])::after {
   animation:aether-glow-breathe ${2.1 / sidebarSpeed}s ease-in-out infinite;
 }
-${sidebar}[${sidebarAttr}="running"][${sidebarStyleAttr}="${sweep}"]::after {
+${sidebarWorking}[${sidebarStyleAttr}="${sweep}"]::after {
   animation:aether-sidebar-sweep ${2.4 / sidebarSpeed}s ease-in-out infinite alternate, aether-glow-breathe ${2.4 / sidebarSpeed}s ease-in-out infinite;
 }
 ${compositor}${fade}::before, ${compositor}${fade}::after, ${sidebar}${fade}::after {
@@ -144,6 +150,24 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
   let unsubscribe: (() => void) | undefined;
   let sheet: HTMLStyleElement | undefined;
   let css = '';
+  let workers: RendererState['workers'];
+  let workerConversationIds = new Set<string>();
+
+  function updateWorkers(next: RendererState['workers']) {
+    if (workers === next) return false;
+    workers = next;
+    const ids = new Set<string>();
+    for (const { status, conversationId } of next ?? []) {
+      if (status === 'running' && conversationId) ids.add(conversationId);
+    }
+    if (
+      ids.size === workerConversationIds.size &&
+      [...ids].every((id) => workerConversationIds.has(id))
+    )
+      return false;
+    workerConversationIds = ids;
+    return true;
+  }
 
   function clear(element: Element) {
     clearTimeout(marks.get(element)?.timer);
@@ -165,6 +189,17 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
 
   function mark(element: Element, next: Mark, config: Effects) {
     const previous = marks.get(element);
+    const [styleAttr, style] =
+      next.kind === 'composer'
+        ? [composerAttr, config.composerGlowStyle]
+        : [sidebarStyleAttr, config.sidebarGlowStyle];
+    if (
+      previous?.kind === next.kind &&
+      previous.state === next.state &&
+      previous.timer === undefined &&
+      element.getAttribute(styleAttr) === style
+    )
+      return;
     if (previous?.kind !== next.kind) {
       if (previous) clear(element);
       if (doc.defaultView?.getComputedStyle?.(element)?.position === 'static') {
@@ -213,6 +248,9 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
     }
     if (config.sidebarGlow) {
       for (const [row, state] of sidebarStates) active.set(row, { kind: 'sidebar', state });
+      for (const row of findSidebarConversationRowsByIds(doc, workerConversationIds)) {
+        if (!active.has(row)) active.set(row, { kind: 'sidebar', state: 'subagent' });
+      }
     }
     for (const [element, next] of active) mark(element, next, config);
     for (const [element, previous] of marks) {
@@ -223,8 +261,11 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
           : config.sidebarGlow;
       if (!enabled || !element.isConnected || reducedMotion) clear(element);
       else if (previous.timer === undefined) {
-        if (previous.kind === 'composer' && previous.state === 'approval') {
-          element.setAttribute('data-aether-fade-color', 'approval');
+        if (
+          previous.state === 'subagent' ||
+          (previous.kind === 'composer' && previous.state === 'approval')
+        ) {
+          element.setAttribute('data-aether-fade-color', previous.state);
         }
         element.setAttribute(stateAttr, 'fading');
         previous.timer = setTimeout(() => clear(element), GLOW_FADE_MS);
@@ -235,11 +276,13 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
   return {
     mount(state) {
       effects = state.config.effects;
+      updateWorkers(state.workers);
       unsubscribe = activity.subscribe(sync);
       sync();
     },
     update(state) {
-      if (effects === state.config.effects) return;
+      const workersChanged = updateWorkers(state.workers);
+      if (effects === state.config.effects && !workersChanged) return;
       effects = state.config.effects;
       sync();
     },
@@ -247,6 +290,7 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
       unsubscribe?.();
       unsubscribe = undefined;
       effects = undefined;
+      updateWorkers(undefined);
       reset();
     },
   };

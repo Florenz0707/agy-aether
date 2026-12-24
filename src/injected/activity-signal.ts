@@ -19,6 +19,7 @@ import {
   findUserStepAnchors,
   readEffectActivity,
   readSidebarActivity,
+  sidebarConversationRows,
 } from './selectors.ts';
 
 export interface ActivitySnapshot {
@@ -74,6 +75,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
   let userStepCount = 0;
   let streamingUntil = 0;
   let streamChanged = false;
+  let sidebarRowsChanged = false;
   let lastRevision = -1;
   let lastInteractionAt = Date.now();
   let typingUntil = 0;
@@ -146,6 +148,8 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     const count = surface.element && !surface.isHome ? findUserStepAnchors(doc).length : 0;
     const turnsChanged = count !== userStepCount;
     userStepCount = count;
+    const layoutChanged = sidebarRowsChanged;
+    sidebarRowsChanged = false;
     publish(
       {
         phase: state.phase,
@@ -156,7 +160,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
         surface: surface.element,
         composer,
       },
-      viewChanged || turnsChanged,
+      viewChanged || turnsChanged || layoutChanged,
     );
     if (disposed) return;
 
@@ -223,6 +227,20 @@ export function createActivitySignal(doc: Document): ActivitySignal {
         continue;
       changed = true;
       streamChanged ||= !!streaming;
+      if (!sidebarRowsChanged && record.type !== 'characterData') {
+        const hasRows = (node: Node) =>
+          node.nodeType === 1 &&
+          !!(
+            (node as Element).matches(sidebarConversationRows) ||
+            (node as Element).querySelector(sidebarConversationRows)
+          );
+        sidebarRowsChanged =
+          (record.target.nodeType === 1 &&
+            !!(record.target as Element).closest(sidebarConversationRows)) ||
+          (record.type === 'attributes'
+            ? hasRows(record.target)
+            : [...record.addedNodes, ...record.removedNodes].some(hasRows));
+      }
     }
     return changed;
   }

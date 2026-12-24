@@ -118,7 +118,7 @@ sequenceDiagram
 
 1. **共享运行状态信号**：注入端统一从 DOM 活跃指示器、用户页面/聊天框交互与 Sidecar 遥测事件合成单一状态流：`idle` | `typing` | `thinking` | `tool_running` | `waiting_approval` | `streaming` | `completed` | `resting` | `error` | `sleeping`。
 2. **联动消费**：
-   - `working-glow`：在 `thinking` / `tool_running` / `streaming` 时点亮输入框流光与侧栏运行流光；在 `waiting_approval` 时将侧栏流光切换为琥珀色；进入 `idle` 后平滑淡出并在 600ms 后彻底停止 `rAF`。
+   - `working-glow`：在 `thinking` / `tool_running` / `streaming` 时点亮输入框与侧栏运行流光。当前对话的审批卡片或提问卡片等待用户操作时进入 `waiting_approval`，输入框和当前会话行显示琥珀色。后台会话行根据宿主的 `attention-dot` 或 blocked 标记进入同一等待着色。侧栏按等待交互、主对话运行（配置色）、子智能体运行待唤醒（青蓝）、空闲的顺序显示。空闲时流光在 600ms 内淡出，窗口失焦或隐藏时立即停止动画。
    - `mascot-rig`：支持内置像素 Canvas、自定义 PNG Sprite Sheet 与 GIF/WebP 三种渲染管线及 `assets:mascotsUpdated` 热更新；全程静音无文字聊天气泡，通过动作姿态、像素徽标与极简无框微符号（`♥`/`♪`/`✦`/`?`）表达情绪；聊天框输入触发 `typing`（暂停巡逻面向用户）、工作完成后由 `completed` 过渡至 `resting`（舒展歇息/慢步），仅当页面与聊天框连续 45 秒无任何用户操作才切入静态 `sleeping`（任意页面交互即时唤醒）；开启 `mascot.patrol` 时沿安全轨道执行随机目标点加减速漫步、停顿张望与双宠减速打招呼，双击触发随机方向/距离/弧线的抛接球互动（含成功顶回与扑空两次弹跳滚停，结束后自动清理小球并停帧）；失焦、隐藏、`prefers-reduced-motion` 或沉睡时立即归零 0 FPS（GIF 自动切回静态首帧并释放源）。
    - `ambient-backdrop`：宿主设置页按对话页配置渲染微光。弹窗打开时，微光仍沿用底层页面的布局与配置。字符波纹仅在可交互的主页或对话页响应指针移动与主键点击，衰减归零后自动停止重绘。
    - `smooth-caret`：在主聊天输入框、原位编辑框及设置页预览框聚焦且选区折叠时，通过前端极速 + 后端顺滑双临界阻尼弹簧与 7ms 首帧预推进平滑插值光标位置与归一化行高，并以 SVG 2D 凸包渐隐彗星绘制可选拖尾（按最大尾长软封顶并按容器可视区域裁切）；非折叠选区与中文 IME 组合输入期间自动隐藏并恢复原生 `caret-color`；双弹簧收敛后立即停掉 `rAF` 并经 500ms 常亮停顿切入纯 CSS 柔和呼吸闪烁，失焦、隐藏、`prefers-reduced-motion` 或停用时归零 0 FPS 并无痕还原。
