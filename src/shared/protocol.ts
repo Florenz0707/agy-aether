@@ -22,10 +22,7 @@ import {
   isConversationId,
   isSafePartitionKey,
   normalizeHexColor,
-  MAX_PRISM_JSON_BYTES,
   type ContextCategory,
-  type PrismMigrationResult,
-  type PrismMigrationStatus,
   type ProjectPartition,
   type ProjectPartitionsState,
   type QuotaBucket,
@@ -141,9 +138,6 @@ export interface RpcResults {
   'quota:report': QuotaSnapshot;
   'partitions:get': ProjectPartitionsState;
   'partitions:save': ProjectPartitionsState;
-  'partitions:prismStatus': PrismMigrationStatus;
-  'partitions:migratePrism': PrismMigrationResult;
-  'partitions:importPrismJson': PrismMigrationResult;
   'subagents:listProviders': DirectApiProvider[];
   'subagents:saveProvider': DirectApiProvider;
   'subagents:deleteProvider': DirectApiProvider[];
@@ -163,7 +157,6 @@ type Params = {
   'conversation:exportMarkdown': ExportMarkdownInput;
   'quota:report': QuotaSnapshot;
   'partitions:save': ProjectPartitionsState;
-  'partitions:importPrismJson': { content: string };
   'subagents:saveProvider': SaveDirectApiProviderInput;
   'subagents:deleteProvider': { id: string };
   'subagents:testProvider': { id: string; model?: string };
@@ -553,24 +546,6 @@ export function isProjectPartitionsState(value: unknown): value is ProjectPartit
   );
 }
 
-function isPrismMigrationStatus(value: unknown): value is PrismMigrationStatus {
-  return fields<PrismMigrationStatus>(value, {
-    status: (entry) =>
-      entry === 'available' || entry === 'missing' || entry === 'invalid' || entry === 'unreadable',
-    partitionCount: count,
-    projectCount: count,
-    sourcePath: (entry) => entry === null || (isString(entry) && entry.length > 0),
-  });
-}
-
-function isPrismMigrationResult(value: unknown): value is PrismMigrationResult {
-  return fields<PrismMigrationResult>(value, {
-    state: isProjectPartitionsState,
-    importedPartitions: count,
-    importedProjects: count,
-  });
-}
-
 function matchesPatch(value: unknown, sanitized: Record<string, unknown>, hex = false): boolean {
   return (
     isRecord(value) &&
@@ -649,15 +624,6 @@ export function decodeRequest(payload: string): RpcRequest | null {
       return isProjectPartitionsState(params) ? { id, method, params } : null;
     case 'quota:report':
       return isReportedQuota(params) ? { id, method, params } : null;
-    case 'partitions:importPrismJson':
-      return fields<Params['partitions:importPrismJson']>(params, {
-        content: (entry) =>
-          isString(entry) &&
-          entry.length <= MAX_PRISM_JSON_BYTES &&
-          new TextEncoder().encode(entry).length <= MAX_PRISM_JSON_BYTES,
-      })
-        ? { id, method, params }
-        : null;
     case 'subagents:saveProvider':
       return isProviderInput(params) ? { id, method, params } : null;
     case 'subagents:deleteProvider':
@@ -698,8 +664,6 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'quota:get':
     case 'quota:refresh':
     case 'partitions:get':
-    case 'partitions:prismStatus':
-    case 'partitions:migratePrism':
       return params === undefined ? { id, method } : null;
     default:
       return null;
@@ -798,9 +762,6 @@ const resultChecks = {
   'quota:report': isReportedQuota,
   'partitions:get': isProjectPartitionsState,
   'partitions:save': isProjectPartitionsState,
-  'partitions:prismStatus': isPrismMigrationStatus,
-  'partitions:migratePrism': isPrismMigrationResult,
-  'partitions:importPrismJson': isPrismMigrationResult,
   'subagents:listProviders': isProviderList,
   'subagents:listWorkers': isWorkerList,
   'subagents:cancelWorker': (value) => value === null || isWorkerSummary(value),

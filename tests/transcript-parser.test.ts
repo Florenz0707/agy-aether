@@ -242,6 +242,195 @@ test('transcript counts ask and wait usage and deduplicates worker runs across t
   );
 });
 
+test('transcript counts completed async worker usage once after a zero-token start', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const worker = { runId: 'run-async-1', kind: 'codex', target: 'codex::gpt-6.2-sol' };
+  const running = { ...worker, status: 'running', usage: { totalTokens: 0 } };
+  const completed = { ...worker, status: 'completed', usage: { totalTokens: 733728 } };
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(1, { tool_calls: [{ name: 'aether_worker_run', arguments: { async: true } }] }),
+      toolResult(2, running),
+      { type: 'USER_INPUT', step_index: 3 },
+      planner(4, { tool_calls: [{ name: 'aether_wait_workers' }] }),
+      toolResult(5, { workers: [completed] }),
+      { type: 'USER_INPUT', step_index: 6 },
+      planner(7, { tool_calls: [{ name: 'aether_wait_workers' }] }),
+      toolResult(8, { workers: [completed] }),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.deepEqual(
+    snapshot?.turns.map((turn) => turn.subagentTokens),
+    [0, 733728, 0],
+  );
+});
+
+test('transcript settles async worker references from disk without waiting or appending a row', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  const workersDir = join(root, 'workers');
+  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(workersDir);
+  const worker = {
+    sessionId: 'worker-session',
+    runId: 'run-async',
+    kind: 'codex',
+    target: 'codex::gpt-6.2-sol',
+    status: 'running',
+    usage: { totalTokens: 0 },
+  };
+  const wakeOnly = { sessionId: 'wake-session', runId: 'run-wake', status: 'completed' };
+  const completed = { ...worker, status: 'completed', usage: { totalTokens: 87 } };
+  const workerPath = join(workersDir, worker.sessionId + '.json');
+  writeFileSync(workerPath, JSON.stringify(worker));
+  writeFileSync(
+    join(workersDir, wakeOnly.sessionId + '.json'),
+    JSON.stringify({ ...wakeOnly, runId: 'older-run', usage: { totalTokens: 900 } }),
+  );
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(1, { tool_calls: [{ name: 'aether_worker_run', arguments: { async: true } }] }),
+      toolResult(2, worker),
+      {
+        type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+        step_index: 3,
+        content:
+          '<SYSTEM_MESSAGE>\n' +
+          JSON.stringify({ ready: [completed, wakeOnly] }) +
+          '\nUse aether_wait_workers to retrieve results.\n</SYSTEM_MESSAGE>',
+      },
+    ]
+      .map(line)
+      .join(''),
+  );
+
+  const reader = createTranscriptParser(root, undefined, workersDir);
+  const running = await reader.read(session);
+  assert.equal(running?.turns[0]?.subagentTokens, 0);
+  assert.equal(await reader.read(session), running);
+  writeFileSync(workerPath, JSON.stringify(completed));
+  writeFileSync(
+    join(workersDir, wakeOnly.sessionId + '.json'),
+    JSON.stringify({ ...wakeOnly, usage: { totalTokens: 20 } }),
+  );
+  const settled = await reader.read(session);
+  assert.equal(settled?.turns[0]?.subagentTokens, 107);
+  assert.equal(await reader.read(session), settled);
+  assert.equal(
+    (await createTranscriptParser(root, undefined, workersDir).read(session))?.turns[0]
+      ?.subagentTokens,
+    107,
+  );
+
+  appendFileSync(
+    path,
+    line({ type: 'USER_INPUT', step_index: 4 }) +
+      line(planner(5, { tool_calls: [{ name: 'aether_wait_workers' }] })) +
+      line(
+        toolResult(6, {
+          workers: [completed, { ...completed, ...wakeOnly, usage: { totalTokens: 20 } }],
+        }),
+      ),
+  );
+  const replay = await createTranscriptParser(root, undefined, workersDir).read(session);
+  for (const snapshot of [await reader.read(session), replay]) {
+    assert.deepEqual(
+      snapshot?.turns.map((turn) => turn.subagentTokens),
+      [107, 0],
+    );
+  }
+});
+
+test('transcript recovers and deduplicates worker usage from both sides of truncated output', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const worker = {
+    runId: 'worker-1',
+    kind: 'codex',
+    target: 'codex::gpt-6.2-sol',
+    usage: { totalTokens: 21 },
+    durationMs: 100,
+    output: 'complete output',
+  };
+  const reply = toolResult(2, {
+    workers: [
+      worker,
+      { ...worker, runId: 'worker-2', output: 'before-TRUNCATE-after' },
+      { ...worker, runId: 'worker-3', usage: { totalTokens: 7 } },
+      worker,
+    ],
+  });
+  writeFileSync(
+    path,
+    [
+      planner(1, { tool_calls: [{ name: 'aether_wait_workers' }] }),
+      {
+        ...reply,
+        content: reply.content.replace('TRUNCATE', '\n<truncated 1222 bytes>\n'),
+        truncated_fields: ['content'],
+      },
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.equal(snapshot?.turns[0]?.subagentTokens, 49);
+});
+
+test('transcript reads matching full content for a truncated legacy worker result', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  const worker = {
+    runId: 'worker-1',
+    kind: 'codex',
+    target: 'codex::gpt-6.2-sol',
+    output: 'before-TRUNCATE-after',
+    usage: { totalTokens: 37 },
+  };
+  const reply = toolResult(3, worker);
+  const start = reply.content.indexOf('TRUNCATE');
+  writeFileSync(
+    path,
+    [
+      planner(1, { tool_calls: [{ name: 'aether_worker_run' }] }),
+      {
+        ...reply,
+        step_index: 2,
+        content: reply.content.slice(0, start) + '\n<truncated 1222 bytes>\n}',
+      },
+      {
+        ...reply,
+        content: reply.content.slice(0, start) + '\n<truncated 1222 bytes>\n}',
+        truncated_fields: ['content'],
+      },
+    ]
+      .map(line)
+      .join(''),
+  );
+  const reader = createTranscriptParser(root);
+  const fullPath = fullTranscript(root, session);
+  writeFileSync(
+    fullPath,
+    line(toolResult(2, { ...worker, runId: 'decoy', usage: { totalTokens: 999 } })),
+  );
+  assert.equal((await reader.read(session))?.turns[0]?.subagentTokens, 0);
+  appendFileSync(fullPath, line(reply));
+  const snapshot = await reader.read(session);
+  assert.equal(snapshot?.turns[0]?.subagentTokens, 37);
+  assert.equal((await createTranscriptParser(root).read(session))?.turns[0]?.subagentTokens, 37);
+});
+
 test('transcript ignores read_file JSON and clears pending external calls at a new turn', async (t) => {
   const root = tempDir(t);
   const path = transcript(root, session);

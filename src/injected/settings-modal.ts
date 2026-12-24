@@ -14,10 +14,7 @@ import {
   DEFAULT_QUOTA_COLORS,
   DEFAULT_QUOTA_THRESHOLDS,
   formatPercent,
-  MAX_PRISM_JSON_BYTES,
   normalizeHexColor,
-  type PrismMigrationResult,
-  type PrismMigrationStatus,
   type QuotaColors,
   type QuotaSnapshot,
   type QuotaThresholds,
@@ -27,6 +24,7 @@ import { createSettingsMascotPreview } from './settings-mascot-preview.ts';
 import { resetMascotPositions } from './mascot-position.ts';
 import { collectUiDiagnostics } from './file-context-menu.ts';
 import { createSettingsPreviews } from './settings-previews.ts';
+import { USER_BUBBLE_PRESETS } from './style-engine.ts';
 import { quotaThemeColors, readableQuotaColor } from './telemetry-ui.ts';
 import { findTitlebar, findTitlebarActions, visibleTitlebarButtons } from './selectors.ts';
 
@@ -106,11 +104,13 @@ const pageGroups = [
 
 function outlineIcon(doc: Document, pathData: string) {
   const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('data-aether-ui', '');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', '16');
   svg.setAttribute('height', '16');
   svg.setAttribute('aria-hidden', 'true');
   const path = doc.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('data-aether-ui', '');
   path.setAttribute('d', pathData);
   path.setAttribute('fill', 'none');
   path.setAttribute('stroke', 'currentColor');
@@ -128,13 +128,6 @@ const assetStatus: Record<Asset<unknown>['status'], string> = {
   tooLarge: '文件过大',
   unreadable: '无法读取',
   symlink: '符号链接，已禁止读取',
-};
-
-const prismStatusText: Record<PrismMigrationStatus['status'], string> = {
-  available: '可以导入',
-  missing: '未找到 Prism 分组文件',
-  invalid: 'Prism 分组文件格式无效',
-  unreadable: '无法读取 Prism 分组文件',
 };
 
 const dialogCss = `
@@ -239,6 +232,35 @@ const dialogCss = `
   inline-size: 16px; block-size: 16px; border-radius: 4px;
   border: 1px solid var(--aether-ui-border); background: var(--aether-ui-card);
 }
+.aether-settings-bubble-palette, .aether-settings-bubble-custom-controls {
+  position: relative; display: flex; align-items: center; gap: 4px;
+}
+.aether-settings-bubble-custom-controls { gap: 8px; }
+.aether-settings-bubble-custom-controls .aether-input { width: 108px; font-family: monospace; }
+.aether-settings-bubble-palette input[type='color'] {
+  position: absolute; inset-inline-end: 0; inset-block-end: 0;
+  inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none;
+}
+.aether-settings-bubble-color.aether-button[data-size='icon'] {
+  inline-size: 28px; block-size: 28px; min-height: 0; border-radius: 999px;
+}
+.aether-settings-bubble-color .aether-button-label { display: flex; }
+.aether-settings-bubble-swatch {
+  display: block; inline-size: 18px; block-size: 18px; border-radius: 50%;
+  border: 1px solid var(--aether-ui-border);
+}
+.aether-settings-bubble-custom-controls .aether-settings-bubble-color,
+.aether-settings-bubble-custom-controls .aether-settings-bubble-swatch { border-radius: 6px; }
+.aether-settings-bubble-color.aether-button[aria-pressed='true'] {
+  border-color: var(--aether-ui-accent);
+  box-shadow: 0 0 0 1px var(--aether-ui-accent);
+}
+.aether-settings-bubble-color.aether-button:focus-visible { outline-offset: 3px; }
+@media (forced-colors: active) {
+  .aether-settings-bubble-swatch { forced-color-adjust: none; border-color: ButtonText; }
+  .aether-settings-bubble-color.aether-button[aria-pressed='true'] { border: 2px solid Highlight; }
+  .aether-settings-bubble-color.aether-button:focus-visible { outline-color: Highlight; }
+}
 .aether-settings-quota-color { position: relative; }
 .aether-settings-quota-color input[type='color'] {
   position: absolute; inset-inline-start: 0; inset-block-end: 0;
@@ -323,6 +345,7 @@ export function createSettingsModal(doc: Document): RendererModule {
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') {
     const node = doc.createElement(tag);
+    node.setAttribute('data-aether-ui', '');
     if (text) node.textContent = text;
     if (className) node.className = className;
     return node;
@@ -531,7 +554,6 @@ export function createSettingsModal(doc: Document): RendererModule {
             if (!signal.aborted && !state.quota) quotaStatus.textContent = '无法读取配额状态';
           });
       }
-      if (page === 'workflow') readPrismStatus();
       if (page === 'subagents') subagentSettings.load();
       renderMascotPreview();
       if (page === 'system' && !systemLoaded) {
@@ -542,7 +564,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           .catch(() => {
             if (!signal.aborted) {
               runtimeText.textContent = '无法读取运行状态';
-              maintenanceText.textContent = '无法读取安装模式与 Bundle 哈希';
+              systemLoaded = false;
             }
           });
         void bridge
@@ -806,22 +828,54 @@ export function createSettingsModal(doc: Document): RendererModule {
     );
 
     function bubbleColorRows() {
+      type Preset = AetherConfig['userBubblePreset'];
       const label = '自定义气泡颜色';
+      const palette = element('div', '', 'aether-settings-bubble-palette');
+      palette.setAttribute('data-aether-ui', 'bubble-color-palette');
+      palette.setAttribute('role', 'group');
+      palette.setAttribute('aria-label', '用户气泡配色');
+      const picker = element('input');
+      picker.setAttribute('data-aether-ui', 'bubble-color-picker');
+      picker.setAttribute('type', 'color');
+      picker.setAttribute('aria-label', '自定义取色');
+      picker.tabIndex = -1;
+
+      function colorButton(label: string, background: string, onClick: () => void) {
+        const swatch = element('span', '', 'aether-settings-bubble-swatch');
+        swatch.style.background = background;
+        swatch.setAttribute('aria-hidden', 'true');
+        const { element: button } = createButton(doc, {
+          ariaLabel: label,
+          icon: swatch,
+          variant: 'ghost',
+          size: 'icon',
+          onClick,
+          signal,
+        });
+        button.className += ' aether-settings-bubble-color';
+        const tooltip = attachTooltip(doc, button, { text: label, container: dialog });
+        signal.addEventListener('abort', () => tooltip.destroy(), { once: true });
+        return { button, swatch };
+      }
+
       const error = createFieldError(doc);
-      error.element.id = `${dialog.id}-bubble-color-error`;
+      error.element.id = `${heading.id}-bubble-color-error`;
       error.element.setAttribute('data-aether-ui', 'bubble-color-error');
-      const swatch = element('span', '', 'aether-settings-color-swatch');
+      const { button: swatchButton, swatch } = colorButton('选择自定义气泡颜色', '', () =>
+        picker.click(),
+      );
       swatch.setAttribute('data-aether-ui', 'bubble-color-preview');
-      swatch.setAttribute('aria-hidden', 'true');
       const input = createInput(doc, {
         ariaLabel: label,
         placeholder: '#RRGGBB',
         signal,
         onChange(value) {
           const color = normalizeHexColor(value);
-          swatch.style.background = color;
           showError(!color);
-          if (color) saveColor(color);
+          if (color) {
+            syncSwatch(color);
+            saveColor(color);
+          }
         },
       });
       input.element.setAttribute('aria-describedby', error.element.id);
@@ -832,56 +886,88 @@ export function createSettingsModal(doc: Document): RendererModule {
         else input.element.removeAttribute('aria-invalid');
       }
 
+      function syncSwatch(color: string) {
+        picker.value = color;
+        swatch.style.background = color;
+      }
+
+      function renderColor(color: string) {
+        input.setValue(color);
+        syncSwatch(color);
+        showError(false);
+      }
+
       const saveColor = bind(
         (config) => config.userBubbleColor,
         () => normalizeHexColor(input.getValue()),
-        (color) => {
-          input.setValue(color);
-          swatch.style.background = color;
-          showError(false);
-        },
+        renderColor,
         (userBubbleColor) => ({ userBubbleColor }),
       );
-      const custom = row(label, input.element, { trailing: swatch });
+      picker.addEventListener(
+        'input',
+        () => {
+          renderColor(picker.value);
+          previews.update({ userBubbleColor: picker.value });
+        },
+        { signal },
+      );
+      picker.addEventListener(
+        'change',
+        () => {
+          renderColor(picker.value);
+          saveColor(picker.value);
+        },
+        { signal },
+      );
+
+      const customControls = element('div', '', 'aether-settings-bubble-custom-controls');
+      customControls.append(swatchButton, input.element);
+      const custom = row(label, customControls);
       custom.firstElementChild?.append(error.element);
       custom.setAttribute('data-aether-ui', 'bubble-custom-color');
 
-      function showCustom(preset: AetherConfig['userBubblePreset']) {
+      const options = [
+        ['accent', '主题强调色'],
+        ['slate', '石板灰'],
+        ['ocean', '蔚蓝'],
+        ['sage', '鼠尾草'],
+        ['sand', '暖沙'],
+        ['plum', '梅紫'],
+        ['custom', '自定义取色'],
+      ] as const;
+      const buttons = options.map(([preset, label]) => {
+        const background =
+          preset === 'custom'
+            ? 'conic-gradient(#e67b92, #d6af64, #75b88c, #6ca7d1, #a789ce, #e67b92)'
+            : USER_BUBBLE_PRESETS[preset];
+        const { button } = colorButton(label, background, () => {
+          if (selected !== preset) {
+            renderPreset(preset);
+            savePreset(preset);
+          }
+          if (preset === 'custom') picker.click();
+        });
+        palette.append(button);
+        return { preset, button };
+      });
+      palette.append(picker);
+
+      let selected: Preset;
+      function renderPreset(preset: Preset) {
+        selected = preset;
+        for (const { button, preset: option } of buttons)
+          button.setAttribute('aria-pressed', String(preset === option));
         custom.hidden = preset !== 'custom';
         input.setDisabled(custom.hidden);
       }
 
-      const preset = setting(
-        '用户气泡配色',
+      const savePreset = bind(
         (config) => config.userBubblePreset,
+        () => selected,
+        renderPreset,
         (userBubblePreset) => ({ userBubblePreset }),
-        (options) => {
-          const control = createSelect(doc, {
-            ...options,
-            options: [
-              { value: 'accent', label: '主题强调色' },
-              { value: 'slate', label: '石板灰' },
-              { value: 'ocean', label: '蔚蓝' },
-              { value: 'sage', label: '鼠尾草' },
-              { value: 'sand', label: '暖沙' },
-              { value: 'plum', label: '梅紫' },
-              { value: 'custom', label: '自定义颜色' },
-            ],
-            onChange(value) {
-              showCustom(value);
-              options.onChange(value);
-            },
-          });
-          return {
-            ...control,
-            setValue(value) {
-              control.setValue(value);
-              showCustom(value);
-            },
-          };
-        },
       );
-      return [preset, custom];
+      return [row('用户气泡配色', palette), custom];
     }
 
     const fontPanel = sections.get('fonts')?.panel;
@@ -1039,7 +1125,10 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     const footerFields = element('div', '', 'aether-settings-details');
     footerFields.setAttribute('data-aether-ui', 'telemetry-footer-options');
-    footerFields.append(element('h3', '每轮底栏展示字段'));
+    const footerChips = element('div', '', 'aether-settings-actions');
+    footerChips.setAttribute('role', 'group');
+    footerChips.setAttribute('aria-label', '每轮底栏展示字段');
+    footerFields.append(element('h3', '每轮底栏展示字段'), footerChips);
     for (const [key, label] of [
       ['tokens', 'Token 总量'],
       ['cacheHit', '缓存命中率'],
@@ -1047,14 +1136,18 @@ export function createSettingsModal(doc: Document): RendererModule {
       ['model', '实际模型'],
       ['subagent', '子智能体消耗'],
     ] as const) {
-      footerFields.append(
-        setting(
-          label,
-          (config) => config.telemetry.turnFooterFields[key],
-          (value) => ({ telemetry: { turnFooterFields: { [key]: value } } }),
-          (options) => createCheckbox(doc, options),
-        ),
-      );
+      const read = (config: AetherConfig) => config.telemetry.turnFooterFields[key];
+      const chip = createCheckbox(doc, {
+        ariaLabel: label,
+        label,
+        signal,
+        variant: 'chip',
+        onChange: (value) => save(value),
+      });
+      const save = bind(read, chip.getValue, chip.setValue, (value) => ({
+        telemetry: { turnFooterFields: { [key]: value } },
+      }));
+      footerChips.append(chip.element);
     }
     telemetryPanel?.append(footerFields, quotaAppearanceCard());
 
@@ -1389,91 +1482,6 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
     }
 
-    const prismCard = element('div', '', 'aether-settings-details');
-    const prismStatus = element('p', '正在检测 Prism 分组文件', 'aether-settings-meta');
-    prismStatus.setAttribute('role', 'status');
-    const prismSource = element('p', '', 'aether-settings-meta');
-    prismSource.hidden = true;
-    const prismActions = element('div', '', 'aether-settings-actions');
-    let prismDetails: PrismMigrationStatus | undefined;
-    let prismOperation: ReturnType<typeof createButton> | undefined;
-    let prismChecking = false;
-    const prismImport = action(
-      '导入分组',
-      () => {
-        void importPrism(prismImport, () => bridge.call('partitions:migratePrism'));
-      },
-      'primary',
-    );
-    const prismFile = element('input');
-    prismFile.setAttribute('type', 'file');
-    prismFile.setAttribute('accept', '.json,application/json');
-    prismFile.hidden = true;
-    const prismLocal = action('选择本地 JSON 导入', () => prismFile.click());
-    prismFile.addEventListener(
-      'change',
-      () => {
-        const file = prismFile.files?.[0];
-        prismFile.value = '';
-        if (!file || prismOperation) return;
-        if (file.size > MAX_PRISM_JSON_BYTES) {
-          report('Prism JSON 文件大小不能超过 1 MiB。', 'warning');
-          return;
-        }
-        void importPrism(prismLocal, async () => {
-          const content = await file.text();
-          if (!signal.aborted) return bridge.call('partitions:importPrismJson', { content });
-        });
-      },
-      { signal },
-    );
-
-    function syncPrismActions() {
-      prismImport.setDisabled(
-        prismOperation !== prismImport &&
-          (!!prismOperation || prismChecking || prismDetails?.status !== 'available'),
-      );
-      prismLocal.setDisabled(!!prismOperation && prismOperation !== prismLocal);
-    }
-
-    async function importPrism(
-      button: ReturnType<typeof createButton>,
-      load: () => Promise<PrismMigrationResult | undefined>,
-    ) {
-      if (prismOperation || signal.aborted) return;
-      prismOperation = button;
-      button.setLoading(true);
-      syncPrismActions();
-      report('');
-      try {
-        const result = await load();
-        if (!result) return;
-        const { importedPartitions, importedProjects } = result;
-        if (importedPartitions || importedProjects) {
-          report(`已导入 ${importedPartitions} 个分组、${importedProjects} 个项目。`, 'success');
-        } else {
-          report('没有可导入的新分组或项目。', 'info');
-        }
-      } catch {
-        report('无法导入 Prism 分组。', 'error');
-      } finally {
-        button.setLoading(false);
-        prismOperation = undefined;
-        if (!signal.aborted) {
-          syncPrismActions();
-          readPrismStatus();
-        }
-      }
-    }
-
-    syncPrismActions();
-    prismActions.append(prismImport.element, prismLocal.element, prismFile);
-    prismCard.append(
-      element('h3', '从 Obsidian Prism 一键导入分组'),
-      prismStatus,
-      prismSource,
-      prismActions,
-    );
     sections.get('workflow')?.panel.append(
       group(
         toggle(
@@ -1519,87 +1527,75 @@ export function createSettingsModal(doc: Document): RendererModule {
           ),
         ),
       ),
-      prismCard,
     );
-
-    function readPrismStatus() {
-      if (prismOperation || prismChecking) return;
-      prismChecking = true;
-      syncPrismActions();
-      void bridge
-        .call('partitions:prismStatus')
-        .then((value) => {
-          if (signal.aborted) return;
-          prismDetails = value;
-          prismStatus.textContent =
-            value.status === 'available'
-              ? `${value.partitionCount} 个分组 · ${value.projectCount} 个项目`
-              : prismStatusText[value.status];
-          prismSource.textContent = value.sourcePath ?? '';
-          prismSource.hidden = value.sourcePath === null;
-        })
-        .catch(() => {
-          if (signal.aborted) return;
-          prismDetails = undefined;
-          prismStatus.textContent = '无法检测 Prism 分组文件';
-          prismSource.textContent = '';
-          prismSource.hidden = true;
-        })
-        .finally(() => {
-          prismChecking = false;
-          if (!signal.aborted) syncPrismActions();
-        });
-    }
 
     const runtimeText = element('p', '正在读取运行状态', 'aether-settings-meta');
     const runtime = element('div', '', 'aether-settings-details');
     runtime.append(element('h3', '运行状态'), runtimeText);
     const maintenance = element('div', '', 'aether-settings-details');
-    const maintenanceTitle = element('h3', '热重载与维护');
-    const maintenanceText = element('p', '正在读取安装模式与 Bundle 哈希', 'aether-settings-meta');
+    const maintenanceTitle = element('h3');
+    const maintenanceText = element('p', '', 'aether-settings-meta');
     const maintenanceActions = element('div', '', 'aether-settings-actions');
     for (const node of [maintenance, maintenanceTitle, maintenanceText, maintenanceActions])
       node.setAttribute('data-aether-ui', 'runtime-maintenance');
-    const reload = asyncAction('重新加载前端注入', async () => {
-      report('');
-      try {
-        const { reloaded } = await bridge.call('runtime:reloadRenderer');
-        if (reloaded === 0) report('当前没有可重新加载的窗口。', 'info');
-        else report(`已请求重新加载 ${reloaded} 个窗口的前端注入。`, 'success');
-      } catch {
-        report('无法重新加载前端注入。', 'error');
+
+    function renderMaintenance(devStatus?: RuntimeStatus) {
+      const dev = devStatus !== undefined;
+      maintenanceTitle.textContent = dev ? '热重载与维护' : '故障恢复与诊断';
+      maintenanceText.hidden = !dev;
+      maintenanceText.textContent = dev
+        ? `开发软链模式 · Bundle ${devStatus.bundleHash.slice(0, 8)}`
+        : '';
+      const actions: HTMLButtonElement[] = [];
+      if (dev) {
+        actions.push(
+          asyncAction('重新加载前端注入', async () => {
+            report('');
+            try {
+              const { reloaded } = await bridge.call('runtime:reloadRenderer');
+              if (reloaded === 0) report('当前没有可重新加载的窗口。', 'info');
+              else report(`已请求重新加载 ${reloaded} 个窗口的前端注入。`, 'success');
+            } catch {
+              report('无法重新加载前端注入。', 'error');
+            }
+          }),
+        );
       }
-    });
-    const restart = asyncAction('重启 Sidecar 服务', async () => {
-      report('');
-      try {
-        const { restarting } = await bridge.call('runtime:restartSidecar');
-        if (restarting) report('Sidecar 正在重启。', 'info');
-        else report('无法重启 Sidecar 服务。', 'error');
-      } catch {
-        report('无法重启 Sidecar 服务。', 'error');
-      }
-    });
-    reload.setAttribute('data-aether-ui', 'runtime-maintenance');
-    restart.setAttribute('data-aether-ui', 'runtime-maintenance');
-    const copyDiagnostics = asyncAction(
-      '复制界面诊断',
-      async () => {
-        report('');
-        try {
-          const clipboard = doc.defaultView?.navigator.clipboard;
-          if (!clipboard) throw new Error('剪贴板不可用');
-          const summary = collectUiDiagnostics(doc, state.config, inertSiblings);
-          await clipboard.writeText(JSON.stringify(summary, null, 2));
-          report('已复制界面诊断摘要（不含聊天内容与路径）。', 'success');
-        } catch {
-          report('无法复制界面诊断摘要。', 'error');
-        }
-      },
-      'ghost',
-    );
-    copyDiagnostics.setAttribute('data-aether-ui', 'runtime-maintenance');
-    maintenanceActions.append(reload, restart, copyDiagnostics);
+      const restartLabel = dev ? '重启 Sidecar 服务' : '重启后台服务';
+      actions.push(
+        asyncAction(restartLabel, async () => {
+          report('');
+          try {
+            const { restarting } = await bridge.call('runtime:restartSidecar');
+            if (restarting) report(dev ? 'Sidecar 正在重启。' : '后台服务正在重启。', 'info');
+            else report(`无法${restartLabel}。`, 'error');
+          } catch {
+            report(`无法${restartLabel}。`, 'error');
+          }
+        }),
+        asyncAction(
+          dev ? '复制界面诊断' : '复制诊断摘要',
+          async () => {
+            report('');
+            const description = dev ? '界面诊断摘要' : '诊断摘要';
+            try {
+              const clipboard = doc.defaultView?.navigator.clipboard;
+              if (!clipboard) throw new Error('剪贴板不可用');
+              const summary = collectUiDiagnostics(doc, state.config, inertSiblings);
+              await clipboard.writeText(JSON.stringify(summary, null, 2));
+              report(`已复制${description}（不含聊天内容与路径）。`, 'success');
+            } catch {
+              report(`无法复制${description}。`, 'error');
+            }
+          },
+          'ghost',
+        ),
+      );
+      for (const button of actions) button.setAttribute('data-aether-ui', 'runtime-maintenance');
+      maintenanceActions.replaceChildren(...actions);
+    }
+
+    renderMaintenance();
     maintenance.append(maintenanceTitle, maintenanceText, maintenanceActions);
     const launcher = element('div', '', 'aether-settings-details');
     const launcherText = element('p', '正在读取启动器状态', 'aether-settings-meta');
@@ -1619,11 +1615,10 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     function renderRuntime(value: RuntimeStatus) {
       if (signal.aborted) return;
-      const mode = value.mode === 'dev' ? '开发软链模式' : '正式安装目录';
       const connected = value.connected ? 'CDP 已连接' : 'CDP 未连接';
       const circuit = value.circuitOpen ? '自动重启已熔断' : '自动重启未熔断';
       runtimeText.textContent = `版本 ${value.version} · ${connected} · ${circuit}`;
-      maintenanceText.textContent = `${mode} · Bundle ${value.bundleHash.slice(0, 8)}`;
+      if (value.mode === 'dev') renderMaintenance(value);
     }
 
     function renderLauncher(value: LauncherStatus) {

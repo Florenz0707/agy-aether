@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -53,6 +53,13 @@ if (prompt === 'observe progress') {
   fs.writeFileSync('descendant', String(child.pid));
   process.on('SIGTERM', () => {});
   setInterval(() => {}, 25);
+} else if (prompt === 'partial timeout' || prompt === 'partial failure') {
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'partial-thread' }));
+  if (prompt === 'partial timeout') setInterval(() => {}, 25);
+  else {
+    console.log(JSON.stringify({ type: 'turn.failed' }));
+    process.exitCode = 1;
+  }
 } else {
   console.log(JSON.stringify({ type: 'thread.started', thread_id: 'native-thread' }));
   console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Codex result ' + process.env.OPENAI_API_KEY } }));
@@ -360,6 +367,10 @@ test('async workers support any/all waits, fallback without a verified owner, an
   const all = await owned.waitWorkers({ batchId: 'batch-123', until: 'all', waitMs: Infinity });
   assert.equal(all.satisfied, true);
   assert.equal(all.workers.length, 2);
+  for (const worker of all.workers) {
+    const serialized = JSON.stringify(worker);
+    assert.match(serialized, /"usage":\{.*"durationMs":.*"output":/);
+  }
   const any = await owned.waitWorkers({
     sessionIds: [first.sessionId, second.sessionId],
     until: 'any',
@@ -519,6 +530,45 @@ test('worker timeout and shutdown persist terminal state and stop the child proc
     readFileSync(join(paths.workersDir, started.sessionId + '.json'), 'utf8'),
   );
   assert.equal(record.status, 'aborted');
+});
+
+test('worker saves rollout usage and native session ID after Codex times out or fails', async (t) => {
+  const { cwd, env, paths, create } = setup(t);
+  fakeCodex(cwd);
+  const codexHome = join(cwd, 'codex-home');
+  const day = new Date().toISOString().slice(0, 10).split('-');
+  const directory = join(codexHome, 'sessions', ...day);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, 'rollout-test-partial-thread.jsonl'),
+    JSON.stringify({
+      total_token_usage: {
+        input_tokens: 21,
+        cached_input_tokens: 10,
+        output_tokens: 6,
+        total_tokens: 28,
+      },
+    }),
+  );
+  const manager = create({ codex: { env: { ...env, CODEX_HOME: codexHome } } });
+  for (const [prompt, status] of [
+    ['partial timeout', 'timeout'],
+    ['partial failure', 'failed'],
+  ] as const) {
+    const result = await manager.runWorker({ prompt, timeoutMs: 1200 });
+    const record = JSON.parse(
+      readFileSync(join(paths.workersDir, result.sessionId + '.json'), 'utf8'),
+    );
+    assert.equal(result.status, status);
+    assert.equal(record.status, status);
+    assert.equal(record.nativeSessionId, 'partial-thread');
+    assert.deepEqual(record.usage, {
+      inputTokens: 21,
+      cachedInputTokens: 10,
+      outputTokens: 6,
+      totalTokens: 28,
+    });
+  }
 });
 
 test('worker persists a heartbeat and redacted progress, and stops writing after cancellation', async (t) => {

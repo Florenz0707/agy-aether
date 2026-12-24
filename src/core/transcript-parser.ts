@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
+import { lstat, open, opendir, realpath, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isRecord } from '../shared/protocol.ts';
 import {
@@ -13,6 +13,8 @@ import { createConversationDbReader, type ConversationDb } from './conversation-
 
 const CHUNK_BYTES = 64 * 1024;
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
+const MAX_FULL_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+const MAX_WORKER_RECORD_BYTES = 8 * 1024 * 1024;
 const ANCHOR_BYTES = 64;
 const MAX_OPEN_TRANSCRIPTS = 8;
 const LATEST_SCAN_MS = 5_000;
@@ -286,24 +288,62 @@ function firstJsonObject(text: string): unknown {
   return null;
 }
 
+function truncatedWorkers(text: string): unknown[] {
+  if (!/\r?\n<truncated \d+ bytes>\r?\n/.test(text)) return [];
+  // Match complete worker headers and flat usage objects without entering escaped output strings.
+  const field = String.raw`"(?:[^"\\\r\n]|\\.)*"`;
+  const scalar = String.raw`(?:${field}|null|true|false|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)`;
+  const header = new RegExp(
+    String.raw`\{\s*(?:${field}\s*:\s*${scalar}\s*,\s*)*"usage"\s*:\s*\{[^{}]*\}`,
+    'g',
+  );
+  return Array.from(text.matchAll(header), ([fragment]) => parseJson(fragment + '}')).filter(
+    (worker) => isRecord(worker) && nonempty(worker.runId),
+  );
+}
+
+type WorkerReference = { sessionId: string; runId: string };
+
+function workerReference(worker: unknown): WorkerReference[] {
+  if (!isRecord(worker) || !isConversationId(worker.sessionId) || !isConversationId(worker.runId))
+    return [];
+  return [{ sessionId: worker.sessionId, runId: worker.runId }];
+}
+
+function wakeupReferences(value: unknown) {
+  const response =
+    typeof value === 'string' ? firstJsonObject(value.replace(/^\s*<SYSTEM_MESSAGE>/, '')) : value;
+  return isRecord(response) && Array.isArray(response.ready)
+    ? response.ready.flatMap(workerReference)
+    : [];
+}
+
 function externalSubagentUsages(value: unknown) {
   const response = typeof value === 'string' ? firstJsonObject(value) : value;
-  if (!isRecord(response)) return [];
-  const workers: unknown[] = Array.isArray(response.workers) ? response.workers : [response];
+  const workers: unknown[] = isRecord(response)
+    ? Array.isArray(response.workers)
+      ? response.workers
+      : [response]
+    : typeof value === 'string'
+      ? truncatedWorkers(value)
+      : [];
   return workers.flatMap((worker) => {
     if (
       !isRecord(worker) ||
       (worker.kind !== 'codex' && worker.kind !== 'claude' && worker.kind !== 'direct-api') ||
-      typeof worker.target !== 'string' ||
-      !isRecord(worker.usage)
+      typeof worker.target !== 'string'
     )
       return [];
 
-    const total = tokenCount(worker.usage.totalTokens);
-    const input = tokenCount(worker.usage.inputTokens);
-    const output = tokenCount(worker.usage.outputTokens);
+    const usage = isRecord(worker.usage) ? worker.usage : {};
+    const total = tokenCount(usage.totalTokens);
+    const input = tokenCount(usage.inputTokens);
+    const output = tokenCount(usage.outputTokens);
     const tokens = total ?? (input !== null && output !== null ? input + output : null);
-    return tokens === null ? [] : [{ runId: nonempty(worker.runId), tokens }];
+    const [reference] = workerReference(worker);
+    return tokens === null && !reference
+      ? []
+      : [{ runId: nonempty(worker.runId), tokens: tokens ?? 0, reference }];
   });
 }
 
@@ -412,10 +452,14 @@ function turnMetrics(turn: Turn | undefined): TurnMetrics | null {
   };
 }
 
-function aggregate(conversationId: string) {
+type FullUsages = (step: number) => Promise<ReturnType<typeof externalSubagentUsages>>;
+
+function aggregate(conversationId: string, workersDir?: string) {
   const total = { ...zeroTokens };
   const turns: Turn[] = [];
-  const seenSubagentRuns = new Set<string>();
+  const seenSubagentRuns = new Map<string, number>();
+  const pendingSubagentRuns = new Map<string, { reference: WorkerReference; turn: Turn }>();
+  const workerRecords = new Map<string, WorkerUsageRecord>();
   let turn: Turn | undefined;
   let model: string | null = null;
   let contextUsedTokens = 0;
@@ -426,13 +470,42 @@ function aggregate(conversationId: string) {
   let latestTtftMs: number | null = null;
   let previousPlannerAt: number | null = null;
 
+  function rememberRun(reference: WorkerReference, owner: Turn) {
+    if (!workersDir || seenSubagentRuns.has(reference.runId)) return;
+    if (!pendingSubagentRuns.has(reference.runId))
+      pendingSubagentRuns.set(reference.runId, { reference, turn: owner });
+  }
+
+  function addSubagentTokens(runId: string, tokens: number, owner: Turn) {
+    if (tokens <= 0) return;
+    if (!runId) {
+      owner.subagentTokens += tokens;
+      return;
+    }
+    const previous = seenSubagentRuns.get(runId) ?? 0;
+    if (tokens <= previous) return;
+    seenSubagentRuns.set(runId, tokens);
+    pendingSubagentRuns.delete(runId);
+    owner.subagentTokens += tokens - previous;
+  }
+
   return {
-    add(row: unknown) {
+    async add(row: unknown, fullUsages: FullUsages) {
       if (!isRecord(row) || typeof row.type !== 'string') return false;
       const step = amount(row.step_index);
       if (step === null) return false;
       const type = row.type.replace(/^(?:CORTEX_)?STEP_TYPE_/, '');
       const at = timestamp(row.created_at);
+      if (type === 'SYSTEM_MESSAGE') {
+        if (workersDir) {
+          const references = wakeupReferences(row.content ?? row.system_message ?? row.text ?? row);
+          if (references.length) {
+            turn ??= createTurn(null);
+            for (const reference of references) rememberRun(reference, turn);
+          }
+        }
+        return false;
+      }
       if (type === 'USER_INPUT') {
         if (turn && (turn.stepIndex !== null || turn.tools.length)) turns.push(turn);
         turn = createTurn(
@@ -456,18 +529,27 @@ function aggregate(conversationId: string) {
       turn.toolCalls += tools.toolCalls;
       for (const tool of tools.tools) addTool(turn, tool);
       turn.subagentTokens += tools.subagentTokens;
-      if (type === 'GENERIC' && turn.pendingSubagentCalls > 0 && typeof row.content === 'string') {
-        const usages = externalSubagentUsages(row.content);
+      if (type === 'GENERIC' && turn.pendingSubagentCalls > 0) {
+        let usages = externalSubagentUsages(row.content);
+        if (
+          !usages.length &&
+          Array.isArray(row.truncated_fields) &&
+          row.truncated_fields.includes('content')
+        ) {
+          usages = await fullUsages(step);
+        }
         if (usages.length) {
           turn.pendingSubagentCalls--;
           for (const usage of usages) tools.externalUsages.push(usage);
         }
       }
       turn.pendingSubagentCalls += tools.pendingSubagentCalls;
-      for (const { runId, tokens } of tools.externalUsages) {
-        if (seenSubagentRuns.has(runId)) continue;
-        if (runId) seenSubagentRuns.add(runId);
-        turn.subagentTokens += tokens;
+      for (const { runId, tokens, reference } of tools.externalUsages) {
+        if (reference && !tokens) rememberRun(reference, turn);
+        const pending = pendingSubagentRuns.get(runId);
+        const owner =
+          pending && pending.reference.sessionId === reference?.sessionId ? pending.turn : turn;
+        addSubagentTokens(runId, tokens, owner);
       }
       turn.toolTokens += tools.toolTokens;
       if (at !== null && (turn.endedAt === null || at > turn.endedAt)) turn.endedAt = at;
@@ -515,6 +597,34 @@ function aggregate(conversationId: string) {
       previousPlannerAt = finishedAt;
       return true;
     },
+    async refreshSubagentUsage() {
+      if (!workersDir) return false;
+      const records = new Map<string, WorkerUsageRecord | null>();
+      let changed = false;
+      for (const {
+        reference: { sessionId, runId },
+        turn: owner,
+      } of pendingSubagentRuns.values()) {
+        if (!records.has(sessionId)) {
+          records.set(
+            sessionId,
+            await readWorkerUsage(workersDir, sessionId, workerRecords.get(sessionId)),
+          );
+        }
+        const record = records.get(sessionId);
+        if (record?.runId !== runId || record.tokens <= 0) continue;
+        addSubagentTokens(runId, record.tokens, owner);
+        changed = true;
+      }
+      workerRecords.clear();
+      for (const {
+        reference: { sessionId },
+      } of pendingSubagentRuns.values()) {
+        const record = records.get(sessionId);
+        if (record) workerRecords.set(sessionId, record);
+      }
+      return changed;
+    },
     snapshot(): TelemetrySnapshot {
       const recordedTurns =
         turn && (turn.stepIndex !== null || turn.tools.length) ? [...turns, turn] : turns;
@@ -544,29 +654,24 @@ function aggregate(conversationId: string) {
   };
 }
 
-function createReader(id: string, dev: number, ino: number) {
-  const data = aggregate(id);
+function createJsonlReader<Context>(
+  onRow: (row: unknown, context: Context) => void | Promise<void>,
+) {
   let parts: Buffer[] = [];
   let lineBytes = 0;
   let dropping = false;
-  let dirty = false;
   let tailChanged = false;
   return {
-    dev,
-    ino,
     offset: 0,
     anchor: Buffer.alloc(0),
-    mtimeMs: 0,
-    size: 0,
-    snapshot: null as TelemetrySnapshot | null,
-    append(chunk: Buffer) {
+    async append(chunk: Buffer, context: Context) {
       tailChanged = true;
       let start = 0;
       for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
         const segment = chunk.subarray(start, end);
         if (!dropping && lineBytes + segment.length <= MAX_LINE_BYTES) {
           const line = parts.length ? Buffer.concat([...parts, segment]) : segment;
-          parse(line);
+          await parse(line, context);
         }
         parts = [];
         lineBytes = 0;
@@ -588,35 +693,146 @@ function createReader(id: string, dev: number, ino: number) {
           ? Buffer.from(chunk.subarray(-ANCHOR_BYTES))
           : Buffer.concat([this.anchor, chunk]).subarray(-ANCHOR_BYTES);
     },
-    finish() {
+    async finish(context: Context) {
       // JSONL allows the final complete record to omit its newline.
       if (tailChanged && !dropping) {
         const last = parts.findLast((part) => part.some((byte) => byte > 32));
-        if (last?.findLast((byte) => byte > 32) === 125 && parse(Buffer.concat(parts))) {
+        if (
+          last?.findLast((byte) => byte > 32) === 125 &&
+          (await parse(Buffer.concat(parts), context))
+        ) {
           parts = [];
           lineBytes = 0;
         }
       }
       tailChanged = false;
-      if (dirty) {
-        this.snapshot = data.snapshot();
-        dirty = false;
-      }
-      return this.snapshot;
     },
   };
-  function parse(line: Buffer) {
+  async function parse(line: Buffer, context: Context) {
+    let row: unknown;
     try {
-      const row: unknown = JSON.parse(decoder.decode(line));
-      dirty = data.add(row) || dirty;
-      return true;
+      row = JSON.parse(decoder.decode(line));
     } catch {
       return false;
     }
+    await onRow(row, context);
+    return true;
+  }
+}
+
+function createReader(id: string, dev: number, ino: number, workersDir?: string) {
+  const data = aggregate(id, workersDir);
+  let dirty = false;
+  let snapshot: TelemetrySnapshot | null = null;
+  const lines = createJsonlReader(async (row, fullUsages: FullUsages) => {
+    dirty = (await data.add(row, fullUsages)) || dirty;
+  });
+  return {
+    ...lines,
+    dev,
+    ino,
+    mtimeMs: 0,
+    size: 0,
+    unresolvedFullRevision: undefined as string | null | undefined,
+    async finish(fullUsages: FullUsages) {
+      await lines.finish(fullUsages);
+      dirty = (await data.refreshSubagentUsage()) || dirty;
+      if (dirty) {
+        snapshot = data.snapshot();
+        dirty = false;
+      }
+      return snapshot;
+    },
+  };
+}
+
+async function readJsonl<Context>(
+  file: FileHandle,
+  size: number,
+  reader: Pick<ReturnType<typeof createJsonlReader<Context>>, 'offset' | 'append'>,
+  context: Context,
+) {
+  const buffer = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, size - reader.offset));
+  while (reader.offset < size) {
+    const length = Math.min(buffer.length, size - reader.offset);
+    const { bytesRead } = await file.read(buffer, 0, length, reader.offset);
+    if (!bytesRead) break;
+    await reader.append(buffer.subarray(0, bytesRead), context);
   }
 }
 
 const transcriptNames = ['transcript.jsonl', 'transcript_full.jsonl'] as const;
+const transcriptOpenFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+type WorkerUsageRecord = { revision: string; runId: string | null; tokens: number };
+
+async function readWorkerUsage(
+  workersDir: string,
+  sessionId: string,
+  cached: WorkerUsageRecord | undefined,
+): Promise<WorkerUsageRecord | null> {
+  const path = join(workersDir, sessionId + '.json');
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > MAX_WORKER_RECORD_BYTES) return null;
+    const revision = [stat.dev, stat.ino, stat.size, stat.mtimeMs].join(':');
+    if (cached?.revision === revision) return cached;
+    const file = await open(path, transcriptOpenFlags);
+    try {
+      const opened = await file.stat();
+      if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) return null;
+      const buffer = Buffer.alloc(stat.size);
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+      if (bytesRead !== buffer.length) return null;
+      const record = parseJson(buffer.toString('utf8'));
+      if (
+        !isRecord(record) ||
+        (record.sessionId !== undefined && record.sessionId !== sessionId) ||
+        !isConversationId(record.runId) ||
+        !isRecord(record.usage)
+      )
+        return { revision, runId: null, tokens: 0 };
+      return { revision, runId: record.runId, tokens: tokenCount(record.usage.totalTokens) ?? 0 };
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // A worker record may not exist yet or may be replaced during this poll.
+    return null;
+  }
+}
+
+async function fullTranscriptRevision(path: string) {
+  const stat = await lstat(path).catch(() => null);
+  return stat?.isFile() && stat.size <= MAX_FULL_TRANSCRIPT_BYTES
+    ? [stat.dev, stat.ino, stat.size, stat.mtimeMs].join(':')
+    : null;
+}
+
+async function indexFullUsages(path: string) {
+  const usages = new Map<number, ReturnType<typeof externalSubagentUsages>>();
+  try {
+    const file = await open(path, transcriptOpenFlags);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > MAX_FULL_TRANSCRIPT_BYTES) return usages;
+      const reader = createJsonlReader((row) => {
+        if (!isRecord(row)) return;
+        const step = amount(row.step_index);
+        if (step === null) return;
+        const found = externalSubagentUsages(row.content);
+        if (found.length) usages.set(step, found);
+      });
+      await readJsonl(file, stat.size, reader, undefined);
+      await reader.finish(undefined);
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // The full transcript is optional and may be unavailable during a host write.
+  }
+  return usages;
+}
 
 async function transcriptDirectory(root: string, id: string) {
   const path = join(root, id, '.system_generated', 'logs');
@@ -627,10 +843,7 @@ async function transcriptDirectory(root: string, id: string) {
 async function openTranscript(dir: string) {
   for (const name of transcriptNames) {
     try {
-      return await open(
-        join(dir, name),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
+      return { file: await open(join(dir, name), transcriptOpenFlags), name };
     } catch (error) {
       if (!isRecord(error) || error.code !== 'ENOENT') throw error;
     }
@@ -1043,7 +1256,11 @@ function fuseDatabase(
   };
 }
 
-export function createTranscriptParser(brainDir: string, conversationsDir?: string) {
+export function createTranscriptParser(
+  brainDir: string,
+  conversationsDir?: string,
+  workersDir?: string,
+) {
   const databases = conversationsDir ? createConversationDbReader(conversationsDir) : undefined;
   const readers = new Map<string, ReturnType<typeof createReader>>();
   const fused = new WeakMap<
@@ -1059,11 +1276,12 @@ export function createTranscriptParser(brainDir: string, conversationsDir?: stri
     try {
       const root = await realpath(brainDir);
       const dir = await transcriptDirectory(root, id);
-      const file = dir ? await openTranscript(dir) : null;
-      if (!file) {
+      const transcript = dir ? await openTranscript(dir) : null;
+      if (!dir || !transcript) {
         readers.delete(id);
         return null;
       }
+      const { file, name } = transcript;
       try {
         const stat = await file.stat();
         if (!stat.isFile()) {
@@ -1092,20 +1310,34 @@ export function createTranscriptParser(brainDir: string, conversationsDir?: stri
           );
           if (bytesRead !== boundary.length || !boundary.equals(reader.anchor)) reader = undefined;
         }
-        reader ??= createReader(id, stat.dev, stat.ino);
-        const buffer = Buffer.allocUnsafe(Math.min(CHUNK_BYTES, stat.size - reader.offset));
-        while (reader.offset < stat.size) {
-          const length = Math.min(buffer.length, stat.size - reader.offset);
-          const { bytesRead } = await file.read(buffer, 0, length, reader.offset);
-          if (!bytesRead) break;
-          reader.append(buffer.subarray(0, bytesRead));
+        const fullPath = join(dir, transcriptNames[1]);
+        if (
+          reader?.unresolvedFullRevision !== undefined &&
+          reader.unresolvedFullRevision !== (await fullTranscriptRevision(fullPath))
+        ) {
+          // Replay compact rows in order when the host writes the missing full result later.
+          reader = undefined;
         }
-        reader.mtimeMs = stat.mtimeMs;
-        reader.size = stat.size;
-        readers.set(id, reader);
+        const current = reader ?? createReader(id, stat.dev, stat.ino, workersDir);
+        let fullIndex: ReturnType<typeof indexFullUsages> | undefined;
+        let fullRevision: string | null = null;
+        const fullUsages: FullUsages = async (step) => {
+          if (name === transcriptNames[1]) return [];
+          if (!fullIndex) {
+            fullRevision = await fullTranscriptRevision(fullPath);
+            fullIndex = indexFullUsages(fullPath);
+          }
+          const usages = (await fullIndex).get(step);
+          if (!usages) current.unresolvedFullRevision = fullRevision;
+          return usages ?? [];
+        };
+        await readJsonl(file, stat.size, current, fullUsages);
+        current.mtimeMs = stat.mtimeMs;
+        current.size = stat.size;
+        readers.set(id, current);
         const oldest = readers.keys().next().value;
         if (readers.size > MAX_OPEN_TRANSCRIPTS && oldest) readers.delete(oldest);
-        return reader.finish();
+        return await current.finish(fullUsages);
       } finally {
         await file.close();
       }

@@ -52,7 +52,12 @@ import {
 import { isConversationId } from '../shared/telemetry.ts';
 import { createMcpDiagnostics } from './diagnostics.ts';
 import { detectClaudeBackend, runClaudeAsk, runClaudeWorker } from './providers/claude.ts';
-import { emptyUsage, sensitiveCliEnvironment, type CliBackendOptions } from './providers/cli.ts';
+import {
+  CliRunError,
+  emptyUsage,
+  sensitiveCliEnvironment,
+  type CliBackendOptions,
+} from './providers/cli.ts';
 import { detectCodexBackend, runCodexAsk, runCodexWorker } from './providers/codex.ts';
 import { askDirectApi, runDirectApiWorker } from './providers/direct-api.ts';
 import {
@@ -397,11 +402,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       target: scrub(target),
       status,
       permission,
-      cwd: scrub(cwd),
       ...(role ? { role: scrub(role) } : {}),
-      output: scrub(output),
-      error: error === null ? null : scrub(error),
-      touchedFiles: touchedFiles.map((file) => scrub(file)),
       usage: {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
@@ -409,6 +410,10 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
         totalTokens: usage.totalTokens,
       },
       durationMs,
+      cwd: scrub(cwd),
+      output: scrub(output),
+      error: error === null ? null : scrub(error),
+      touchedFiles: touchedFiles.map((file) => scrub(file)),
       createdAt,
       finishedAt,
       ...observation,
@@ -1054,6 +1059,11 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           ? 'timeout'
           : 'failed';
       result.error = clean(message).slice(0, 1000);
+      if (error instanceof CliRunError) {
+        if (error.usage && error.usage.totalTokens > 0) result.usage = error.usage;
+        if (error.sessionId && clean(error.sessionId) === error.sessionId)
+          result.nativeSessionId = error.sessionId;
+      }
     } finally {
       clearInterval(heartbeat);
     }

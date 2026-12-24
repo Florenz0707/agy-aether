@@ -430,8 +430,6 @@ test('sidecar keeps transcript windows independent while quota refresh and parti
     projectToPartition: { 'file:///tmp/project': 'trim' },
     expandedProjects: ['file:///tmp/project'],
   };
-  const prism = JSON.stringify(source);
-  atomicWrite(paths.prismPartitions, prism);
 
   const first = new MockTransport();
   const second = new MockTransport();
@@ -534,15 +532,7 @@ test('sidecar keeps transcript windows independent while quota refresh and parti
   assert.equal(quotaEvents(), 3);
 
   assert.deepEqual(await rpc(first, 'partitions:get'), EMPTY_PARTITIONS);
-  assert.deepEqual(await rpc(first, 'partitions:prismStatus'), {
-    status: 'available',
-    partitionCount: 1,
-    projectCount: 1,
-    sourcePath: paths.prismPartitions,
-  });
-  const imported = await rpc(first, 'partitions:migratePrism');
-  assert.deepEqual(imported, { state: source, importedPartitions: 1, importedProjects: 1 });
-  assert.equal(readFileSync(paths.prismPartitions, 'utf8'), prism);
+  assert.deepEqual(await rpc(first, 'partitions:save', source), source);
   const rearranged: ProjectPartitionsState = {
     ...source,
     partitions: [{ id: 'trim', name: 'triminfo', collapsed: true }],
@@ -556,33 +546,8 @@ test('sidecar keeps transcript windows independent while quota refresh and parti
       ).length === 3,
   );
   assert.deepEqual(await rpc(second, 'partitions:get'), source);
-
-  const content = JSON.stringify({
-    sidebar: { groups: [{ id: 'local', name: 'Local', projects: ['project-id'] }] },
-  });
-  const local = await rpc(first, 'partitions:importPrismJson', { content });
-  assert.deepEqual(local, {
-    state: {
-      partitions: [...source.partitions, { id: 'local', name: 'Local', collapsed: false }],
-      projectToPartition: { ...source.projectToPartition, 'project-id': 'local' },
-      expandedProjects: source.expandedProjects,
-    },
-    importedPartitions: 1,
-    importedProjects: 1,
-  });
-  await until(() =>
-    second.downstream.some(
-      (message) =>
-        'event' in message &&
-        message.event === 'partitions:updated' &&
-        message.data.projectToPartition['project-id'] === 'local',
-    ),
-  );
-  assert.deepEqual(await rpc(second, 'partitions:importPrismJson', { content }), {
-    state: local.state,
-    importedPartitions: 0,
-    importedProjects: 0,
-  });
+  assert.deepEqual(await rpc(second, 'partitions:save', EMPTY_PARTITIONS), EMPTY_PARTITIONS);
+  assert.deepEqual(await rpc(first, 'partitions:get'), EMPTY_PARTITIONS);
 
   function telemetryPushes(socket: MockTransport) {
     return socket.downstream.flatMap((message) =>

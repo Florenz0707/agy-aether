@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
+import { open, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isRecord } from '../../shared/protocol.ts';
@@ -16,10 +17,12 @@ import {
   detectCli,
   emptyUsage,
   invokeCli,
+  isCliSessionId,
   readTokenCount,
   sensitiveCliEnvironment,
   type CliBackendOptions,
   type CliRunOptions,
+  type CliUsageRecoveryContext,
 } from './cli.ts';
 import { findExecutable, runProcess } from './process.ts';
 
@@ -69,22 +72,37 @@ export function detectCodexBackend(options: CliBackendOptions = {}) {
   return detectCli('codex', options, codexModels(options));
 }
 
-function parseOutput(raw: string) {
+function readUsage(raw: Record<string, unknown>) {
+  const inputTokens = readTokenCount(raw.input_tokens) ?? 0;
+  const outputTokens = readTokenCount(raw.output_tokens) ?? 0;
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens: readTokenCount(raw.cached_input_tokens) ?? 0,
+    totalTokens: readTokenCount(raw.total_tokens) ?? inputTokens + outputTokens,
+  };
+}
+
+function readSessionId(event: Record<string, unknown>) {
+  return event.type === 'thread.started' && typeof event.thread_id === 'string'
+    ? event.thread_id
+    : null;
+}
+
+function parseOutput(raw: string, mode: 'strict' | 'partial' = 'strict') {
   let sessionId: string | null = null;
   const messages: string[] = [];
   const usage = emptyUsage();
   for (const event of cliEvents(raw)) {
-    if (event.type === 'thread.started' && typeof event.thread_id === 'string')
-      sessionId = event.thread_id;
-    if (event.type === 'turn.failed' || event.type === 'error')
+    sessionId = readSessionId(event) ?? sessionId;
+    if (mode === 'strict' && (event.type === 'turn.failed' || event.type === 'error'))
       throw new Error('Codex turn failed');
     if (event.type === 'turn.completed' && isRecord(event.usage)) {
-      const inputTokens = readTokenCount(event.usage.input_tokens) ?? 0;
-      const outputTokens = readTokenCount(event.usage.output_tokens) ?? 0;
-      usage.inputTokens += inputTokens;
-      usage.cachedInputTokens += readTokenCount(event.usage.cached_input_tokens) ?? 0;
-      usage.outputTokens += outputTokens;
-      usage.totalTokens += readTokenCount(event.usage.total_tokens) ?? inputTokens + outputTokens;
+      const turnUsage = readUsage(event.usage);
+      usage.inputTokens += turnUsage.inputTokens;
+      usage.cachedInputTokens += turnUsage.cachedInputTokens;
+      usage.outputTokens += turnUsage.outputTokens;
+      usage.totalTokens += turnUsage.totalTokens;
     }
     if (
       event.type === 'item.completed' &&
@@ -95,6 +113,79 @@ function parseOutput(raw: string) {
       messages.push(event.item.text);
   }
   return { text: messages.join('\n'), sessionId, usage };
+}
+
+const MAX_ROLLOUT_BYTES = 16 * 1024 * 1024;
+
+function findTotalUsage(event: Record<string, unknown>) {
+  const pending: unknown[] = [event];
+  while (pending.length) {
+    const value = pending.pop();
+    if (isRecord(value) && isRecord(value.total_token_usage))
+      return readUsage(value.total_token_usage);
+    if (Array.isArray(value) || isRecord(value))
+      for (const child of Object.values(value))
+        if (child !== null && typeof child === 'object') pending.push(child);
+  }
+  return null;
+}
+
+async function readRolloutUsage(path: string) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > MAX_ROLLOUT_BYTES) return null;
+    const buffer = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await file.read(buffer, offset, buffer.length - offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const lines = buffer.toString('utf8', 0, offset).split('\n');
+    for (const line of lines.reverse()) {
+      const event = cliEvents(line)[0];
+      const usage = event && findTotalUsage(event);
+      if (usage) return usage;
+    }
+    return null;
+  } finally {
+    await file.close();
+  }
+}
+
+function localDate(date: Date) {
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0'),
+  ].join('-');
+}
+
+async function recoverCodexUsage(
+  { sessionId, env, startedAt }: CliUsageRecoveryContext,
+  home: string | undefined,
+) {
+  if (!isCliSessionId(sessionId)) return emptyUsage();
+  const sessions = join(
+    env.CODEX_HOME ?? join(home ?? env.HOME ?? homedir(), '.codex'),
+    'sessions',
+  );
+  const dates = new Set<string>();
+  for (const date of [new Date(startedAt), new Date()]) {
+    dates.add(localDate(date));
+    dates.add(date.toISOString().slice(0, 10));
+  }
+  for (const date of [...dates].sort().reverse()) {
+    const directory = join(sessions, ...date.split('-'));
+    const names = await readdir(directory).catch(() => []);
+    for (const name of names.sort().reverse()) {
+      if (!name.startsWith('rollout-') || !name.endsWith(`-${sessionId}.jsonl`)) continue;
+      const usage = await readRolloutUsage(join(directory, name)).catch(() => null);
+      if (usage) return usage;
+    }
+  }
+  return emptyUsage();
 }
 
 function parseProgress(event: Record<string, unknown>, cwd: string): WorkerProgressUpdate[] {
@@ -247,6 +338,11 @@ async function run(options: CliRunOptions, worker: boolean) {
     permission,
     parseOutput,
     (event) => parseProgress(event, options.cwd),
+    {
+      parsePartial: (raw) => parseOutput(raw, 'partial'),
+      recoverUsage: (context) => recoverCodexUsage(context, options.home),
+      readSessionId,
+    },
   );
 }
 
