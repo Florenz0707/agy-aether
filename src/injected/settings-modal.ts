@@ -25,7 +25,7 @@ import { resetMascotPositions } from './mascot-position.ts';
 import { collectUiDiagnostics } from './file-context-menu.ts';
 import { createSettingsPreviews } from './settings-previews.ts';
 import { USER_BUBBLE_PRESETS } from './style-engine.ts';
-import { quotaThemeColors, readableQuotaColor } from './telemetry-ui.ts';
+import { quotaThemeColors } from './telemetry-ui.ts';
 import { findTitlebar, findTitlebarActions, visibleTitlebarButtons } from './selectors.ts';
 
 import {
@@ -272,7 +272,7 @@ const dialogCss = `
   font: 11px/1.45 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
 [data-aether-ui='quota-palette-preview'] > div { display: grid; gap: 4px; }
-[data-aether-ui='quota-palette-preview'] strong { font-weight: 600; color: var(--quota-number); }
+[data-aether-ui='quota-palette-preview'] strong { font-weight: 600; color: var(--quota-fill); }
 [data-aether-ui='quota-palette-preview'] .aether-progress-fill { background: var(--quota-fill); }
 [data-aether-ui='default-target-error'] { flex-basis: 100%; }
 .aether-settings-status {
@@ -1288,7 +1288,8 @@ export function createSettingsModal(doc: Document): RendererModule {
         } of palette) {
           const value = input.getValue().trim();
           const color = normalizeHexColor(value);
-          swatch.style.background = color || quotaThemeColors[key];
+          const fill = color || quotaThemeColors[key];
+          swatch.style.background = fill;
           if (color) picker.value = color;
           else {
             const rgb = doc.defaultView
@@ -1304,14 +1305,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           }
           themeLabel.hidden = value !== '';
           clear.element.hidden = value === '';
-          const fill = color ? readableQuotaColor(color) : quotaThemeColors[key];
           sample.style.setProperty('--quota-fill', fill);
-          sample.style.setProperty(
-            '--quota-number',
-            rendered.indicatorTone === 'muted' && key !== 'critical'
-              ? 'var(--aether-ui-muted)'
-              : fill,
-          );
           const [min, max] = ranges[key];
           const hasRange = valid && min <= max;
           const bounds = !valid

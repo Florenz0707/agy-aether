@@ -60,12 +60,6 @@ const contextSegments = {
 } as const satisfies Record<ContextCategory['kind'], Omit<StackedBarSegment, 'value'>>;
 
 type TelemetryFlags = AetherConfig['telemetry'];
-const quotaColors = {
-  healthy: 'var(--aether-telemetry-green)',
-  normal: 'var(--aether-ui-accent)',
-  warning: 'var(--aether-telemetry-amber)',
-  critical: 'var(--aether-ui-danger)',
-} satisfies Record<QuotaTone, string>;
 export const quotaThemeColors = {
   healthy: 'var(--aether-ui-success)',
   normal: 'var(--aether-ui-accent)',
@@ -73,14 +67,9 @@ export const quotaThemeColors = {
   critical: 'var(--aether-ui-danger)',
 } satisfies Record<QuotaTone, string>;
 
-export function readableQuotaColor(color: string) {
-  return `color-mix(in srgb, ${color} 40%, light-dark(#171717, #f7f7f7))`;
-}
-
 const css = `
 .aether-telemetry {
   --aether-telemetry-quiet: color-mix(in srgb, var(--aether-ui-muted) 17%, transparent);
-  --aether-telemetry-green: light-dark(#258267, #73c5a6);
   --aether-telemetry-cyan: light-dark(#278799, #70bfcd);
   --aether-telemetry-violet: light-dark(#8263b3, #b6a0de);
   --aether-telemetry-amber: light-dark(#94611d, #e1b36d);
@@ -103,25 +92,18 @@ const css = `
   display: inline-block; flex: none; inline-size: 5px; block-size: 5px;
   border-radius: 50%; background: var(--telemetry-tone, currentColor);
 }
-/* Blend custom colors toward a contrasting foreground on either theme. */
-${Object.entries(quotaColors)
-  .map(
-    ([tone, fallback]) => `
-.aether-telemetry [data-tone="${tone}"] { --telemetry-tone: ${fallback}; }
-`,
-  )
-  .join('')}
 ${Object.entries(quotaThemeColors)
   .map(
     ([tone, fallback]) => `
+.aether-telemetry [data-tone="${tone}"] { --telemetry-tone: ${fallback}; }
 .aether-telemetry [data-quota][data-tone="${tone}"] {
-  --telemetry-tone: var(--aether-quota-${tone}-safe, ${fallback});
+  --telemetry-tone: var(--aether-quota-${tone}, ${fallback});
 }
 `,
   )
   .join('')}
 .aether-telemetry[data-indicator-tone="muted"]:not(.aether-telemetry-popover)
-  .aether-telemetry-metric [data-tone]:not([data-tone="critical"]) {
+  .aether-telemetry-metric [data-tone]:not([data-quota], [data-tone="critical"]) {
   --telemetry-tone: var(--aether-ui-muted);
 }
 .aether-telemetry [data-tone="muted"] { --telemetry-tone: var(--aether-ui-muted); }
@@ -794,10 +776,6 @@ export function createTelemetryUi(
         container.setAttribute('data-indicator-tone', flags.indicatorTone);
         for (const [tone, color] of Object.entries(colors)) {
           container.style.setProperty(`--aether-quota-${tone}`, color ?? 'initial');
-          container.style.setProperty(
-            `--aether-quota-${tone}-safe`,
-            color ? readableQuotaColor(`var(--aether-quota-${tone})`) : 'initial',
-          );
         }
       }
       const items: HTMLElement[] = [];

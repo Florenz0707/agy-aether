@@ -904,10 +904,26 @@ test('edits telemetry presentation, validates quota appearance inline and resets
   picker.value = '#123456';
   picker.dispatchEvent(new Event('input'));
   assert.equal(color.value, '#123456');
-  assert.match(samples[0]?.style.getPropertyValue('--quota-fill') ?? '', /#123456/);
+  assert.equal(swatch.style.background, '#123456');
+  assert.equal(samples[0]?.style.getPropertyValue('--quota-fill'), '#123456');
   f.click('清空健康颜色，恢复默认主题色');
   assert.equal(color.value, '');
   assert.equal(swatch.style.background, 'var(--aether-ui-success)');
+  assert.deepEqual(
+    samples.map(({ style }) => style.getPropertyValue('--quota-fill')),
+    [
+      'var(--aether-ui-success)',
+      'var(--aether-ui-accent)',
+      'var(--aether-ui-warning)',
+      'var(--aether-ui-danger)',
+    ],
+  );
+  const css = f.root().querySelector('[data-aether-ui="settings-dialog-style"]')?.textContent ?? '';
+  assert.match(css, /quota-palette-preview'\] strong \{[^}]*color: var\(--quota-fill\)/);
+  assert.match(
+    css,
+    /quota-palette-preview'\] \.aether-progress-fill \{[^}]*background: var\(--quota-fill\)/,
+  );
   assert.equal(healthy.value, '75');
   assert.equal(warning.value, '35');
   warning.value = '90';

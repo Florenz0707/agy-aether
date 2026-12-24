@@ -243,6 +243,138 @@ test('composer and active sidebar row breathe amber only for scoped approval and
   assert.equal(f.background.getAttribute('data-aether-sidebar-glow'), null);
 });
 
+test('Antigravity 2.43.1 background attention dot takes precedence and fades amber', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const glow = 'data-aether-sidebar-glow';
+  f.background.setAttribute('data-testid', 'conversation-row-sidebar');
+  f.glow.update({
+    ...state,
+    workers: [
+      {
+        id: 'worker-two',
+        conversationId: 'two',
+        kind: 'codex',
+        target: 'gpt',
+        status: 'running',
+        permission: 'read-only',
+        createdAt: 0,
+        finishedAt: null,
+      },
+    ],
+  });
+  const refresh = () => f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(f.background.getAttribute(glow), 'running');
+  const attention = f.doc.createElement('span');
+  attention.setAttribute('data-testid', 'attention-dot');
+  attention.setAttribute('aria-hidden', 'true');
+  f.background.append(attention);
+  refresh();
+  assert.equal(f.background.getAttribute(glow), 'approval');
+  assert.equal(f.running.getAttribute(glow), 'running');
+  assert.equal(f.activity.getSnapshot().phase, 'thinking');
+
+  f.background.removeAttribute('data-status');
+  refresh();
+  assert.equal(f.background.getAttribute(glow), 'approval');
+  attention.remove();
+  refresh();
+  assert.equal(f.background.getAttribute(glow), 'subagent');
+  f.background.append(attention);
+  refresh();
+  assert.equal(f.background.getAttribute(glow), 'approval');
+  f.glow.update(state);
+  attention.remove();
+  refresh();
+  assert.equal(f.background.getAttribute('data-aether-glow-state'), 'fading');
+  t.mock.timers.tick(599);
+  assert.equal(f.background.getAttribute(glow), 'approval');
+  t.mock.timers.tick(1);
+  assert.equal(f.background.getAttribute(glow), null);
+
+  const blocked = f.doc.createElement('span');
+  f.background.append(blocked);
+  blocked.setAttribute('data-status-kind', 'blocked');
+  f.mutation({ type: 'attributes', target: blocked, attributeName: 'data-status-kind' });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(f.background.getAttribute(glow), 'approval');
+  blocked.removeAttribute('data-status-kind');
+  blocked.setAttribute('data-testid', 'status-blocked');
+  refresh();
+  assert.equal(f.background.getAttribute(glow), 'approval');
+});
+
+test('Antigravity 2.43.1 permission and question cards share the amber waiting state', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const prompt = f.doc.createElement('section');
+  const action = f.doc.createElement('button');
+  const header = f.doc.createElement('div');
+  const refresh = () => f.window.dispatchEvent(new Event('popstate'));
+  function waiting(expected: boolean) {
+    assert.equal(f.activity.getSnapshot().phase, expected ? 'waiting_approval' : 'thinking');
+    assert.equal(f.card.getAttribute('data-aether-glow-state'), expected ? 'approval' : 'running');
+    assert.equal(
+      f.running.getAttribute('data-aether-sidebar-glow'),
+      expected ? 'approval' : 'running',
+    );
+  }
+  function cardState(value: string) {
+    prompt.setAttribute('data-inline-card-state', value);
+    f.mutation({ type: 'attributes', target: prompt, attributeName: 'data-inline-card-state' });
+    f.deliver();
+    t.mock.timers.tick(32);
+  }
+
+  prompt.setAttribute('data-testid', 'inline-permission-card');
+  action.setAttribute('disabled', '');
+  prompt.append(action);
+  f.conversation.append(prompt);
+  refresh();
+  waiting(true);
+  cardState('settled');
+  waiting(false);
+
+  prompt.removeAttribute('data-inline-card-state');
+  prompt.setAttribute('data-testid', 'inline-card');
+  action.removeAttribute('disabled');
+  action.setAttribute('data-testid', 'ask-question-option');
+  refresh();
+  waiting(true);
+  prompt.append(header);
+  header.setAttribute('data-testid', 'ask-question-header-text');
+  action.setAttribute('disabled', '');
+  refresh();
+  waiting(false);
+
+  action.remove();
+  refresh();
+  waiting(true);
+  for (const terminal of ['expired', 'settled', 'dismissed']) {
+    cardState(terminal);
+    waiting(false);
+  }
+  header.remove();
+  cardState('pending');
+  waiting(true);
+  prompt.setAttribute('hidden', '');
+  refresh();
+  waiting(false);
+  prompt.removeAttribute('hidden');
+  prompt.removeAttribute('data-inline-card-state');
+  const writein = f.doc.createElement('textarea');
+  writein.setAttribute('data-testid', 'ask-question-writein');
+  prompt.append(writein);
+  refresh();
+  waiting(true);
+  writein.setAttribute('aria-disabled', 'true');
+  refresh();
+  waiting(false);
+});
+
 test('suspension, style changes, individual toggles and teardown clean owned glow state', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const f = fixture();
@@ -469,4 +601,103 @@ test('spinner suppression is scoped to running rows and clears on toggle or tear
   assert.equal(f.running.getAttribute('data-aether-sidebar-style'), null);
   assert.equal(spinner.getAttribute('data-testid'), 'status-loading-spinner');
   assert.equal(spinner.className, 'animate-spin');
+});
+
+test('sidebar worker glow yields to host activity and keeps its color through fade', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const glow = 'data-aether-sidebar-glow';
+  const worker = {
+    id: 'worker-a',
+    conversationId: 'one',
+    kind: 'codex',
+    target: 'gpt',
+    status: 'running',
+    permission: 'read-only',
+    createdAt: 0,
+    finishedAt: null,
+  } as const;
+  const workers = [
+    worker,
+    { ...worker, id: 'worker-b' },
+    { ...worker, id: 'completed', conversationId: 'two', status: 'completed' as const },
+  ];
+  const active = { ...state, workers };
+  f.glow.update(active);
+  assert.equal(f.running.getAttribute(glow), 'running');
+
+  f.conversation.setAttribute('data-status', 'waiting_approval');
+  f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(f.running.getAttribute(glow), 'approval');
+
+  f.conversation.removeAttribute('data-status');
+  f.cancel.remove();
+  f.running.removeAttribute('data-status');
+  f.background.removeAttribute('data-status');
+  f.window.dispatchEvent(new Event('popstate'));
+  assert.equal(f.running.getAttribute(glow), 'subagent');
+  t.mock.timers.tick(600);
+  assert.equal(f.background.getAttribute(glow), null);
+  assert.equal(f.card.getAttribute('data-aether-composer-glow'), null);
+  const css = f.sheet()?.textContent ?? '';
+  assert.match(
+    css,
+    /sidebar-glow="subagent"\], \[data-aether-fade-color="subagent"\] \{\s*--aether-glow-accent:light-dark\(#007c96, #57dcf7\)/,
+  );
+  const animationSelectors = css.match(
+    /:is\(\[data-aether-sidebar-glow="running"\], \[data-aether-sidebar-glow="subagent"\]\)[^\n]*::after/g,
+  );
+  assert.equal(animationSelectors?.length, 2);
+
+  const writes = t.mock.method(f.running, 'setAttribute');
+  f.glow.update({ ...state, workers: [{ ...worker, heartbeatAt: 10 }] });
+  assert.equal(writes.mock.callCount(), 0);
+
+  const replacement = f.doc.createElement('div');
+  replacement.setAttribute('data-testid', 'conversation-row-sidebar');
+  replacement.setAttribute('data-conversation-id', 'one');
+  f.running.remove();
+  f.doc.body.append(replacement);
+  f.mutation({
+    type: 'childList',
+    target: f.doc.body,
+    addedNodes: [replacement],
+    removedNodes: [f.running],
+  });
+  f.deliver();
+  t.mock.timers.tick(32);
+  assert.equal(replacement.getAttribute(glow), 'subagent');
+  assert.equal(f.running.getAttribute(glow), null);
+
+  f.setReducedMotion(true);
+  assert.equal(replacement.getAttribute(glow), 'subagent');
+  assert.doesNotMatch(f.sheet()?.textContent ?? '', /animation:/);
+  f.setReducedMotion(false);
+  f.setHidden(true);
+  assert.equal(replacement.getAttribute(glow), null);
+  assert.equal(f.sheet(), null);
+  f.setHidden(false);
+  f.setFocus(false);
+  assert.equal(replacement.getAttribute(glow), null);
+  assert.equal(f.sheet(), null);
+  f.setFocus(true);
+  assert.equal(replacement.getAttribute(glow), 'subagent');
+
+  f.glow.update({
+    ...active,
+    config: { ...state.config, effects: { ...state.config.effects, sidebarGlow: false } },
+  });
+  assert.equal(replacement.getAttribute(glow), null);
+  f.glow.update(active);
+  assert.equal(replacement.getAttribute(glow), 'subagent');
+
+  f.glow.update(state);
+  assert.equal(replacement.getAttribute('data-aether-glow-state'), 'fading');
+  assert.equal(replacement.getAttribute('data-aether-fade-color'), 'subagent');
+  t.mock.timers.tick(599);
+  assert.equal(replacement.getAttribute(glow), 'subagent');
+  t.mock.timers.tick(1);
+  assert.equal(replacement.getAttribute(glow), null);
+  assert.equal(replacement.getAttribute('data-aether-fade-color'), null);
 });

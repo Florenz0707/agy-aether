@@ -1165,6 +1165,25 @@ test('updates footer fields, token units and quota style across all telemetry su
     /18\.2K Token · 4 秒 · 缓存 82\.4% · GEMINI FLASH · 子智能体 35 Token/,
   );
   assert.match(dashboard.innerText, /18\.2K2 轮 · 6s/);
+  const css = f.doc.querySelector('[data-aether-ui="telemetry-styles"]')?.textContent ?? '';
+  for (const [tone, fallback] of Object.entries({
+    healthy: 'success',
+    normal: 'accent',
+    warning: 'warning',
+    critical: 'danger',
+  })) {
+    assert.ok(
+      css.includes(`--telemetry-tone: var(--aether-quota-${tone}, var(--aether-ui-${fallback}));`),
+    );
+  }
+  assert.match(css, /metric strong \{ color: var\(--telemetry-tone,/);
+  assert.match(css, /meter\[data-tone\] strong \{ color: var\(--telemetry-tone\)/);
+  assert.match(
+    css,
+    /meter\[data-tone\] \.aether-progress-fill \{ background: var\(--telemetry-tone\)/,
+  );
+  assert.match(css, /:not\(\[data-quota\], \[data-tone="critical"\]\)/);
+  assert.doesNotMatch(css, /--aether-quota-\w+-safe/);
   const quotaSelector = '[data-quota][data-tone="normal"]';
   assert.equal(toolbar.querySelectorAll(quotaSelector).length, 2);
   update({

@@ -361,6 +361,9 @@ test('styles grouped headers, projects and conversations as three levels within 
     /\[data-aether-partition-pos\],\s*\[data-aether-partition-flow\] > \[data-aether-flow-item\]\[data-aether-partition-pos\]\s*\{([^}]+)\}/,
   )?.[1];
   assert.ok(sizing);
+  assert.doesNotMatch(sizing, /border-inline-start:/);
+  assert.match(css, /border-block-start: 1px solid var\(--aether-partition-edge\)/);
+  assert.match(css, /border-block-end: 1px solid var\(--aether-partition-edge\)/);
   for (const declaration of [
     'box-sizing: border-box',
     'inline-size: auto !important',
@@ -371,7 +374,8 @@ test('styles grouped headers, projects and conversations as three levels within 
     'overflow-x: clip',
     'margin-inline: 4px',
     'border-inline: 1px solid var(--aether-partition-edge)',
-    'border-inline-start: 2px solid color-mix(in srgb, var(--foreground, CanvasText) 18%, transparent)',
+    '--aether-partition-edge: color-mix(in srgb, var(--foreground, CanvasText) 5.5%, transparent)',
+    'background-color: color-mix(in srgb, var(--foreground, CanvasText) 2.8%, transparent)',
   ]) {
     assert.ok(sizing.includes(` ${declaration};`), declaration);
   }
@@ -385,7 +389,7 @@ test('styles grouped headers, projects and conversations as three levels within 
   );
   assert.match(
     css,
-    /:where\([^\n]*sidebar[^\n]*\) :is\([^\n]*project-header-container[^\n]*\) \{[^}]*background-color: color-mix\(in srgb, var\(--foreground, CanvasText\) 6%, transparent\) !important;[^}]*font-size: 13px !important;/,
+    /:where\([^\n]*sidebar[^\n]*\) :is\([^\n]*project-header-container[^\n]*\):not\(\[data-aether-partition-pos\]\) \{[^}]*background-color: transparent !important;/,
   );
   assert.match(
     css,
@@ -393,7 +397,7 @@ test('styles grouped headers, projects and conversations as three levels within 
   );
   assert.match(
     css,
-    /\[data-aether-partition-member\]\[data-aether-partition-pos\] :is\([^\n]*project-header-container[^\n]*\) \{[^}]*background-color: transparent !important;/,
+    /\[data-aether-partition-member\]\[data-aether-partition-pos\] :is\([^\n]*project-header-container[^\n]*\):not\(\[data-aether-partition-pos\]\) \{[^}]*background-color: transparent !important;/,
   );
   assert.match(
     css,

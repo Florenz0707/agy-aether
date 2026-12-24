@@ -1454,8 +1454,12 @@ const inactiveEffectRoots = [
   '.monaco-editor',
 ].join(', ');
 const agentStateDot = '[data-agent-state-dot]';
-const decorativeActivity = `${chat.statusLoadingSpinner}, ${agentStateDot}`;
+const attentionDot = "[data-testid='attention-dot']";
+const decorativeActivity = `${chat.statusLoadingSpinner}, ${agentStateDot}, ${attentionDot}`;
 const approvalStates = [
+  attentionDot,
+  "[data-status-kind='blocked']",
+  "[data-testid='status-blocked']",
   "[data-status='waiting_approval']",
   "[data-status='waiting-approval']",
   "[data-approval-required='true']",
@@ -1477,6 +1481,24 @@ const approvalPrompts = [
   "[role='dialog'][aria-label*='审批']",
   "[role='toolbar'][aria-label*='approval' i]",
 ].join(', ');
+const inlinePermissionCard = "[data-testid='inline-permission-card']";
+const inlineCard = "[data-testid='inline-card']";
+const pendingInlineCard = `${inlineCard}[data-inline-card-state='pending']`;
+const closedInlineCard = [
+  "[data-inline-card-state='expired']",
+  "[data-inline-card-state='settled']",
+  "[data-inline-card-state='dismissed']",
+].join(', ');
+const questionControls =
+  "[data-testid='ask-question-option'], [data-testid='ask-question-writein']";
+const inlineInteraction = [
+  inlinePermissionCard,
+  pendingInlineCard,
+  questionControls,
+  "[data-testid='ask-question-header-text']",
+].join(', ');
+const actionButtons = "button, [role='button']";
+const disabledAction = ":disabled, [disabled], [aria-disabled='true']";
 const approvalLabel =
   /^(?:(?:allow|approve|accept|run|confirm)(?:\s+(?:once|always|command|this time))?|允许|始终允许|仅此一次|批准|接受|运行|运行命令|确认)$/i;
 const activityBusy = [
@@ -1527,6 +1549,9 @@ export const effectActivityAttributes = [
     ...sessionAnchorAttributes,
     'data-approval-required',
     'data-agent-state-dot',
+    'data-status-kind',
+    'data-inline-card-state',
+    'data-inline-card-kind',
     'data-selected',
     'data-view',
     'href',
@@ -1709,13 +1734,25 @@ function findComposerAnchor(root: ParentNode, visibility?: EffectAnchorVisibilit
   );
 }
 
+function isPendingInlineInteraction(marker: Element) {
+  if (marker.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+  if (marker.matches(inlinePermissionCard)) return true;
+  if (marker.closest(disabledAction)) return false;
+  const card = marker.closest(inlineCard);
+  const actions = card?.querySelectorAll(`${actionButtons}, ${questionControls}`);
+  return !actions?.length || Array.from(actions).some((action) => !action.closest(disabledAction));
+}
+
 function hasApprovalPrompt(root: ParentNode, excludeSidebar = false) {
-  const inScope = (element: Element) => !excludeSidebar || !element.closest(conversationRows);
+  const inScope = (element: Element) =>
+    !element.closest(closedInlineCard) && (!excludeSidebar || !element.closest(conversationRows));
   if (effectAnchors(root, approvalStates).some(inScope)) return true;
+  if (effectAnchors(root, inlineInteraction).filter(inScope).some(isPendingInlineInteraction))
+    return true;
   return effectAnchors(root, approvalPrompts)
     .filter(inScope)
     .some((prompt) =>
-      effectAnchors(prompt, "button, [role='button']").some(
+      effectAnchors(prompt, actionButtons).some(
         (button) =>
           !button.matches("[disabled], [aria-disabled='true']") &&
           approvalLabel.test(
@@ -1749,6 +1786,24 @@ export function readEffectActivity(root: Document, surface: Element | null) {
   };
 }
 
+function sidebarRowConversationId(
+  row: Element,
+  link = row.closest('a[href]') ?? row.querySelector('a[href]'),
+) {
+  return conversationId(row) ?? conversationPath.exec(link?.getAttribute('href') ?? '')?.[2];
+}
+
+export function findSidebarConversationRowsByIds(
+  doc: Document,
+  ids: ReadonlySet<string>,
+): Element[] {
+  if (!ids.size) return [];
+  return effectAnchors(doc, sidebarConversationRows).filter((row) => {
+    const id = sidebarRowConversationId(row);
+    return id !== undefined && ids.has(id);
+  });
+}
+
 export function readSidebarActivity(
   root: Document,
   activeId: string | null,
@@ -1760,8 +1815,7 @@ export function readSidebarActivity(
   const selected = "[aria-current='page'], [aria-current='true'], [aria-selected='true']";
   for (const row of effectAnchors(root, conversationRows)) {
     const link = row.closest('a[href]') ?? row.querySelector('a[href]');
-    const href = link?.getAttribute('href') ?? '';
-    const rowId = conversationId(row) ?? conversationPath.exec(href)?.[2];
+    const rowId = sidebarRowConversationId(row, link);
     const active =
       row.matches("[data-selected='true']") ||
       (activeId !== null &&

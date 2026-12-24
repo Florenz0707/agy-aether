@@ -24,7 +24,7 @@ import {
   readModelTriggerLabel,
   readNativeModelOptions,
 } from './selectors.ts';
-import { quotaThemeColors, readableQuotaColor } from './telemetry-ui.ts';
+import { quotaThemeColors } from './telemetry-ui.ts';
 import { createButton, createInput, createSlider, ensureUiKitStyle } from './ui-kit.ts';
 
 const hiddenMenu = 'data-aether-model-picker-hidden';
@@ -1040,13 +1040,7 @@ export function createModelPicker(doc: Document): RendererModule {
             const fraction = remaining[window];
             if (fraction === undefined) continue;
             const tone = resolveQuotaTone(fraction, flags.quotaThresholds);
-            const muted = flags.indicatorTone === 'muted' && tone !== 'critical';
-            const custom = colors[tone];
-            const textColor = muted
-              ? 'var(--aether-ui-muted)'
-              : custom
-                ? readableQuotaColor(custom)
-                : quotaThemeColors[tone];
+            const textColor = colors[tone] ?? quotaThemeColors[tone];
             const item = element('span', 'family-quota', ` ${label} `);
             item.setAttribute('data-window', window);
             const value = element('span', 'family-quota-value', `${Math.round(fraction * 100)}%`);

@@ -840,8 +840,20 @@ test('shows each family’s available quota windows and applies configured color
 
   f.picker.update({ ...state, config: f.state.config });
   assert.equal(value('5h')?.getAttribute('data-tone'), 'warning');
-  assert.equal(color('5h'), 'color-mix(in srgb, #123abc 40%, light-dark(#171717, #f7f7f7))');
+  assert.equal(color('5h'), '#123abc');
   assert.equal(color('weekly'), 'var(--aether-ui-danger)');
+  f.picker.update({
+    ...state,
+    config: {
+      ...f.state.config,
+      telemetry: {
+        ...f.state.config.telemetry,
+        indicatorTone: 'muted',
+        quotaColors: DEFAULT_CONFIG.telemetry.quotaColors,
+      },
+    },
+  });
+  assert.equal(color('5h'), 'var(--aether-ui-warning)');
 
   const search = f.ui('search')?.querySelector('input');
   assert.ok(search);
