@@ -181,6 +181,50 @@ test('switch and checkbox expose checked state, respond to click and keyboard, a
   }
 });
 
+test('default checkbox renders a rounded SVG check and updates its checked state', () => {
+  const { document } = rendererDom();
+  const { element, setValue } = createCheckbox(document);
+  assert.equal(element.getAttribute('data-variant'), 'box');
+  assert.equal(element.getAttribute('aria-checked'), 'false');
+  const mark = element.querySelector('.aether-checkbox-mark');
+  const svg = mark?.querySelector('svg');
+  const path = svg?.querySelector('path');
+  assert.ok(svg && path);
+  assert.equal(svg.getAttribute('viewBox'), '0 0 12 12');
+  assert.equal(svg.getAttribute('aria-hidden'), 'true');
+  assert.ok(svg.hasAttribute('data-aether-ui') && path.hasAttribute('data-aether-ui'));
+  assert.equal(path.getAttribute('stroke-width'), '2.2');
+  assert.equal(path.getAttribute('stroke-linecap'), 'round');
+  assert.equal(path.getAttribute('stroke-linejoin'), 'round');
+  element.click();
+  assert.equal(element.getAttribute('aria-checked'), 'true');
+  assert.equal(mark?.querySelector('svg'), svg);
+  setValue(false);
+  assert.equal(element.getAttribute('aria-checked'), 'false');
+});
+
+test('toggle chip keeps checkbox semantics and toggles with click, Space, and Enter', () => {
+  const { document } = rendererDom();
+  const changes: boolean[] = [];
+  const { element } = createCheckbox(document, {
+    variant: 'chip',
+    label: '耗时',
+    onChange: (value) => changes.push(value),
+  });
+  assert.equal(element.getAttribute('role'), 'checkbox');
+  assert.equal(element.getAttribute('data-variant'), 'chip');
+  assert.equal(element.getAttribute('aria-checked'), 'false');
+  assert.equal(element.innerText, '耗时');
+  assert.equal(element.firstElementChild?.tagName.toLowerCase(), 'svg');
+  element.click();
+  assert.equal(element.getAttribute('aria-checked'), 'true');
+  assert.equal(key(element, ' ').defaultPrevented, true);
+  assert.equal(element.getAttribute('aria-checked'), 'false');
+  assert.equal(key(element, 'Enter').defaultPrevented, true);
+  assert.equal(element.getAttribute('aria-checked'), 'true');
+  assert.deepEqual(changes, [true, false, true]);
+});
+
 test('segmented control supports roving focus, selection, and updates without notification', () => {
   const { document } = rendererDom();
   const changes: string[] = [];

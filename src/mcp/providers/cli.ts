@@ -44,6 +44,35 @@ export interface CliRunResult {
   usage: SubagentUsage;
 }
 
+type CliOutput = { text: string; sessionId: string | null; usage?: SubagentUsage };
+
+export interface CliUsageRecoveryContext {
+  sessionId: string | null;
+  env: NodeJS.ProcessEnv;
+  startedAt: number;
+}
+
+interface CliRecoveryOptions {
+  parsePartial?: (raw: string) => CliOutput;
+  recoverUsage?: (context: CliUsageRecoveryContext) => Promise<SubagentUsage>;
+  readSessionId?: (event: Record<string, unknown>) => string | null;
+}
+
+export class CliRunError extends Error {
+  readonly usage?: SubagentUsage;
+  readonly sessionId?: string | null;
+
+  constructor(
+    message: string,
+    { usage, sessionId }: Pick<CliRunError, 'usage' | 'sessionId'> = {},
+  ) {
+    super(message);
+    this.name = 'CliRunError';
+    if (usage) this.usage = usage;
+    if (sessionId !== undefined) this.sessionId = sessionId;
+  }
+}
+
 export function emptyUsage(): SubagentUsage {
   return { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0 };
 }
@@ -134,6 +163,7 @@ function streamActivity(
   env: NodeJS.ProcessEnv,
   { onActivity, onProgress }: CliRunOptions,
   parseProgress: ProgressParser | undefined,
+  observeEvent?: (event: Record<string, unknown>) => void,
 ) {
   const pending: Record<'stdout' | 'stderr', string | null> = { stdout: '', stderr: '' };
   return (chunk: string, stream: 'stdout' | 'stderr') => {
@@ -147,6 +177,7 @@ function streamActivity(
       pending[stream] = complete ? '' : value;
       if (!complete || !value?.trim()) continue;
       const event = cliEvents(value)[0];
+      if (event && stream === 'stdout') observeEvent?.(event);
       if (event && onProgress && parseProgress && stream === 'stdout') {
         const updates = parseProgress(event);
         for (const update of updates) {
@@ -212,8 +243,9 @@ export async function invokeCli(
   options: CliRunOptions,
   args: string[],
   permission: SubagentPermission,
-  parse: (raw: string) => { text: string; sessionId: string | null; usage?: SubagentUsage },
+  parse: (raw: string) => CliOutput,
   parseProgress?: ProgressParser,
+  recovery?: CliRecoveryOptions,
 ): Promise<CliRunResult> {
   if (options.model !== undefined && !isSafeModel(options.model))
     throw new Error('Invalid CLI model');
@@ -221,10 +253,16 @@ export async function invokeCli(
   const env = cliEnvironment(kind, options);
   const command = findExecutable(options.command ?? kind, env);
   if (!command) throw new Error(kind + ' CLI unavailable');
+  let observedSessionId: string | null = null;
+  const readSessionId = recovery?.readSessionId;
   const onOutput =
-    options.onActivity || options.onProgress
-      ? streamActivity(env, options, parseProgress)
+    options.onActivity || options.onProgress || readSessionId
+      ? streamActivity(env, options, parseProgress, (event) => {
+          const id = readSessionId?.(event);
+          if (isCliSessionId(id)) observedSessionId = id;
+        })
       : undefined;
+  const startedAt = Date.now();
   const result = await runProcess(command, args, {
     cwd: options.cwd,
     env,
@@ -238,13 +276,35 @@ export async function invokeCli(
   });
   onOutput?.('\n', 'stdout');
   onOutput?.('\n', 'stderr');
-  if (result.status !== 'exited') throw new Error(kind + ' CLI ' + result.status);
-  if (result.code !== 0)
-    throw new Error(
-      kind +
-        ' CLI failed' +
-        (result.stderr.trim() ? ': ' + redactCli(result.stderr, env).trim().slice(-1024) : ''),
-    );
+  if (result.status !== 'exited' || result.code !== 0) {
+    const message =
+      result.status !== 'exited'
+        ? kind + ' CLI ' + result.status
+        : kind +
+          ' CLI failed' +
+          (result.stderr.trim() ? ': ' + redactCli(result.stderr, env).trim().slice(-1024) : '');
+    let sessionId: string | null = observedSessionId;
+    let usage = emptyUsage();
+    try {
+      const partial = (recovery?.parsePartial ?? parse)(result.stdout);
+      if (isCliSessionId(partial.sessionId)) sessionId = partial.sessionId;
+      usage = partial.usage ?? usage;
+    } catch {
+      // Preserve the process failure if its output cannot be parsed.
+    }
+    if (usage.totalTokens === 0 && recovery?.recoverUsage) {
+      try {
+        usage = await recovery.recoverUsage({ sessionId, env, startedAt });
+      } catch {
+        // Recovery is best-effort and must preserve the original process error.
+        usage = emptyUsage();
+      }
+    }
+    throw new CliRunError(message, {
+      ...(sessionId ? { sessionId } : {}),
+      ...(usage.totalTokens > 0 ? { usage } : {}),
+    });
+  }
   const parsed = parse(result.stdout);
   return {
     text: redactCli(parsed.text, env),
@@ -259,8 +319,11 @@ export async function invokeCli(
 }
 
 export function checkSessionId(id: string | undefined) {
-  if (id !== undefined && !/^[a-zA-Z0-9][\w-]{0,255}$/.test(id))
-    throw new Error('Invalid CLI session identifier');
+  if (id !== undefined && !isCliSessionId(id)) throw new Error('Invalid CLI session identifier');
+}
+
+export function isCliSessionId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-zA-Z0-9][\w-]{0,255}$/.test(id);
 }
 
 export function cliEvents(raw: string): Record<string, unknown>[] {

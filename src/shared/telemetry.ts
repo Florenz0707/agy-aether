@@ -333,21 +333,6 @@ export interface ProjectPartitionsState {
   expandedProjects: string[];
 }
 
-export interface PrismMigrationStatus {
-  status: 'available' | 'missing' | 'invalid' | 'unreadable';
-  partitionCount: number;
-  projectCount: number;
-  sourcePath: string | null;
-}
-
-export const MAX_PRISM_JSON_BYTES = 1024 * 1024;
-
-export interface PrismMigrationResult {
-  state: ProjectPartitionsState;
-  importedPartitions: number;
-  importedProjects: number;
-}
-
 export const EMPTY_QUOTA: QuotaSnapshot = {
   groups: [],
   updatedAt: null,

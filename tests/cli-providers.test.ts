@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { detectClaudeBackend, runClaudeAsk, runClaudeWorker } from '../src/mcp/providers/claude.ts';
+import { CliRunError } from '../src/mcp/providers/cli.ts';
 import { detectCodexBackend, runCodexAsk, runCodexWorker } from '../src/mcp/providers/codex.ts';
 import { runProcess } from '../src/mcp/providers/process.ts';
 import type { WorkerProgressUpdate } from '../src/shared/subagents.ts';
@@ -43,6 +44,14 @@ function fixture(t: TestContext, kind: 'codex' | 'claude', mcpList = '[]') {
       "  process.stdout.write(fs.readFileSync('progress.jsonl', 'utf8'));",
       '} else if (kind === "codex") {',
       "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-thread' }));",
+      "  if (prompt === 'rollout timeout') setInterval(() => {}, 25);",
+      "  if (prompt === 'rollout failed' || prompt === 'completed but failed') {",
+      "    if (prompt === 'rollout failed') process.stdout.write(('x'.repeat(1023) + '\\n').repeat(2200));",
+      "    if (prompt === 'completed but failed') console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 14, cached_input_tokens: 6, output_tokens: 4 } }));",
+      "    console.log(JSON.stringify({ type: 'error' }));",
+      "    console.log(JSON.stringify({ type: 'turn.failed' }));",
+      '    process.exitCode = 1;',
+      '  }',
       "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));",
       "  if (prompt === 'usage') {",
       "    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 14, cached_input_tokens: 6, output_tokens: 4, total_tokens: 20 } }));",
@@ -308,6 +317,65 @@ test('Codex sums completed turn usage including explicit and inferred totals', a
     cachedInputTokens: 6,
     totalTokens: 34,
   });
+});
+
+test('Codex recovers the latest valid cumulative rollout usage on timeout and nonzero exit', async (t) => {
+  const mock = fixture(t, 'codex');
+  const codexHome = join(mock.home, 'custom-home');
+  const day = new Date().toISOString().slice(0, 10).split('-');
+  const directory = join(codexHome, 'sessions', ...day);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, 'rollout-test-codex-thread.jsonl'),
+    [
+      JSON.stringify({ total_token_usage: { input_tokens: 7, total_tokens: 7 } }),
+      JSON.stringify({
+        payload: {
+          info: {
+            total_token_usage: { input_tokens: 34, cached_input_tokens: 12, output_tokens: 8 },
+          },
+        },
+      }),
+      '{"total_token_usage":',
+    ].join('\n'),
+  );
+  for (const [prompt, status] of [
+    ['rollout timeout', 'timeout'],
+    ['rollout failed', 'failed'],
+  ] as const) {
+    await assert.rejects(
+      runCodexWorker({
+        ...mock,
+        env: { ...mock.env, CODEX_HOME: codexHome },
+        prompt,
+        timeoutMs: 1200,
+      }),
+      {
+        name: 'CliRunError',
+        message: 'codex CLI ' + status,
+        sessionId: 'codex-thread',
+        usage: { inputTokens: 34, cachedInputTokens: 12, outputTokens: 8, totalTokens: 42 },
+      },
+    );
+  }
+});
+
+test('Codex retains completed stdout usage when failure events precede nonzero exit', async (t) => {
+  await assert.rejects(
+    runCodexWorker({ ...fixture(t, 'codex'), prompt: 'completed but failed' }),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRunError);
+      assert.equal(error.message, 'codex CLI failed');
+      assert.equal(error.sessionId, 'codex-thread');
+      assert.deepEqual(error.usage, {
+        inputTokens: 14,
+        cachedInputTokens: 6,
+        outputTokens: 4,
+        totalTokens: 18,
+      });
+      return true;
+    },
+  );
 });
 
 test('Claude includes cache reads and creations in the result input token total', async (t) => {

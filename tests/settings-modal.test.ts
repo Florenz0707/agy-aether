@@ -21,11 +21,7 @@ import {
   VERSION,
 } from '../src/shared/protocol.ts';
 import type { WorkerSummary } from '../src/shared/subagents.ts';
-import {
-  EMPTY_QUOTA,
-  type ProjectPartitionsState,
-  type QuotaSnapshot,
-} from '../src/shared/telemetry.ts';
+import { EMPTY_QUOTA, type QuotaSnapshot } from '../src/shared/telemetry.ts';
 import { until } from './helpers.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
 
@@ -611,22 +607,30 @@ test('syncs bubble appearance and saves only valid custom colors', async (t) => 
   f.trigger()?.click();
   f.click('字体与排版');
 
-  const preset = '用户气泡配色';
+  const palette = f.preview('bubble-color-palette');
+  const buttons = palette.querySelectorAll('button');
   const selected = () =>
-    f.choices(preset).find((option) => option.getAttribute('aria-selected') === 'true')
-      ?.textContent;
+    buttons
+      .find((option) => option.getAttribute('aria-pressed') === 'true')
+      ?.getAttribute('aria-label');
   assert.deepEqual(
-    f.choices(preset).map(({ textContent }) => textContent),
-    ['主题强调色', '石板灰', '蔚蓝', '鼠尾草', '暖沙', '梅紫', '自定义颜色'],
+    buttons.map((option) => option.getAttribute('aria-label')),
+    ['主题强调色', '石板灰', '蔚蓝', '鼠尾草', '暖沙', '梅紫', '自定义取色'],
   );
   assert.equal(selected(), '主题强调色');
-  const custom = f.root().querySelector('[data-aether-ui="bubble-custom-color"]');
-  const error = custom?.querySelector('.aether-field-error');
-  const swatch = custom?.querySelector('[data-aether-ui="bubble-color-preview"]');
+  const custom = f.preview('bubble-custom-color');
+  const error = custom.querySelector('.aether-field-error');
+  const swatch = f.preview('bubble-color-preview');
+  const picker = f.preview('bubble-color-picker');
   const color = f.control('自定义气泡颜色', 'input');
-  assert.ok(custom?.hidden && color.disabled && error?.hidden && swatch);
+  assert.equal(picker.getAttribute('type'), 'color');
+  assert.ok(custom.hidden && color.disabled && error?.hidden);
 
-  f.choose(preset, '自定义颜色');
+  const openPicker = t.mock.method(picker, 'click');
+  f.click('自定义取色');
+  assert.equal(openPicker.mock.callCount(), 1);
+  assert.equal(selected(), '自定义取色');
+  assert.equal(custom.hidden, false);
   f.assertRequest('config:patch', { userBubblePreset: 'custom' });
   const config = { ...state.config, userBubblePreset: 'custom' as const };
   f.reply(config);
@@ -637,6 +641,8 @@ test('syncs bubble appearance and saves only valid custom colors', async (t) => 
   assert.equal(swatch.style.background, config.userBubbleColor);
   assert.equal(color.getAttribute('aria-describedby'), error.id);
 
+  f.click('选择自定义气泡颜色');
+  assert.equal(openPicker.mock.callCount(), 2);
   const before = f.requests.length;
   for (const value of ['', '#abc', 'rgba(1,2,3,0.5)', '#12345g']) {
     color.value = value;
@@ -647,10 +653,23 @@ test('syncs bubble appearance and saves only valid custom colors', async (t) => 
     assert.equal(color.getAttribute('aria-invalid'), 'true');
     assert.equal(f.doc.querySelector('.aether-toast[data-tone="error"]'), null);
   }
+  picker.value = '#294862';
+  picker.dispatchEvent(new Event('input'));
+  assert.equal(color.value, '#294862');
+  assert.equal(swatch.style.background, '#294862');
+  assert.equal(error.hidden, true);
+  assert.equal(color.getAttribute('aria-invalid'), null);
+  assert.equal(f.requests.length, before);
+  picker.change();
+  f.assertRequest('config:patch', { userBubbleColor: '#294862' });
+  f.reply({ ...config, userBubbleColor: '#294862' });
+  await flush();
+
   color.value = '#AB12CD';
   color.dispatchEvent(new Event('input'));
   f.assertRequest('config:patch', { userBubbleColor: '#ab12cd' });
   assert.equal(swatch.style.background, '#ab12cd');
+  assert.equal(picker.value, '#ab12cd');
   assert.equal(error.hidden, true);
   assert.equal(color.getAttribute('aria-invalid'), null);
   f.reply({ ...config, userBubbleColor: '#ab12cd' });
@@ -684,6 +703,7 @@ test('syncs bubble appearance and saves only valid custom colors', async (t) => 
   assert.equal(color.disabled, true);
   assert.equal(color.value, '#123456');
   assert.equal(swatch.style.background, '#123456');
+  assert.equal(picker.value, '#123456');
   assert.equal(strength.getAttribute('aria-valuetext'), '60%');
 });
 
@@ -712,10 +732,10 @@ test('compares native and tinted bubbles and updates presets, custom ink and str
     '暖沙',
     '梅紫',
   ].entries()) {
-    f.choose('用户气泡配色', label);
+    f.click(label);
     assert.ok(style.textContent.includes(`oklch(from ${presets[index]} `));
   }
-  f.choose('用户气泡配色', '自定义颜色');
+  f.click('自定义取色');
   const color = f.control('自定义气泡颜色', 'input');
   color.value = '#123abc';
   color.dispatchEvent(new Event('input'));
@@ -824,7 +844,7 @@ test('edits telemetry presentation, validates quota appearance inline and resets
     ['实际模型', 'model'],
     ['子智能体消耗', 'subagent'],
   ] as const) {
-    const field = f.control(label, '[role="checkbox"]');
+    const field = f.control(label, '[role="checkbox"][data-variant="chip"]');
     assert.equal(checked(field), true);
     field.click();
     f.assertRequest('config:patch', { telemetry: { turnFooterFields: { [key]: false } } });
@@ -969,7 +989,6 @@ test('patches both session action toggles from the workflow page', async (t) => 
   f.mount();
   f.trigger()?.click();
   f.click('工作流与分组');
-  f.reply({ status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null });
   const branch = f.control('启用分支会话');
   const edit = f.control('启用消息原位编辑');
   assert.equal(checked(branch), true);
@@ -1043,137 +1062,33 @@ test('syncs the project conversation limit and new workflow switches', async (t)
   for (const [label] of toggles) assert.equal(checked(f.control(label)), true);
 });
 
-test('checks Prism availability and imports partitions through the workflow page', async (t) => {
+test('workflow settings omit Prism migration and its discovery request', (t) => {
   const f = fixture();
   t.after(f.close);
   f.mount();
   f.trigger()?.click();
-  assert.equal(f.click('工作流与分组').getAttribute('aria-current'), 'true');
-  f.assertRequest('partitions:prismStatus');
-  assert.match(f.root().innerText, /正在检测 Prism 分组文件/);
-  const importButton = f.click('导入分组');
-  assert.equal(importButton.disabled, true);
-  f.reply({ status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null });
-  await flush();
-  assert.match(f.root().innerText, /未找到 Prism 分组文件/);
-  assert.equal(importButton.disabled, true);
-
-  for (const [status, message] of [
-    ['invalid', 'Prism 分组文件格式无效'],
-    ['unreadable', '无法读取 Prism 分组文件'],
-  ] as const) {
-    f.click('工作流与分组');
-    f.assertRequest('partitions:prismStatus');
-    f.reply({ status, projectCount: 0, partitionCount: 0, sourcePath: null });
-    await flush();
-    assert.ok(f.root().innerText.includes(message));
-    assert.equal(importButton.disabled, true);
-  }
-
-  f.click('工作流与分组');
-  f.assertRequest('partitions:prismStatus');
-  f.fail();
-  await flush();
-  assert.match(f.root().innerText, /无法检测 Prism 分组文件/);
-  assert.equal(importButton.disabled, true);
-
-  const enabled = f.control('启用项目分组');
-  enabled.click();
-  f.assertRequest('config:patch', { workflow: { projectPartitions: false } });
-  f.reply({ ...state.config, workflow: { ...state.config.workflow, projectPartitions: false } });
-
-  f.click('常规与汉化');
-  f.click('工作流与分组');
-  const available = {
-    status: 'available',
-    projectCount: 1,
-    partitionCount: 1,
-    sourcePath: '/data/obsidian-prism-sidebar.json',
-  } as const;
-  f.reply(available);
-  await flush();
-  assert.match(f.root().innerText, /从 Obsidian Prism 一键导入分组1 个分组 · 1 个项目/);
-  assert.ok(f.root().innerText.includes(available.sourcePath));
-  assert.equal(importButton.disabled, false);
-
-  importButton.click();
-  assert.equal(loading(importButton), 'true');
-  f.assertRequest('partitions:migratePrism');
-  const imported: ProjectPartitionsState = {
-    partitions: [{ id: 'triminfo', name: 'triminfo', collapsed: false }],
-    projectToPartition: { app: 'triminfo' },
-    expandedProjects: ['app'],
-  };
-  f.reply({ state: imported, importedPartitions: 1, importedProjects: 1 });
-  await flush();
-  f.assertNotice('已导入 1 个分组、1 个项目。', 'success');
-  f.assertRequest('partitions:prismStatus');
-  f.reply(available);
-  await flush();
-  assert.equal(importButton.disabled, false);
-  assert.equal(loading(importButton), null);
-
-  importButton.click();
-  f.assertRequest('partitions:migratePrism');
-  f.fail();
-  await flush();
-  f.assertNotice('无法导入 Prism 分组。', 'error');
-  f.assertRequest('partitions:prismStatus');
-  f.reply(available);
-  await flush();
-
-  importButton.click();
-  f.reply({ state: imported, importedPartitions: 0, importedProjects: 0 });
-  await flush();
-  f.assertNotice('没有可导入的新分组或项目。', 'info');
-
-  const dialog = f.root().querySelector('dialog');
-  f.click('关闭设置');
-  assert.equal(dialog?.querySelector('.aether-toast-stack'), null);
-  assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
+  const before = f.requests.length;
+  const workflow = f.click('工作流与分组');
+  assert.equal(workflow.getAttribute('aria-current'), 'true');
+  const panel = f.root().querySelector('#' + workflow.getAttribute('aria-controls'));
+  assert.ok(panel);
+  assert.doesNotMatch(panel.innerText, /Prism|导入分组|选择本地 JSON 导入/i);
+  assert.equal(panel.querySelector('input[type="file"]'), null);
+  assert.equal(f.requests.length, before);
 });
 
-test('imports a chosen local JSON before Prism file discovery completes', async (t) => {
-  const f = fixture();
-  t.after(f.close);
-  f.mount();
-  f.trigger()?.click();
-  f.click('工作流与分组');
-  const statusRequest = f.requests.at(-1);
-  f.assertRequest('partitions:prismStatus');
-  const picker = f.root().querySelector("input[type='file']");
-  assert.ok(picker?.hidden);
-  assert.equal(picker.getAttribute('accept'), '.json,application/json');
-  let opened = 0;
-  picker.addEventListener('click', () => opened++);
-  const button = f.click('选择本地 JSON 导入');
-  assert.equal(opened, 1);
-  assert.equal(button.disabled, false);
-
-  const content = '{"folders":["Local"]}';
-  Object.defineProperty(picker, 'files', { value: [new File([content], 'partitions.json')] });
-  picker.value = 'partitions.json';
-  picker.change();
-  assert.equal(loading(button), 'true');
-  assert.equal(picker.value, '');
-  await until(() => f.requests.at(-1)?.method === 'partitions:importPrismJson');
-  f.assertRequest('partitions:importPrismJson', { content });
-  const imported: ProjectPartitionsState = {
-    partitions: [{ id: 'Local', name: 'Local', collapsed: false }],
-    projectToPartition: {},
-    expandedProjects: [],
-  };
-  f.reply({ state: imported, importedPartitions: 1, importedProjects: 0 });
-  await until(() => loading(button) === null);
-  assert.match(f.root().innerText, /已导入 1 个分组、0 个项目/);
-  assert.equal(button.disabled, false);
-  f.reply(
-    { status: 'missing', projectCount: 0, partitionCount: 0, sourcePath: null },
-    statusRequest,
-  );
-  await flush();
-  assert.match(f.root().innerText, /未找到 Prism 分组文件/);
-});
+function maintenanceButtons(f: ReturnType<typeof fixture>, title: string) {
+  const heading = f
+    .root()
+    .querySelectorAll('[data-aether-ui="runtime-maintenance"]')
+    .find((node) => node.tagName === 'H3' && node.textContent === title);
+  const card = heading?.parentElement;
+  assert.ok(card, `Missing maintenance card: ${title}`);
+  return card
+    .querySelectorAll('button')
+    .filter((button) => !button.hidden)
+    .map((button) => button.innerText);
+}
 
 test('loads runtime and launcher status and wires launcher management and reset', async (t) => {
   const f = fixture();
@@ -1202,7 +1117,12 @@ test('loads runtime and launcher status and wires launcher management and reset'
   f.reply(launcher, launcherRequest);
   await flush();
   assert.match(f.root().innerText, /版本 0\.1\.0 · CDP 已连接 · 自动重启已熔断/);
-  assert.match(f.root().innerText, /热重载与维护开发软链模式 · Bundle a12b34c5/);
+  assert.deepEqual(maintenanceButtons(f, '热重载与维护'), [
+    '重新加载前端注入',
+    '重启 Sidecar 服务',
+    '复制界面诊断',
+  ]);
+  assert.match(f.root().innerText, /开发软链模式 · Bundle a12b34c5\b/);
   assert.match(f.root().innerText, /尚未创建\/Applications\/Antigravity \(Aether\)\.app/);
 
   assert.equal(f.click('移除启动器').disabled, true);
@@ -1282,7 +1202,8 @@ test('loads runtime and launcher status and wires launcher management and reset'
   f.reply({ ...launcher, supported: false });
   await flush();
   assert.match(f.root().innerText, /CDP 未连接 · 自动重启未熔断/);
-  assert.match(f.root().innerText, /正式安装目录 · Bundle abcdef12/);
+  assert.deepEqual(maintenanceButtons(f, '故障恢复与诊断'), ['重启后台服务', '复制诊断摘要']);
+  assert.doesNotMatch(f.root().innerText, /Bundle|abcdef12|开发软链模式|正式安装目录/);
   assert.match(f.root().innerText, /仅支持 macOS/);
   assert.equal(f.click('创建启动器').disabled, true);
   assert.equal(f.click('移除启动器').disabled, true);
@@ -1323,6 +1244,11 @@ test('maintenance actions use loading buttons with Toast feedback and inline err
   f.trigger()?.click();
   f.click('系统与启动');
 
+  f.reply(
+    { version: '0.1.0', mode: 'dev', connected: true, circuitOpen: false, bundleHash: 'abcdef12' },
+    f.requests.find((request) => request.method === 'runtime:status'),
+  );
+  await flush();
   const reload = f.click('重新加载前端注入');
   f.assertRequest('runtime:reloadRenderer');
   assert.equal(reload.getAttribute('data-aether-ui'), 'runtime-maintenance');
@@ -2322,7 +2248,18 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   f.mount();
   f.trigger()?.click();
   f.click('系统与启动');
-  const copy = f.click('复制界面诊断');
+  f.reply(
+    {
+      version: '0.1.0',
+      mode: 'installed',
+      connected: true,
+      circuitOpen: false,
+      bundleHash: 'abcdef12',
+    },
+    f.requests.find((request) => request.method === 'runtime:status'),
+  );
+  await flush();
+  const copy = f.click('复制诊断摘要');
   assert.equal(copy.getAttribute('data-aether-ui'), 'runtime-maintenance');
   assert.equal(loading(copy), 'true');
   await flush();
@@ -2354,7 +2291,7 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   });
   assert.deepEqual(summary.recentContextEvents, []);
   const status = f.root().querySelector('.aether-settings-status');
-  assert.equal(status?.textContent, '已复制界面诊断摘要（不含聊天内容与路径）。');
+  assert.equal(status?.textContent, '已复制诊断摘要（不含聊天内容与路径）。');
   assert.equal(status?.getAttribute('data-tone'), 'success');
 
   Object.assign(f.window.navigator, {
@@ -2366,7 +2303,7 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   });
   copy.click();
   await flush();
-  f.assertNotice('无法复制界面诊断摘要。', 'error');
+  f.assertNotice('无法复制诊断摘要。', 'error');
   assert.equal(loading(copy), null);
 });
 

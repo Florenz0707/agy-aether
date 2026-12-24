@@ -77,7 +77,7 @@ export const AETHER_UI_CSS = `
   display: inline-flex; align-items: center; gap: 8px; padding: 0;
   border: 0; background: transparent; color: var(--aether-ui-fg); cursor: pointer;
 }
-.aether-switch-track, .aether-checkbox-mark {
+.aether-switch-track {
   display: inline-flex; align-items: center; flex: none;
   border: 1px solid var(--aether-ui-border); background: var(--aether-ui-track);
   transition: background 160ms ease, border-color 160ms ease;
@@ -88,17 +88,48 @@ export const AETHER_UI_CSS = `
   background: #fff; box-shadow: 0 1px 4px #0004;
   transition: transform 200ms var(--aether-ui-ease);
 }
-.aether-switch[aria-checked="true"] .aether-switch-track,
-.aether-checkbox[aria-checked="true"] .aether-checkbox-mark {
+.aether-switch[aria-checked="true"] .aether-switch-track {
   background: var(--aether-ui-accent); border-color: transparent;
 }
 .aether-switch[aria-checked="true"] .aether-switch-track::after { transform: translateX(17px); }
 .aether-switch[aria-checked="true"]:dir(rtl) .aether-switch-track::after { transform: translateX(-17px); }
-.aether-checkbox-mark { inline-size: 16px; block-size: 16px; border-radius: 5px; justify-content: center; }
-.aether-checkbox[aria-checked="true"] .aether-checkbox-mark::after {
-  content: ''; inline-size: 5px; block-size: 9px; border: solid var(--aether-ui-on-accent);
-  border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg);
+.aether-checkbox-mark {
+  display: inline-grid; place-items: center; flex: none;
+  inline-size: 17px; block-size: 17px; border-radius: 5.5px;
+  border: 1px solid color-mix(in srgb, var(--aether-ui-muted) 38%, var(--aether-ui-border));
+  background: var(--aether-ui-card); color: var(--aether-ui-on-accent);
+  transition: background 160ms ease, border-color 160ms ease, transform 130ms var(--aether-ui-ease);
 }
+.aether-checkbox[data-variant="chip"] {
+  gap: 5px; block-size: 26px; padding-inline: 8px 9px;
+  border: 1px solid var(--aether-ui-border); border-radius: 999px;
+  background: var(--aether-ui-card); white-space: nowrap;
+  transition: background 160ms ease, border-color 160ms ease, transform 130ms var(--aether-ui-ease);
+}
+.aether-checkbox:where(:enabled:hover) .aether-checkbox-mark,
+.aether-checkbox[data-variant="chip"]:where(:enabled:hover) {
+  border-color: color-mix(in srgb, var(--aether-ui-accent) 75%, var(--aether-ui-border));
+  background: color-mix(in srgb, var(--aether-ui-accent) 8%, var(--aether-ui-card));
+}
+.aether-checkbox:enabled:active .aether-checkbox-mark,
+.aether-checkbox[data-variant="chip"]:enabled:active { transform: scale(0.93); }
+.aether-checkbox[aria-checked="true"] .aether-checkbox-mark {
+  background: var(--aether-ui-accent); border-color: var(--aether-ui-accent);
+  box-shadow: inset 0 1px 0 #ffffff45;
+}
+.aether-checkbox[data-variant="chip"][aria-checked="true"] {
+  background: color-mix(in srgb, var(--aether-ui-accent) 14%, var(--aether-ui-card));
+  border-color: var(--aether-ui-accent);
+}
+.aether-checkbox-check {
+  display: block; flex: none; pointer-events: none;
+  opacity: 0; transition: opacity 150ms ease;
+}
+.aether-checkbox[data-variant="chip"] .aether-checkbox-check {
+  inline-size: 10px; block-size: 10px;
+  color: light-dark(#405dc8, var(--aether-ui-accent));
+}
+.aether-checkbox[aria-checked="true"] .aether-checkbox-check { opacity: 1; }
 
 .aether-segmented {
   display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--aether-ui-border);
@@ -322,17 +353,28 @@ export const AETHER_UI_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aether-ui, .aether-ui *, .aether-ui *::after { animation: none !important; transition: none !important; }
   .aether-button:enabled:not([data-loading]):active { transform: none; }
+  .aether-checkbox:enabled:active .aether-checkbox-mark,
+  .aether-checkbox[data-variant="chip"]:enabled:active { transform: none; }
   .aether-toast-progress { display: none; }
 }
 @media (forced-colors: active) {
   .aether-switch-track, .aether-checkbox-mark, .aether-slider-track,
   .aether-progress, .aether-stacked-bar { border: 1px solid ButtonText; }
+  .aether-checkbox[data-variant="chip"] { border-color: ButtonText; }
   .aether-switch[aria-checked="true"] .aether-switch-track,
-  .aether-checkbox[aria-checked="true"] .aether-checkbox-mark,
   .aether-slider-fill, .aether-progress-fill, .aether-stacked-segment {
     forced-color-adjust: none; background: Highlight !important;
   }
-  .aether-checkbox[aria-checked="true"] .aether-checkbox-mark::after { border-color: HighlightText; }
+  .aether-checkbox[aria-checked="true"] .aether-checkbox-mark,
+  .aether-checkbox[data-variant="chip"][aria-checked="true"] {
+    forced-color-adjust: none;
+    background: Highlight; border-color: Highlight; color: HighlightText; box-shadow: none;
+  }
+  .aether-checkbox[data-variant="chip"][aria-checked="true"] .aether-checkbox-check {
+    color: HighlightText;
+  }
+  .aether-ui .aether-checkbox:focus-visible,
+  .aether-ui.aether-checkbox:focus-visible { outline-color: Highlight; }
   .aether-segmented-option[aria-checked="true"], .aether-listbox-option:is([aria-selected="true"], [data-active]) {
     outline: 1px solid Highlight; outline-offset: -1px;
   }
@@ -350,6 +392,7 @@ function uiElement<K extends keyof HTMLElementTagNameMap>(
 ): HTMLElementTagNameMap[K] {
   const element = doc.createElement(tag);
   element.className = nested ? className : `aether-ui ${className}`;
+  element.setAttribute('data-aether-ui', '');
   return element;
 }
 
@@ -395,6 +438,7 @@ export function createAetherCrestSvg(
 ): SVGSVGElement {
   const size = String(options.size ?? 24);
   const crest = doc.createElementNS(svgNamespace, 'svg');
+  crest.setAttribute('data-aether-ui', '');
   crest.setAttribute('viewBox', '0 0 24 24');
   crest.setAttribute('width', size);
   crest.setAttribute('height', size);
@@ -409,6 +453,8 @@ export function createAetherCrestSvg(
     const id = `aether-crest-gradient-${++nextId}`;
     const defs = doc.createElementNS(svgNamespace, 'defs');
     const gradient = doc.createElementNS(svgNamespace, 'linearGradient');
+    defs.setAttribute('data-aether-ui', '');
+    gradient.setAttribute('data-aether-ui', '');
     gradient.setAttribute('id', id);
     gradient.setAttribute('x1', '15%');
     gradient.setAttribute('y1', '10%');
@@ -419,6 +465,7 @@ export function createAetherCrestSvg(
       ['100%', '#43d9c8'],
     ] as const) {
       const stop = doc.createElementNS(svgNamespace, 'stop');
+      stop.setAttribute('data-aether-ui', '');
       stop.setAttribute('offset', offset);
       stop.setAttribute('stop-color', color);
       gradient.append(stop);
@@ -428,6 +475,7 @@ export function createAetherCrestSvg(
     paint = `url(#${id})`;
   }
   const arch = doc.createElementNS(svgNamespace, 'path');
+  arch.setAttribute('data-aether-ui', '');
   arch.setAttribute('d', 'M5.5 19 C7.5 13.2 9.6 8.4 12 4.5 C14.4 8.4 16.5 13.2 18.5 19');
   arch.setAttribute('fill', 'none');
   arch.setAttribute('stroke', paint);
@@ -435,6 +483,7 @@ export function createAetherCrestSvg(
   arch.setAttribute('stroke-linecap', 'round');
   arch.setAttribute('stroke-linejoin', 'round');
   const core = doc.createElementNS(svgNamespace, 'circle');
+  core.setAttribute('data-aether-ui', '');
   core.setAttribute('class', 'aether-crest-core');
   core.setAttribute('cx', '12');
   core.setAttribute('cy', '15.4');
@@ -500,22 +549,45 @@ export interface ToggleOptions extends ValueOptions<boolean> {
   label?: string;
 }
 
+export interface CheckboxOptions extends ToggleOptions {
+  variant?: 'box' | 'chip';
+}
+
+function createCheckboxCheck(doc: Document) {
+  const svg = doc.createElementNS(svgNamespace, 'svg');
+  svg.setAttribute('data-aether-ui', '');
+  svg.setAttribute('class', 'aether-checkbox-check');
+  svg.setAttribute('viewBox', '0 0 12 12');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = doc.createElementNS(svgNamespace, 'path');
+  path.setAttribute('data-aether-ui', '');
+  path.setAttribute('d', 'M2.5 6.2 4.8 8.5 9.5 3.7');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '2.2');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.append(path);
+  return svg;
+}
+
 function isActivationKey(event: KeyboardEvent) {
   return event.key === ' ' || event.key === 'Enter';
 }
 
-function createToggle(doc: Document, options: ToggleOptions, role: 'switch' | 'checkbox') {
+function createToggle(
+  doc: Document,
+  options: ToggleOptions,
+  role: 'switch' | 'checkbox',
+  mark: Element,
+) {
   const element = uiElement(doc, 'button', `aether-${role}`);
   element.type = 'button';
   element.disabled = options.disabled ?? false;
   element.setAttribute('role', role);
   labelControl(element, options);
-  const mark = uiElement(
-    doc,
-    'span',
-    role === 'switch' ? 'aether-switch-track' : 'aether-checkbox-mark',
-    true,
-  );
   mark.setAttribute('aria-hidden', 'true');
   element.append(mark);
   if (options.label !== undefined) element.append(doc.createTextNode(options.label));
@@ -552,11 +624,17 @@ function createToggle(doc: Document, options: ToggleOptions, role: 'switch' | 'c
 }
 
 export function createSwitch(doc: Document, options: ToggleOptions = {}) {
-  return createToggle(doc, options, 'switch');
+  return createToggle(doc, options, 'switch', uiElement(doc, 'span', 'aether-switch-track', true));
 }
 
-export function createCheckbox(doc: Document, options: ToggleOptions = {}) {
-  return createToggle(doc, options, 'checkbox');
+export function createCheckbox(doc: Document, options: CheckboxOptions = {}) {
+  const variant = options.variant ?? 'box';
+  const check = createCheckboxCheck(doc);
+  const mark = variant === 'box' ? uiElement(doc, 'span', 'aether-checkbox-mark', true) : check;
+  if (variant === 'box') mark.append(check);
+  const control = createToggle(doc, options, 'checkbox', mark);
+  control.element.setAttribute('data-variant', variant);
+  return control;
 }
 
 export interface SegmentedOptions<T extends string> extends ValueOptions<T> {
@@ -779,6 +857,7 @@ export function createSelect<T extends string>(doc: Document, options: SelectOpt
   trigger.disabled = options.disabled ?? false;
   labelControl(trigger, options);
   const label = doc.createElement('span');
+  label.setAttribute('data-aether-ui', '');
   const chevron = uiElement(doc, 'span', 'aether-select-chevron', true);
   chevron.setAttribute('aria-hidden', 'true');
   trigger.append(label, chevron);
@@ -1242,6 +1321,7 @@ export function attachTooltip(
 ): Tooltip {
   const tooltip = uiElement(doc, 'div', 'aether-tooltip');
   const text = doc.createElement('span');
+  text.setAttribute('data-aether-ui', '');
   const shortcut = uiElement(doc, 'kbd', 'aether-tooltip-kbd', true);
   const arrow = uiElement(doc, 'span', 'aether-tooltip-arrow', true);
   const id = `aether-tooltip-${++nextId}`;
@@ -1499,6 +1579,7 @@ export function createToastManager(
     const toast = uiElement(doc, 'div', 'aether-toast', true);
     const icon = uiElement(doc, 'span', 'aether-notice-icon', true);
     const content = doc.createElement('span');
+    content.setAttribute('data-aether-ui', '');
     const progress = uiElement(doc, 'span', 'aether-toast-progress', true);
     setNoticeTone(toast, icon, tone);
     setContent(content, message);
@@ -1663,6 +1744,7 @@ export function createModal(doc: Document, options: ModalOptions): Modal {
   const dialog = uiElement(doc, 'div', 'aether-modal', true);
   const header = uiElement(doc, 'div', 'aether-modal-header', true);
   const heading = doc.createElement('div');
+  heading.setAttribute('data-aether-ui', '');
   const title = uiElement(doc, 'h2', 'aether-modal-title', true);
   const subtitle = uiElement(doc, 'p', 'aether-modal-subtitle', true);
   const body = uiElement(doc, 'div', 'aether-modal-body', true);
@@ -1787,6 +1869,7 @@ export function createPopConfirm(doc: Document, options: PopConfirmOptions): Pop
   const header = uiElement(doc, 'div', 'aether-popconfirm-header', true);
   const icon = uiElement(doc, 'span', 'aether-notice-icon', true);
   const heading = doc.createElement('div');
+  heading.setAttribute('data-aether-ui', '');
   const title = uiElement(doc, 'h3', 'aether-popconfirm-title', true);
   const actions = uiElement(doc, 'div', 'aether-popconfirm-actions', true);
   const error = createFieldError(doc);

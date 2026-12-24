@@ -17,7 +17,6 @@ import {
   formatPercent,
   formatResetCountdown,
   formatTokens,
-  MAX_PRISM_JSON_BYTES,
   type ProjectPartitionsState,
   type QuotaSnapshot,
   type TelemetrySnapshot,
@@ -98,9 +97,6 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'quota:report', id: 'report', params: quota },
     { method: 'partitions:get', id: 14 },
     { method: 'partitions:save', id: 15, params: partitions },
-    { method: 'partitions:prismStatus', id: 16 },
-    { method: 'partitions:migratePrism', id: 17 },
-    { method: 'partitions:importPrismJson', id: 18, params: { content: '{"groups":[]}' } },
     { method: 'subagents:listWorkers', id: 20 },
     { method: 'subagents:cancelWorker', id: 21, params: { sessionId: 'worker-1' } },
   ];
@@ -167,28 +163,6 @@ test('branch RPC accepts only safe positive turns and consistent ordered results
     assert.equal(isRpcResult('branch:resolveStep', invalid), false);
 });
 
-test('Prism import RPC strictly bounds UTF-8 content and validates migration replies', () => {
-  const decode = (params: unknown) =>
-    decodeRequest(JSON.stringify({ id: 19, method: 'partitions:importPrismJson', params }));
-  assert.ok(decode({ content: '{}'.padEnd(MAX_PRISM_JSON_BYTES) }));
-  const multibyte = '界'.repeat(Math.floor(MAX_PRISM_JSON_BYTES / 3));
-  assert.ok(decode({ content: multibyte }));
-  for (const params of [
-    { content: multibyte + '界' },
-    { content: ' '.repeat(MAX_PRISM_JSON_BYTES + 1) },
-    { content: {} },
-    { content: '{}', path: '/external.json' },
-    null,
-  ])
-    assert.equal(decode(params), null);
-  const result = { state: partitions, importedPartitions: 1, importedProjects: 1 };
-  assert.equal(isRpcResult('partitions:importPrismJson', result), true);
-  assert.equal(
-    isRpcResult('partitions:importPrismJson', { ...result, importedProjects: -1 }),
-    false,
-  );
-});
-
 test('rejects traversal IDs and structurally invalid partition saves', () => {
   for (const conversationId of ['', '../a', '/a', 'a/b', 'a\\b', 'a\n', 'a%2Fb', 5, {}]) {
     assert.equal(
@@ -247,58 +221,6 @@ test('validates M2 results and push variants through their nested payloads', () 
   );
   assert.equal(isRpcResult('partitions:get', EMPTY_PARTITIONS), true);
   assert.equal(isRpcResult('partitions:save', partitions), true);
-  assert.equal(
-    isRpcResult('partitions:prismStatus', {
-      status: 'available',
-      partitionCount: 1,
-      projectCount: 1,
-      sourcePath: '/data/obsidian-prism-sidebar.json',
-    }),
-    true,
-  );
-  assert.equal(
-    isRpcResult('partitions:prismStatus', {
-      status: 'available',
-      partitionCount: 1,
-      projectCount: -1,
-      sourcePath: '/data/obsidian-prism-sidebar.json',
-    }),
-    false,
-  );
-  assert.equal(
-    isRpcResult('partitions:prismStatus', {
-      status: 'missing',
-      partitionCount: 0,
-      projectCount: 0,
-    }),
-    false,
-  );
-  assert.equal(
-    isRpcResult('partitions:prismStatus', {
-      status: 'missing',
-      partitionCount: 0,
-      projectCount: 0,
-      sourcePath: null,
-    }),
-    true,
-  );
-  assert.equal(
-    isRpcResult('partitions:migratePrism', {
-      state: partitions,
-      importedPartitions: 1,
-      importedProjects: 1,
-    }),
-    true,
-  );
-  assert.equal(
-    isRpcResult('partitions:migratePrism', {
-      state: partitions,
-      importedPartitions: 1,
-      importedProjects: '1',
-    }),
-    false,
-  );
-
   const events: PushEvent[] = [
     { event: 'telemetry:updated', data: telemetry },
     { event: 'telemetry:updated', data: null },

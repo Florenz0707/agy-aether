@@ -207,17 +207,18 @@ export function startSidecar(
     const mascots = createMascotsStore(paths.mascotsDir);
     stops.push(mascots.close);
     const launcher = createMacosLauncher(paths);
-    const transcript = createTranscriptParser(paths.brainDir, paths.conversationsDir);
+    const transcript = createTranscriptParser(
+      paths.brainDir,
+      paths.conversationsDir,
+      paths.workersDir,
+    );
     const branches = createBranchService(paths.brainDir, paths.conversationsDir);
     const workspace = createWorkspaceActions({
       brainDir: paths.brainDir,
       conversationsDir: paths.conversationsDir,
     });
     const quota = createQuotaClient({ ...quotaOptions, cacheFile: paths.quotaCache });
-    const partitions = createPartitionsStore({
-      path: paths.partitions,
-      prismPath: paths.prismPartitionsCandidates,
-    });
+    const partitions = createPartitionsStore({ path: paths.partitions });
     let previousQuota = quotaFingerprint(quota.get());
     let telemetryEnabled = false;
     let telemetryPolling = false;
@@ -367,12 +368,6 @@ export function startSidecar(
           return partitions.get();
         case 'partitions:save':
           return partitions.save(request.params);
-        case 'partitions:prismStatus':
-          return partitions.getPrismMigrationStatus();
-        case 'partitions:migratePrism':
-          return partitions.migrateFromPrism();
-        case 'partitions:importPrismJson':
-          return partitions.importPrismJson(request.params.content);
         case 'subagents:listProviders':
           return providers.list();
         case 'subagents:listWorkers':

@@ -59,7 +59,7 @@ src/
 ├── core/            # L1：数据与领域服务（仅依赖 shared + Node 内置模块）
 │   ├── atomic-fs.ts         # 原子写盘、PID 单实例锁、文件监听防抖、路径解析
 │   ├── config-store.ts      # config.json 读写与校验合并
-│   ├── partitions-store.ts  # 项目分区持久化 + obsidian-prism 自动/手动迁移导入
+│   ├── partitions-store.ts  # 项目分组原子持久化与文件监听
 │   ├── assets-store.ts      # custom.css / custom-i18n.json / 本机字体枚举
 │   ├── conversation-db.ts   # 基于 node:sqlite + Protobuf 的会话库只读解析
 │   ├── transcript-parser.ts # transcript.jsonl 增量解析与 SQLite 双源上下文/单轮聚合
