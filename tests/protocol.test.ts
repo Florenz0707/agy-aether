@@ -284,6 +284,20 @@ test('accepts deep telemetry patches and case-insensitive HEX, while rejecting i
     assert.equal(request({ telemetry: patch }), null);
 });
 
+test('validates sidebar status icon config patches', () => {
+  const request = (sidebarStatusIcons: unknown) => ({
+    id: 1,
+    method: 'config:patch',
+    params: { effects: { sidebarStatusIcons } },
+  });
+  for (const value of [true, false]) {
+    assert.deepEqual(decodeRequest(JSON.stringify(request(value))), request(value));
+  }
+  for (const value of ['false', 0, null, {}]) {
+    assert.equal(decodeRequest(JSON.stringify(request(value))), null);
+  }
+});
+
 test('strictly validates optional turn metrics and exact tool detail payloads', () => {
   const [turn] = telemetry.turns;
   const tool = { name: 'search', status: 'running', durationMs: null, summary: null };

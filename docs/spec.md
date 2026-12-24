@@ -42,6 +42,8 @@
 | F-11 | 进行中的侧边栏流光      | 在侧边栏高亮正在运行中的会话条目，支持「底部扫光 / 内发光脉冲 / 外光晕脉冲」3 种样式；侧栏依次优先显示等待审批（琥珀）、主对话运行（配置色）及子智能体运行待唤醒（青蓝）。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | F-12 | 像素桌宠 2.0            | 停驻在输入框上方，内置 12 套原创 MIT 像素角色（螃蟹 `crab`、小猫 `cat`、小鲸鱼 `whale`、白龙 `dragon`、柴犬 `dog`、赤狐 `fox`、橡皮鸭 `duck`、鸡尾鹦鹉 `cockatiel`、绿史莱姆 `slime`、像素机器人 `bot`、小乌龟 `turtle`、垂耳兔 `bunny`）并支持 `mascots/` 本地 PNG Sprite Sheet / GIF / WebP 精灵包热加载（单包 ≤2 MiB，`O_NOFOLLOW` 安全边界）；全程保持沉默无文字聊天气泡，以 10 态像素动作/徽标（含用户输入 `typing`、工作四态、刚完工歇息 `resting` 与仅在页面连续无操作后进入的 `sleeping`）和极简无框微符号（`♥`/`♪`/`✦`/`?`）表达情绪；支持 `off` / `single` / `dual` 模式、`auto` / `compact` / `normal` 尺寸档位、随机目标点加减速巡逻与停顿张望、双宠减速打招呼、双击随机抛接球（含顶回与扑空弹跳滚停）与水平拖拽，并在休眠/失焦/隐藏/`prefers-reduced-motion` 下严格归零 0 FPS。 |
 
+侧栏会话行可显示五种 16×16 主题自适应 SVG，状态优先级为等待审批或回答提问（暖琥珀信标）、出错或终止（珊瑚红双环）、主对话运行（蓝色脉冲）、子智能体运行（青色双星轨道）、未读（蓝色微晕徽点）、空闲。空闲会话沿用宿主的相对时间。图标随原生状态栏在悬浮时让位给会话操作。窗口失焦、隐藏或开启「减少动态效果」时显示清晰静态图标。
+
 ### 2.4 遥测与单轮任务指标
 
 | 编号 | 功能                           | 详细规格                                                                                                                                                                       |
@@ -78,6 +80,7 @@
 
 - `locale` 支持简体中文（`zh-CN`）和宿主原文（`native`）。配置文件中的 `en` 按宿主原文读取。
 - `compactSidebar` 控制侧边栏紧凑排版（默认关闭），与 `compactChat` 独立。
+- `effects.sidebarStatusIcons` 控制「光影与动效」中的「美化侧栏状态图标」（默认开启），与侧栏流光独立。
 - `effects.homeGlow` 控制主页微光，`effects.convGlow` 控制对话页和宿主设置页微光。弹窗打开时，微光沿用底层页面的设置并继续避让侧栏。
 - `effects.rippleTrigger` 同时控制主页与对话页，支持仅点击（`click-only`）和点击及移动（`click-and-move`，默认）。移动波纹首次触发后，相较上次移动波纹需同时达到 32 px 位移和 180 ms 间隔。
 - `effects.smoothCaret`（默认开启）启用双弹簧平滑光标（前端极速贴手 + 后端顺滑渐隐彗星拖尾，零过冲），覆盖主聊天输入框（`contenteditable` / `textarea`）与原位消息编辑框，并排除 `.xterm` 与 `.monaco-editor`；支持光标宽度 `effects.smoothCaretWidth`（`1.5..4` px，步进 `0.5`，默认 `2`）、阻尼手感倍率 `effects.smoothCaretDamping`（`0.5..2.0`，默认 `1`）、微光拖尾 `effects.smoothCaretTrail`（默认开启）与自定义颜色 `effects.smoothCaretColor`（`#RRGGBB` 或留空跟随主题强调色）。

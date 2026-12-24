@@ -23,6 +23,7 @@ import { createSessionActions } from './session-actions.ts';
 import { findActiveConversationId } from './selectors.ts';
 import { createSettingsModal } from './settings-modal.ts';
 import { createSidebarEnhancements } from './sidebar-enhancements.ts';
+import { createSidebarStatusIcons } from './sidebar-status-icons.ts';
 import { createSmoothCaret } from './smooth-caret.ts';
 import { createStyleEngine } from './style-engine.ts';
 import { createTelemetryUi } from './telemetry-ui.ts';
@@ -147,6 +148,7 @@ function startRenderer(host: Window) {
       effectsModules = [
         createAmbientBackdrop(context.document, activity),
         createWorkingGlow(context.document, activity),
+        createSidebarStatusIcons(context.document, activity),
         createMascotRig(context.document, activity),
         createSidebarEnhancements(context.document, activity),
       ];

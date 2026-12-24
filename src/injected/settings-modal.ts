@@ -701,8 +701,9 @@ export function createSettingsModal(doc: Document): RendererModule {
       label: string,
       read: (config: AetherConfig) => boolean,
       patch: (value: boolean) => ConfigPatch,
+      hint?: string,
     ) {
-      return setting(label, read, patch, (options) => createSwitch(doc, options));
+      return setting(label, read, patch, (options) => createSwitch(doc, options), hint);
     }
 
     function segmented<T extends string>(
@@ -1933,6 +1934,12 @@ export function createSettingsModal(doc: Document): RendererModule {
           '流光时隐藏宿主原生转圈',
           (config) => config.effects.sidebarHideNativeSpinner,
           (sidebarHideNativeSpinner) => ({ effects: { sidebarHideNativeSpinner } }),
+        ),
+        toggle(
+          '美化侧栏状态图标',
+          (config) => config.effects.sidebarStatusIcons,
+          (sidebarStatusIcons) => ({ effects: { sidebarStatusIcons } }),
+          '为进行中、等待审批或提问、子智能体、未读与出错状态显示轻量图标，空闲会话保留原生时间。',
         ),
         previews.sidebar,
       ),

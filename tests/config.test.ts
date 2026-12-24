@@ -315,6 +315,20 @@ test('conversation glow defaults on in old configs and accepts only booleans', (
   assert.equal(sanitizeConfig({ effects: { convGlow: true } }).effects.convGlow, true);
 });
 
+test('sidebar status icons default to enabled and accept only explicit booleans', () => {
+  assert.equal(DEFAULT_CONFIG.effects.sidebarStatusIcons, true);
+  for (const sidebarStatusIcons of [undefined, null, 'false', 0, {}, true]) {
+    assert.equal(
+      sanitizeConfig({ effects: { sidebarStatusIcons } }).effects.sidebarStatusIcons,
+      true,
+    );
+  }
+  assert.equal(
+    sanitizeConfig({ effects: { sidebarStatusIcons: false } }).effects.sidebarStatusIcons,
+    false,
+  );
+});
+
 test('smooth caret defaults and strictly normalizes effects from older or malformed configs', () => {
   const keys = [
     'smoothCaret',

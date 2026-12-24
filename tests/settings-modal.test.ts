@@ -1790,6 +1790,7 @@ test('syncs visual effects and previews slider values before saving', async (t) 
     ['工作输入框流光', 'composerGlow'],
     ['侧栏进行中流光', 'sidebarGlow'],
     ['流光时隐藏宿主原生转圈', 'sidebarHideNativeSpinner'],
+    ['美化侧栏状态图标', 'sidebarStatusIcons'],
   ]) {
     assert.ok(label && key);
     const control = f.control(label);
@@ -1797,6 +1798,7 @@ test('syncs visual effects and previews slider values before saving', async (t) 
     control.click();
     f.assertRequest('config:patch', { effects: { [key]: false } });
     f.reply({ ...state.config, effects: { ...state.config.effects, [key]: false } });
+    await until(() => checked(control) === false);
   }
   for (const [label, key, value, selected, labels] of [
     ['波纹触发模式', 'rippleTrigger', 'click-only', '仅点击显示', ['仅点击显示', '点击和移动显示']],

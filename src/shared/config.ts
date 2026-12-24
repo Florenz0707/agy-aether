@@ -76,6 +76,7 @@ export interface AetherConfig {
     sidebarGlowColor: SidebarGlowColor;
     sidebarGlowSpeed: number;
     sidebarHideNativeSpinner: boolean;
+    sidebarStatusIcons: boolean;
     smoothCaret: boolean;
     smoothCaretWidth: number;
     smoothCaretDamping: number;
@@ -171,6 +172,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
     sidebarGlowColor: 'sync',
     sidebarGlowSpeed: 1,
     sidebarHideNativeSpinner: true,
+    sidebarStatusIcons: true,
     smoothCaret: true,
     smoothCaretWidth: 2,
     smoothCaretDamping: 1,
@@ -402,6 +404,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       sidebarHideNativeSpinner: asBoolean(
         effects.sidebarHideNativeSpinner,
         DEFAULT_CONFIG.effects.sidebarHideNativeSpinner,
+      ),
+      sidebarStatusIcons: asBoolean(
+        effects.sidebarStatusIcons,
+        DEFAULT_CONFIG.effects.sidebarStatusIcons,
       ),
       smoothCaret: asBoolean(effects.smoothCaret, DEFAULT_CONFIG.effects.smoothCaret),
       smoothCaretWidth:
