@@ -17,7 +17,7 @@ const anchorAttr = 'data-aether-glow-anchor';
 const fade = `[${stateAttr}="fading"]`;
 const nativeSpinner =
   ":is(.animate-spin, [data-testid='status-loading-spinner'], [aria-label*='loading' i])";
-const protectedIcon = `:is([${sidebarAttr}="approval"], [data-approval-required="true"], [data-testid="attention-dot"], [data-status-kind="blocked"], [data-testid="status-blocked"], [data-status*="approval" i], [data-status="error" i], [data-status="failed" i], [data-testid*="approval" i], [data-testid*="error" i], [aria-label*="approval" i], [aria-label*="error" i], [aria-label*="failed" i], [aria-label*="审批"], [aria-label*="错误"], [aria-label*="失败"])`;
+const protectedIcon = `:is([${sidebarAttr}="approval"], [data-approval-required="true"], [data-testid="attention-dot"], [data-status-kind="blocked"], [data-testid="status-blocked"], [data-status*="approval" i], [data-status="error" i], [data-status="failed" i], [data-testid*="approval" i], [data-testid*="error" i], [aria-label*="approval" i], [aria-label*="error" i], [aria-label*="failed" i], [aria-label*="审批"], [aria-label*="错误"], [aria-label*="失败"], [data-aether-ui="sidebar-status-icon"])`;
 const hideNativeSpinnerCss = (scope: string) => `
 ${scope}[${sidebarAttr}="running"]:not(${fade}) ${nativeSpinner}:not(${protectedIcon}, ${protectedIcon} *, :has(${protectedIcon})) {
   display:none !important;

@@ -6,14 +6,56 @@ import {
   findComposerTelemetryAnchor,
   findComposerTelemetryPlacement,
   findEffectSurface,
+  findSidebarStatusRows,
   i18nSidebarAction,
   isI18nConversationTitle,
   isI18nLabelInScope,
+  readSidebarNativeStatus,
   telemetryAnchorSelector,
 } from '../src/injected/selectors.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
 
 const uuid = '6f17935b-d1e2-4990-bf93-3d78c2d36263';
+
+test('detects native sidebar error and unread markers including decorative dots', () => {
+  const { doc, document } = rendererDom();
+  const row = doc.createElement('div');
+  row.setAttribute('data-testid', 'conversation-row-sidebar');
+  const history = doc.createElement('div');
+  history.setAttribute('data-testid', 'conversation-row-history');
+  doc.body.append(row, history);
+  const rows = findSidebarStatusRows(document);
+  assert.deepEqual(rows, [row]);
+  const [sidebarRow] = rows;
+  assert.ok(sidebarRow);
+  const marker = doc.createElement('span');
+  marker.setAttribute('aria-hidden', 'true');
+  row.append(marker);
+  const cases = [
+    ['unread', 'data-testid', 'status-unread-dot'],
+    ['unread', 'data-testid', 'status-unread'],
+    ['unread', 'data-status-kind', 'unread'],
+    ['unread', 'aria-label', 'UNREAD'],
+    ['unread', 'aria-label', '未读'],
+    ['error', 'data-testid', 'status-canceled'],
+    ['error', 'data-testid', 'status-killed'],
+    ['error', 'data-status', 'Error'],
+    ['error', 'data-status', 'FAILED'],
+    ['error', 'data-status-kind', 'error'],
+    ['error', 'aria-label', 'Execution Error'],
+    ['error', 'aria-label', 'Execution Failed'],
+    ['error', 'aria-label', '出现错误'],
+    ['error', 'aria-label', '运行失败'],
+  ] as const;
+  for (const [kind, attribute, value] of cases) {
+    marker.setAttribute(attribute, value);
+    assert.equal(readSidebarNativeStatus(sidebarRow), kind);
+    marker.setAttribute('hidden', '');
+    assert.equal(readSidebarNativeStatus(sidebarRow), undefined);
+    marker.removeAttribute('hidden');
+    marker.removeAttribute(attribute);
+  }
+});
 
 test('places telemetry immediately after the model selector wrapper in the composer flex row', () => {
   const { document, doc, window } = rendererDom();

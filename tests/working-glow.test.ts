@@ -579,6 +579,7 @@ test('spinner suppression is scoped to running rows and clears on toggle or tear
     selector ?? '',
     /:not\(:is\([^)]*approval[^)]*error[^)]*\), :is\([^)]*\) \*, :has\(/,
   );
+  assert.ok(selector?.includes('[data-aether-ui="sidebar-status-icon"]'));
 
   f.conversation.setAttribute('data-status', 'waiting_approval');
   f.window.dispatchEvent(new Event('popstate'));

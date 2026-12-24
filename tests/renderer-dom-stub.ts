@@ -246,13 +246,11 @@ class DomNode extends EventTarget {
         if (!attribute) continue;
         const value = attribute === 'class' ? this.className : this.getAttribute(attribute);
         if (value === null) return false;
-        if (op === '*=' && !value.includes(wanted ?? '')) return false;
-        if (op === '$=' && !value.endsWith(wanted ?? '')) return false;
-        if (
-          op === '=' &&
-          (caseFlag ? value.toLowerCase() !== wanted?.toLowerCase() : value !== wanted)
-        )
-          return false;
+        const actual = caseFlag ? value.toLowerCase() : value;
+        const expected = caseFlag ? (wanted ?? '').toLowerCase() : (wanted ?? '');
+        if (op === '*=' && !actual.includes(expected)) return false;
+        if (op === '$=' && !actual.endsWith(expected)) return false;
+        if (op === '=' && actual !== expected) return false;
       }
       return true;
     });

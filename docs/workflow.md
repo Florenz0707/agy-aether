@@ -118,6 +118,7 @@ sequenceDiagram
 
 1. **共享运行状态信号**：注入端统一从 DOM 活跃指示器、用户页面/聊天框交互与 Sidecar 遥测事件合成单一状态流：`idle` | `typing` | `thinking` | `tool_running` | `waiting_approval` | `streaming` | `completed` | `resting` | `error` | `sleeping`。
 2. **联动消费**：
+   - `sidebar-status-icons`：在 `conversation-row-sidebar` 中复用活动信号识别等待交互与主对话运行，按会话 ID 匹配运行中的 Worker，并从宿主 DOM 读取错误、终止和未读标记。按 `approval > error > running > subagent > unread > idle` 选取一个状态。优先挂入 `.agy-row-status` 并用 CSS 隐藏原生状态内容，继承宿主对会话操作按钮和快捷键徽章的让位行为；容器缺失时在行尾挂载。空闲时移除替换标记和图标，空闲时间随即恢复。关闭开关或卸载时同时清理模块样式。窗口失焦、隐藏或偏好减少动态效果时移除动画规则，运行脉冲显示为完整波形。
    - `working-glow`：在 `thinking` / `tool_running` / `streaming` 时点亮输入框与侧栏运行流光。当前对话的审批卡片或提问卡片等待用户操作时进入 `waiting_approval`，输入框和当前会话行显示琥珀色。后台会话行根据宿主的 `attention-dot` 或 blocked 标记进入同一等待着色。侧栏按等待交互、主对话运行（配置色）、子智能体运行待唤醒（青蓝）、空闲的顺序显示。空闲时流光在 600ms 内淡出，窗口失焦或隐藏时立即停止动画。
    - `mascot-rig`：支持内置像素 Canvas、自定义 PNG Sprite Sheet 与 GIF/WebP 三种渲染管线及 `assets:mascotsUpdated` 热更新；全程静音无文字聊天气泡，通过动作姿态、像素徽标与极简无框微符号（`♥`/`♪`/`✦`/`?`）表达情绪；聊天框输入触发 `typing`（暂停巡逻面向用户）、工作完成后由 `completed` 过渡至 `resting`（舒展歇息/慢步），仅当页面与聊天框连续 45 秒无任何用户操作才切入静态 `sleeping`（任意页面交互即时唤醒）；开启 `mascot.patrol` 时沿安全轨道执行随机目标点加减速漫步、停顿张望与双宠减速打招呼，双击触发随机方向/距离/弧线的抛接球互动（含成功顶回与扑空两次弹跳滚停，结束后自动清理小球并停帧）；失焦、隐藏、`prefers-reduced-motion` 或沉睡时立即归零 0 FPS（GIF 自动切回静态首帧并释放源）。
    - `ambient-backdrop`：宿主设置页按对话页配置渲染微光。弹窗打开时，微光仍沿用底层页面的布局与配置。字符波纹仅在可交互的主页或对话页响应指针移动与主键点击，衰减归零后自动停止重绘。

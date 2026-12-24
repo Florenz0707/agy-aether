@@ -387,8 +387,8 @@ export function isI18nLabelInScope(element: Element, label: string) {
   return true;
 }
 
-const conversationRows =
-  "[data-testid='conversation-row-sidebar'], [data-testid='conversation-row-history']";
+const sidebarStatusRows = "[data-testid='conversation-row-sidebar']";
+const conversationRows = `${sidebarStatusRows}, [data-testid='conversation-row-history']`;
 const conversationActions = [
   menuRootSelector,
   sidebarActionItems,
@@ -1543,6 +1543,24 @@ const sidebarRunning = [
   "[aria-label='Running' i]",
   "[aria-label='进行中']",
 ].join(', ');
+const sidebarUnread = [
+  "[data-testid='status-unread-dot']",
+  "[data-testid='status-unread']",
+  "[data-status-kind='unread']",
+  "[aria-label='Unread' i]",
+  "[aria-label='未读']",
+].join(', ');
+const sidebarError = [
+  "[data-testid='status-canceled']",
+  "[data-testid='status-killed']",
+  "[data-status='error' i]",
+  "[data-status='failed' i]",
+  "[data-status-kind='error']",
+  "[aria-label*='error' i]",
+  "[aria-label*='failed' i]",
+  "[aria-label*='错误']",
+  "[aria-label*='失败']",
+].join(', ');
 
 export const effectActivityAttributes = [
   ...new Set([
@@ -1566,7 +1584,11 @@ export const effectActivityAttributes = [
 
 type EffectAnchorVisibility = ReadonlySet<Element> | 'backdrop';
 
-function visibleEffectAnchor(element: Element, visibility?: EffectAnchorVisibility) {
+function visibleEffectAnchor(
+  element: Element,
+  visibility?: EffectAnchorVisibility,
+  allowAriaHidden = false,
+) {
   if (element.closest(inactiveEffectRoots)) return false;
   if (visibility === 'backdrop') return true;
   for (
@@ -1576,7 +1598,11 @@ function visibleEffectAnchor(element: Element, visibility?: EffectAnchorVisibili
   ) {
     if (!visibility?.has(inert)) return false;
   }
-  return element.matches(decorativeActivity) || !element.closest("[aria-hidden='true']");
+  return (
+    allowAriaHidden ||
+    element.matches(decorativeActivity) ||
+    !element.closest("[aria-hidden='true']")
+  );
 }
 
 function effectAnchors(
@@ -1786,11 +1812,26 @@ export function readEffectActivity(root: Document, surface: Element | null) {
   };
 }
 
-function sidebarRowConversationId(
+export function sidebarRowConversationId(
   row: Element,
   link = row.closest('a[href]') ?? row.querySelector('a[href]'),
 ) {
   return conversationId(row) ?? conversationPath.exec(link?.getAttribute('href') ?? '')?.[2];
+}
+
+export function findSidebarStatusRows(doc: Document) {
+  return effectAnchors(doc, sidebarStatusRows);
+}
+
+export function readSidebarNativeStatus(row: Element): 'error' | 'unread' | undefined {
+  const has = (selector: string) =>
+    row.matches(selector) ||
+    Array.from(row.querySelectorAll(selector)).some((marker) =>
+      visibleEffectAnchor(marker, undefined, true),
+    );
+  if (has(sidebarError)) return 'error';
+  if (has(sidebarUnread)) return 'unread';
+  return undefined;
 }
 
 export function findSidebarConversationRowsByIds(
