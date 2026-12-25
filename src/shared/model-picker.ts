@@ -210,49 +210,6 @@ function tokens(value: string): string[] {
   return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-function subsequence(query: string, value: string) {
-  let cursor = 0;
-  for (const char of value) if (char === query[cursor]) cursor++;
-  return cursor === query.length;
-}
-
-export function filterModelGroups<T extends NativeOption>(
-  groups: readonly ModelGroup<T>[],
-  query: string,
-) {
-  const term = query.trim().toLowerCase();
-  if (!term) return groups;
-  const terms = tokens(term);
-  function rank(card: ModelCard<T>) {
-    const name = card.baseName.toLowerCase();
-    const aliases = [
-      FAMILY_LABELS[card.family],
-      card.family,
-      ...[...card.variants.values()].map((v) => v.label),
-    ];
-    const text = [name, ...aliases].join(' ').toLowerCase();
-    if (name.startsWith(term)) return 0;
-    const words = tokens(text);
-    if (terms.length && terms.every((word) => words.includes(word))) return 1;
-    if (text.includes(term)) return 2;
-    return [name, ...aliases].some((value) =>
-      subsequence(term.replace(/\s+/g, ''), value.toLowerCase()),
-    )
-      ? 3
-      : Infinity;
-  }
-  return groups
-    .map(({ family, cards }) => ({
-      family,
-      cards: cards
-        .map((card) => ({ card, rank: rank(card) }))
-        .filter((entry) => Number.isFinite(entry.rank))
-        .sort((a, b) => a.rank - b.rank)
-        .map(({ card }) => card),
-    }))
-    .filter(({ cards }) => cards.length);
-}
-
 const genericQuotaWords = new Set(['quota', 'models', 'model', 'oss', '配额', '模型']);
 
 function modelQuotaContext(card: ModelCard) {
