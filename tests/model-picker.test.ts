@@ -10,7 +10,6 @@ import {
 } from '../src/injected/selectors.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import {
-  filterModelGroups,
   groupModelOptions,
   matchQuotaGroupForModel,
   normalizeEffort,
@@ -123,25 +122,6 @@ test('resolves nearest enabled effort, breaking ties toward lower effort', () =>
   assert.equal(resolveEffortForModel(model, 'low')?.effort, 'high');
 });
 
-test('ranks prefix, token, substring and subsequence within family columns', () => {
-  const cards = groupModelOptions(
-    [
-      'Gemini S-o-n-n-e-t',
-      'Gemini SonnetPlus',
-      'Gemini Sonnet',
-      'Sonnet Gemini',
-      'Claude Sonnet',
-    ].map((label) => ({ id: label, label })),
-  );
-  assert.deepEqual(
-    filterModelGroups(cards, 'SoNNeT')[0]?.cards.map(({ baseName }) => baseName),
-    ['Sonnet Gemini', 'Gemini Sonnet', 'Gemini SonnetPlus', 'Gemini S-o-n-n-e-t'],
-  );
-  assert.equal(filterModelGroups(groups, 'clsn')[0]?.cards[0]?.baseName, 'Claude Sonnet 4.6');
-  assert.equal(filterModelGroups(groups, '4')[0]?.family, 'claude');
-  assert.deepEqual(filterModelGroups(groups, 'unmatched'), []);
-});
-
 const quota: NonNullable<RendererState['quota']> = {
   groups: [
     {
@@ -228,7 +208,7 @@ function fixture({
     const create = doc.createElement.bind(doc);
     doc.createElement = (tag) => {
       const node = create(tag);
-      if (tag === 'input') {
+      if (tag === 'section') {
         const focus = node.focus.bind(node);
         node.focus = () => {
           if (!menu.isConnected) focus();
@@ -437,9 +417,13 @@ test('matches shared quota labels by clause and recognizes family aliases', () =
   }
 });
 
-test('uses a borderless composer trigger with hover feedback and a keyboard focus ring', () => {
+test('uses a fixed-width borderless composer trigger with hover feedback and a keyboard focus ring', () => {
   const f = fixture();
   const css = f.ui('style')?.textContent ?? '';
+  assert.match(
+    css,
+    /\[data-aether-model-trigger="c3"\] \{[^}]*box-sizing: border-box !important;[^}]*inline-size: 168px !important;[^}]*max-inline-size: 100% !important;[^}]*flex: 0 0 auto !important;/,
+  );
   assert.match(
     css,
     /\[data-aether-model-trigger="c3"\] \{[^}]*padding: 3px 6px[^}]*border: 0 !important;[^}]*background: transparent !important;/,
@@ -455,7 +439,7 @@ test('uses a borderless composer trigger with hover feedback and a keyboard focu
   assert.match(css, /\[data-aether-model-trigger="c3"\]:focus-visible \{[^}]*outline: 2px solid/);
 });
 
-test('uses full-width model rows, compact search focus, and an inline effort badge', () => {
+test('uses a compact responsive panel, full-width model rows, and an inline effort badge', () => {
   const f = fixture();
   const css = f.ui('style')?.textContent ?? '';
   assert.match(css, /button\[data-model-card\] \{[^}]*display: flex;[^}]*inline-size: 100%/);
@@ -465,13 +449,19 @@ test('uses full-width model rows, compact search focus, and an inline effort bad
     css,
     /"model-picker-family-quota-value"\] \{[^}]*font-variant-numeric: tabular-nums/,
   );
-  assert.match(css, /"model-picker-effort"\] \{[^}]*grid-template-columns: auto minmax\(0, 1fr\);/);
-  assert.match(css, /button\[data-model-card\]\[aria-pressed="true"\][^{]*\{[^}]*12%, transparent/);
-  assert.match(css, /"model-picker-search"\] \.aether-input \{[^}]*box-shadow: none/);
   assert.match(
     css,
-    /\.aether-input:focus-visible \{[^}]*outline: none !important;[^}]*border-color: var\(--aether-ui-accent\)/,
+    /"model-picker-effort"\] \{[^}]*grid-template-columns: minmax\(0, 1fr\);[^}]*flex: none/,
   );
+  assert.doesNotMatch(css, /model-picker-effort-title|@media \(max-width: 320px\)/);
+  assert.match(css, /button\[data-model-card\]\[aria-pressed="true"\][^{]*\{[^}]*12%, transparent/);
+  assert.match(
+    css,
+    /"model-picker"\] \{[^}]*box-sizing: border-box;[^}]*inline-size: min\(514px, calc\(100vw - 16px\)\)[^}]*gap: 8px; padding: 10px;/,
+  );
+  assert.match(css, /"model-picker-grid"\] \{[^}]*gap: 6px 10px;/);
+  assert.match(css, /@media \(max-width: 420px\) \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+  assert.doesNotMatch(css, /model-picker-search/);
   assert.match(
     css,
     /"model-picker-effort-badge"\] \{[^}]*display: inline-flex;[^}]*white-space: nowrap;[^}]*font-size: inherit;/,
@@ -496,8 +486,19 @@ test('uses full-width model rows, compact search focus, and an inline effort bad
     css,
     /\.aether-slider\[data-dragging="true"\] \.aether-slider-fill,[^}]*\.aether-slider\[data-dragging="true"\] \.aether-slider-thumb \{[^}]*transition-duration: 0ms/,
   );
-  assert.match(css, /"model-picker-ticks"\] \{[^}]*repeat\(7, minmax\(max-content, 1fr\)\)/);
-  assert.match(css, /"model-picker-ticks"\] \.aether-button \{[^}]*white-space: nowrap/);
+  assert.match(css, /"model-picker-ticks"\] \{[^}]*repeat\(7, minmax\(0, 1fr\)\)/);
+  assert.doesNotMatch(css, /"model-picker-ticks"\] \{[^}]*grid-column:/);
+  assert.match(css, /"model-picker-ticks"\] button\.aether-button \{[^}]*block-size: 20px/);
+  assert.match(css, /"model-picker-ticks"\] \.aether-button-label \{[^}]*white-space: nowrap/);
+  assert.match(
+    css,
+    /button\[data-model-card\] \{[^}]*box-sizing: border-box;[^}]*block-size: 28px/,
+  );
+  assert.match(
+    css,
+    /"model-picker-model-name"\] \{[^}]*white-space: nowrap; overflow: hidden; text-overflow: ellipsis/,
+  );
+  assert.match(css, /"model-picker-status"\]:empty \{ display: none; \}/);
   f.picker.unmount();
 });
 
@@ -537,7 +538,7 @@ test('uses visible checks and explicit active attributes to highlight the native
 test('falls back to an exact or unique trigger match and suppresses duplicate host effort', async () => {
   for (const { trigger, effortBadge, labels, active } of [
     {
-      trigger: '✨ Gemini Neon 高 ✎ ▾',
+      trigger: '✨ Gemini Neon 高 ✎',
       labels: ['Orchestrator Gemini Neon'],
       active: 'Orchestrator Gemini Neon',
     },
@@ -548,7 +549,7 @@ test('falls back to an exact or unique trigger match and suppresses duplicate ho
       active: 'Gemini Helium',
     },
     {
-      trigger: 'Gemini Neon 极高 ▾',
+      trigger: 'Gemini Neon 极高',
       labels: ['Orchestrator Gemini Neon', 'Gemini Neon Preview Build'],
       active: undefined,
     },
@@ -645,9 +646,7 @@ test('refreshes cached effort availability only when committing an effort change
   assert.equal(f.clickTrigger().defaultPrevented, true);
   const panel = f.ui('');
   assert.ok(panel);
-  const input = f.ui('search')?.querySelector('input');
-  assert.ok(input);
-  assert.equal(f.doc.activeElement, input);
+  assert.equal(f.doc.activeElement, panel);
   assert.equal(f.menu.isConnected, false);
   assert.equal(probes, 1);
   const tick = (label: string) =>
@@ -671,7 +670,7 @@ test('refreshes cached effort availability only when committing an effort change
   assert.equal(f.ui(''), panel);
   assert.equal(tick('Low')?.disabled, true);
   assert.equal(tick('Medium')?.getAttribute('aria-pressed'), 'true');
-  assert.equal(f.doc.activeElement, input);
+  assert.equal(f.doc.activeElement, panel);
   assert.equal(focus.mock.callCount(), 0);
 
   f.clickTrigger();
@@ -749,9 +748,8 @@ test('opens from cache synchronously and applies ticks and slider on the current
   assert.equal(pointer.defaultPrevented, true);
   assert.equal(f.clickTrigger().defaultPrevented, true);
   const panel = f.ui('');
-  const input = f.ui('search')?.querySelector('input');
-  assert.ok(panel && input);
-  assert.equal(f.doc.activeElement, input);
+  assert.ok(panel);
+  assert.equal(f.doc.activeElement, panel);
   assert.equal(nativeOpen.mock.callCount(), 1);
   assert.equal(probes, 1);
   assert.equal(f.menu.isConnected, false);
@@ -770,7 +768,7 @@ test('opens from cache synchronously and applies ticks and slider on the current
   assert.equal(f.ui('effort-badge')?.textContent, 'Low');
   assert.equal(f.ui(''), panel);
   assert.equal(f.menu.isConnected, false);
-  assert.equal(f.doc.activeElement, input);
+  assert.equal(f.doc.activeElement, panel);
 
   f.clickTrigger();
   assert.equal(f.clickTrigger().defaultPrevented, true);
@@ -855,12 +853,6 @@ test('shows each family’s available quota windows and applies configured color
   });
   assert.equal(color('5h'), 'var(--aether-ui-warning)');
 
-  const search = f.ui('search')?.querySelector('input');
-  assert.ok(search);
-  search.value = 'flash';
-  search.dispatchEvent(new Event('input'));
-  assert.equal(f.doc.querySelectorAll('[data-model-card]').length, 1);
-  assert.equal(heading('gemini')?.innerText, 'Gemini 5h 42% 周 5%');
   f.picker.unmount();
 });
 
@@ -897,14 +889,62 @@ test('applies exact native variants and remembers preferred effort across models
   assert.equal(slider.getAttribute('data-animated'), 'true');
   await until(() => f.chosen.length === 1);
   assert.deepEqual(f.chosen, ['Gemini 3 Flash (Low)']);
-  assert.match(f.ui('status')?.textContent ?? '', /不支持 High，已自动对齐为 Low/);
+  assert.equal(f.ui('status')?.textContent, '');
   assert.equal(f.ui('trigger-name')?.textContent, 'Gemini 3 Flash');
   assert.equal(f.ui('effort-badge')?.textContent, 'Low');
   f.click('Claude Sonnet 4.6');
   await until(() => f.chosen.length === 2);
   assert.equal(f.chosen[1], 'Claude Sonnet 4.6 (Thinking)');
   assert.equal(f.ui('trigger-name')?.textContent, 'Claude Sonnet 4.6');
+  assert.equal(f.ui('trigger-name')?.title, 'Claude Sonnet 4.6');
   assert.equal(f.ui('effort-badge')?.textContent, 'High');
+  f.picker.unmount();
+});
+
+test('keeps the popover layout when selecting a long model name without effort controls', async () => {
+  const name = 'Claude Sonnet 4.6 with an exceptionally long display name';
+  const f = fixture({ modelLabels: [...labels, name] });
+  await f.open();
+  const panel = f.ui('');
+  const effort = f.ui('effort');
+  const range = effort?.querySelector('.aether-slider-range');
+  const ticks = f.ui('ticks')?.querySelectorAll('button');
+  const card = panel?.querySelector(`[data-model-card][aria-label="${name}"]`);
+  assert.ok(panel && effort && range && ticks && card);
+  assert.equal(card.title, name);
+  assert.equal(f.ui('effort-title'), null);
+  assert.equal(range.getAttribute('aria-label'), '思考强度');
+  assert.equal(range.disabled, false);
+  assert.equal(ticks.length, 7);
+
+  const layout = () => [
+    f.ui(''),
+    f.ui('effort'),
+    ...panel.querySelectorAll('[data-family], [data-model-card]'),
+    ...(f.ui('ticks')?.querySelectorAll('button') ?? []),
+  ];
+  const initial = layout();
+  const checkLayout = () => {
+    const actual = layout();
+    assert.equal(actual.length, initial.length);
+    assert.ok(actual.every((node, index) => node === initial[index]));
+    assert.equal(effort.hasAttribute('hidden'), false);
+    assert.equal(f.ui('status')?.textContent, '');
+  };
+
+  f.click(name);
+  assert.equal(card.getAttribute('aria-pressed'), 'true');
+  checkLayout();
+  await until(() => f.chosen.length === 1);
+  checkLayout();
+  assert.equal(range.disabled, true);
+  assert.ok(ticks.every((tick) => tick.disabled));
+
+  f.click('Gemini 3 Pro');
+  checkLayout();
+  await until(() => f.chosen.length === 2);
+  checkLayout();
+  assert.equal(range.disabled, false);
   f.picker.unmount();
 });
 
@@ -1056,28 +1096,25 @@ test('harvests a separate effort popover, then reopens it to apply the desired o
   f.picker.unmount();
 });
 
-test('search and grid arrows select via Enter and restore focus via Enter or Escape', async () => {
+test('grid arrows select via Enter and restore focus via Enter or Escape', async () => {
   const f = fixture();
   await f.open();
-  const search = f.ui('')?.querySelector('input');
-  assert.ok(search);
-  assert.equal(f.doc.activeElement, search);
-  search.value = 'sonnet';
-  search.dispatchEvent(new Event('input'));
-  assert.deepEqual(
-    f
-      .ui('')
-      ?.querySelectorAll('[data-family]')
-      .map((node) => node.getAttribute('data-family')),
-    ['claude'],
-  );
-  f.click('清空搜索');
+  const panel = f.ui('');
+  assert.ok(panel);
+  assert.equal(panel.getAttribute('tabindex'), '-1');
+  assert.equal(f.doc.activeElement, panel);
+  assert.equal(panel.querySelector('[data-aether-ui="model-picker-search"]'), null);
   f.key({ key: 'ArrowDown' });
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), 'Gemini 3 Pro');
   f.key({ key: 'ArrowDown' });
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), 'Gemini 3 Flash');
   f.key({ key: 'ArrowRight' });
   assert.equal(f.doc.activeElement?.getAttribute('aria-label'), 'Claude Sonnet 4.6');
+  f.key({ key: 'ArrowLeft' });
+  assert.equal(f.doc.activeElement?.getAttribute('aria-label'), 'Gemini 3 Pro');
+  f.key({ key: 'ArrowUp' });
+  assert.equal(f.doc.activeElement?.getAttribute('aria-label'), 'Gemini 3 Pro');
+  f.key({ key: 'ArrowRight' });
   f.key({ key: 'Enter' });
   await until(() => !f.ui(''));
   assert.equal(f.chosen[0], 'Claude Sonnet 4.6 (Thinking)');
@@ -1086,6 +1123,37 @@ test('search and grid arrows select via Enter and restore focus via Enter or Esc
   f.key({ key: 'Escape' });
   assert.equal(f.ui(''), null);
   assert.equal(f.doc.activeElement, f.trigger);
+  f.picker.unmount();
+});
+
+test('navigates across families with up and down arrows in single-column mode', async () => {
+  const f = fixture();
+  f.window.innerWidth = 420;
+  await f.open();
+  for (const name of ['Gemini 3 Pro', 'Gemini 3 Flash', 'Claude Sonnet 4.6']) {
+    f.key({ key: 'ArrowDown' });
+    assert.equal(f.doc.activeElement?.getAttribute('aria-label'), name);
+  }
+  f.key({ key: 'ArrowUp' });
+  assert.equal(f.doc.activeElement?.getAttribute('aria-label'), 'Gemini 3 Flash');
+  f.picker.unmount();
+});
+
+test('shifts the centered popover right by one eighth of its width and clamps both edges', async () => {
+  const f = fixture();
+  await f.open();
+  const panel = f.ui('');
+  assert.ok(panel);
+  panel.rect = { ...panel.rect, width: 514, right: 514 };
+  for (const [left, expected] of [
+    [500, '367.25px'],
+    [12, '8px'],
+    [1068, `${f.window.innerWidth - panel.rect.width - 8}px`],
+  ] as const) {
+    f.trigger.rect = { ...f.trigger.rect, left, width: 120, right: left + 120 };
+    f.window.dispatchEvent(new Event('resize'));
+    assert.equal(panel.style.left, expected);
+  }
   f.picker.unmount();
 });
 
