@@ -51,6 +51,7 @@ function fixture(workers: WorkerSummary[]) {
     bridge,
     listFonts: async () => [],
     refreshAssets: async () => {},
+    getModuleHealth: () => [],
     refreshQuota: async () => {
       throw new Error('Unexpected quota request');
     },

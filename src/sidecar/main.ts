@@ -1,3 +1,4 @@
+import { detectHostVersion } from '../core/host-version.ts';
 import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -311,6 +312,7 @@ export function startSidecar(
             bundleHash: bundle.bundleHash,
             mode,
             circuitOpen: launcher.circuitOpen(),
+            hostVersion: await readHostVersion(),
             connected: [...targets.values()].some(({ cdp }) => cdp.state === 'ACTIVE'),
           };
         case 'runtime:reloadRenderer': {
@@ -467,6 +469,24 @@ export function startSidecar(
         report('Bundle'),
       ),
     );
+
+    let hostVersionCache:
+      | { port: number | undefined; expires: number; result: ReturnType<typeof detectHostVersion> }
+      | undefined;
+    function readHostVersion() {
+      const endpoint = targets.keys().next().value;
+      const url = endpoint && URL.parse(endpoint);
+      const port = url ? Number(url.port || 80) : undefined;
+      if (
+        hostVersionCache &&
+        hostVersionCache.port === port &&
+        hostVersionCache.expires > Date.now()
+      )
+        return hostVersionCache.result;
+      const result = detectHostVersion(port === undefined ? {} : { port });
+      hostVersionCache = { port, result, expires: Date.now() + 30_000 };
+      return result;
+    }
 
     let loggedRelaunchSkip = false;
     async function poll() {

@@ -1,3 +1,4 @@
+import { UNKNOWN_HOST_VERSION } from '../src/shared/compat.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -107,7 +108,13 @@ test('maintenance RPCs, notices and symlink states validate strictly', () => {
   for (const method of ['runtime:reloadRenderer', 'runtime:restartSidecar']) {
     assert.equal(decodeRequest(JSON.stringify({ id: 1, method, params: {} })), null);
   }
-  const runtime = { version: '0.2.0', mode: 'dev', connected: true, circuitOpen: false };
+  const runtime = {
+    version: '0.2.0',
+    mode: 'dev',
+    connected: true,
+    circuitOpen: false,
+    hostVersion: UNKNOWN_HOST_VERSION,
+  };
   assert.equal(isRpcResult('runtime:status', runtime), false);
   assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 'hash' }), true);
   assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 123 }), false);

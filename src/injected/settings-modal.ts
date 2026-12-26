@@ -1,3 +1,4 @@
+import { UNKNOWN_HOST_VERSION, type HostVersionInfo } from '../shared/compat.ts';
 import { REASONING_EFFORTS, SUBAGENT_PERMISSIONS } from '../shared/subagents.ts';
 import { createSubagentSettings } from './subagent-settings.ts';
 import type { AetherConfig, MascotId } from '../shared/config.ts';
@@ -556,6 +557,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       }
       if (page === 'subagents') subagentSettings.load();
       renderMascotPreview();
+      if (page === 'system') renderCompatibility();
       if (page === 'system' && !systemLoaded) {
         systemLoaded = true;
         void bridge
@@ -1527,6 +1529,40 @@ export function createSettingsModal(doc: Document): RendererModule {
     const runtimeText = element('p', '正在读取运行状态', 'aether-settings-meta');
     const runtime = element('div', '', 'aether-settings-details');
     runtime.append(element('h3', '运行状态'), runtimeText);
+    let hostVersion: HostVersionInfo = UNKNOWN_HOST_VERSION;
+    const compatibility = element('div', '', 'aether-settings-details');
+    const hostText = element('p', '', 'aether-settings-meta');
+    const healthText = element('p', '', 'aether-settings-meta');
+    const healthDetails = element('ul', '', 'aether-settings-meta');
+    compatibility.append(element('h3', '兼容性与模块健康'), hostText, healthText, healthDetails);
+    function renderCompatibility() {
+      const labels = {
+        verified: '已验证',
+        'unverified-newer': '未验证新版（继续运行）',
+        'unsupported-older': '低于建议版本',
+        unknown: '未知',
+      };
+      const { version, compatibility: status, verifiedRange } = hostVersion;
+      const host = `Antigravity ${version ?? '版本未知'} · ${labels[status]} · 已验证范围 ${verifiedRange.min} – ${verifiedRange.max}`;
+      if (hostText.textContent !== host) hostText.textContent = host;
+      const health = context.getModuleHealth();
+      const healthy = health.filter(({ status }) => status === 'healthy').length;
+      const degraded = health.filter(({ status }) => status === 'degraded');
+      const summary =
+        healthy === health.length && healthy > 0
+          ? `全部 ${healthy} 个模块运行正常`
+          : `${healthy} 个正常 · ${degraded.length} 个降级 · ${health.length - healthy - degraded.length} 个停用`;
+      if (healthText.textContent !== summary) healthText.textContent = summary;
+      const details = degraded.map(
+        ({ id, degradedReason }) => `${id} · ${degradedReason ?? '未知模块错误'}`,
+      );
+      if (
+        details.length !== healthDetails.children.length ||
+        details.some((detail, index) => healthDetails.children[index]?.textContent !== detail)
+      )
+        healthDetails.replaceChildren(...details.map((detail) => element('li', detail)));
+      healthDetails.hidden = !details.length;
+    }
     const maintenance = element('div', '', 'aether-settings-details');
     const maintenanceTitle = element('h3');
     const maintenanceText = element('p', '', 'aether-settings-meta');
@@ -1576,7 +1612,10 @@ export function createSettingsModal(doc: Document): RendererModule {
             try {
               const clipboard = doc.defaultView?.navigator.clipboard;
               if (!clipboard) throw new Error('剪贴板不可用');
-              const summary = collectUiDiagnostics(doc, state.config, inertSiblings);
+              const summary = collectUiDiagnostics(doc, state.config, inertSiblings, {
+                hostVersion,
+                moduleHealth: context.getModuleHealth(),
+              });
               await clipboard.writeText(JSON.stringify(summary, null, 2));
               report(`已复制${description}（不含聊天内容与路径）。`, 'success');
             } catch {
@@ -1610,6 +1649,8 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     function renderRuntime(value: RuntimeStatus) {
       if (signal.aborted) return;
+      hostVersion = value.hostVersion;
+      renderCompatibility();
       const connected = value.connected ? 'CDP 已连接' : 'CDP 未连接';
       const circuit = value.circuitOpen ? '自动重启已熔断' : '自动重启未熔断';
       runtimeText.textContent = `版本 ${value.version} · ${connected} · ${circuit}`;
@@ -1675,6 +1716,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     resetGroup.append(element('h3', '默认设置'), resetActions);
     sections.get('system')?.panel.append(
       runtime,
+      compatibility,
       maintenance,
       group(
         toggle(
@@ -2230,6 +2272,10 @@ export function createSettingsModal(doc: Document): RendererModule {
 
     return {
       update({ config, assets, quota, mascots, workers }: RendererState) {
+        if (activePage === 'system')
+          queueMicrotask(() => {
+            if (!signal.aborted && activePage === 'system') renderCompatibility();
+          });
         updateMascotPacks(mascots);
         subagentSettings.setWorkers(workers ?? []);
         for (const sync of updateConfig) sync(config);

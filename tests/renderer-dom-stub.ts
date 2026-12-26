@@ -61,10 +61,14 @@ class DomNode extends EventTarget {
     transform: '',
     height: '',
     orderPriority: '',
-    getPropertyPriority(_name: 'order') {
-      return this.orderPriority;
-    },
+    getPropertyPriority: (name: string): string =>
+      name === 'order' ? this.style.orderPriority : '',
     getPropertyValue: (name: string) => this.styleProperties.get(name) ?? '',
+    removeProperty: (name: string) => {
+      const value = this.styleProperties.get(name) ?? '';
+      this.styleProperties.delete(name);
+      return value;
+    },
     setProperty: (name: string, value: string, priority = '') => {
       this.styleProperties.set(name, value);
       if (name === 'order') {

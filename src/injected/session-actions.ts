@@ -3,6 +3,8 @@ import { isConversationId } from '../shared/telemetry.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import {
   chat,
+  editedMessageText,
+  extractSlashCommands,
   field,
   findActiveConversationId,
   findAssistantResponseAnchors,
@@ -27,6 +29,7 @@ import {
   replaceUserMessageText,
   sessionAnchorAttributes,
   sessionAnchorSelector,
+  userMessageItemPlaceholder,
   type UserMessagePayload,
 } from './selectors.ts';
 import {
@@ -142,6 +145,168 @@ interface Edit {
 function errorMessage(error: unknown) {
   const message = typeof error === 'string' ? error : field(error, 'message');
   return typeof message === 'string' && message ? message : '宿主操作失败';
+}
+
+const composerInput = "textarea, [contenteditable='true']";
+const composerSend = [
+  "[data-testid='send-button']",
+  "[data-testid='send-message-button']",
+  "[data-testid='composer-send-button']",
+  "[data-testid='send-message']",
+  "[data-testid='input-send-button']",
+  "button[type='submit']",
+  "button[aria-label='Send']",
+  "button[aria-label='Send message']",
+  "button[aria-label='发送']",
+  "button[title='Send']",
+  "button[title='发送']",
+].join(', ');
+const unavailableComposer = "[data-aether-ui], [hidden], [inert], [aria-hidden='true']";
+
+function readComposer(doc: Document) {
+  const root = [
+    ...doc.querySelectorAll(
+      `${chat.composer}, textarea[aria-label="Message input"], [contenteditable="true"][aria-label="Message input"]`,
+    ),
+  ].find((candidate) => !candidate.closest(unavailableComposer));
+  if (!root) return;
+  const input = (
+    root.matches(composerInput) ? root : root.querySelector(composerInput)
+  ) as HTMLElement | null;
+  if (!input || input.closest(unavailableComposer)) return;
+  const shell = root.closest(
+    "form, .surface-composer, [data-testid='composer-container'], [data-testid='composer-card']",
+  );
+  const send = (root.querySelector(composerSend) ??
+    shell?.querySelector(composerSend) ??
+    root.parentElement?.querySelector(composerSend)) as HTMLElement | null | undefined;
+  return { root, input, send, shell };
+}
+
+function textareaInput(input: HTMLElement): input is HTMLTextAreaElement {
+  return input.tagName === 'TEXTAREA';
+}
+
+function composerValue(input: HTMLElement) {
+  return textareaInput(input) ? input.value : (input.innerText ?? input.textContent ?? '');
+}
+
+function writeComposer(input: HTMLElement, text: string) {
+  const doc = input.ownerDocument;
+  const win = doc.defaultView;
+  input.focus();
+  if (textareaInput(input)) {
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+    if (setter) setter.call(input, text);
+    else input.value = text;
+  } else {
+    const selection = doc.getSelection?.();
+    if (selection && doc.execCommand) {
+      selection.selectAllChildren(input);
+      if (doc.execCommand('insertText', false, text)) return;
+    }
+    // Lexical needs its model updated by the browser edit or its beforeinput handler.
+    if (input.hasAttribute('data-lexical-editor')) {
+      if (win?.InputEvent)
+        input.dispatchEvent(
+          new win.InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'insertText',
+            data: text,
+          }),
+        );
+      return;
+    }
+    input.textContent = text;
+  }
+  const Input = win?.InputEvent;
+  input.dispatchEvent(
+    Input
+      ? new Input('input', { bubbles: true, inputType: 'insertText', data: text })
+      : new Event('input', { bubbles: true }),
+  );
+}
+
+async function waitForComposer<T>(check: () => T | undefined) {
+  const deadline = Date.now() + 1000;
+  do {
+    const result = check();
+    if (result !== undefined) return result;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  } while (Date.now() < deadline);
+}
+
+async function submitThroughComposer(
+  doc: Document,
+  text: string,
+  active: () => boolean,
+  submit?: () => unknown,
+) {
+  const composer = await waitForComposer(() => {
+    if (!active()) throw new Error('会话已切换，已保留修改。');
+    const found = readComposer(doc);
+    if (!found || found.input.matches(":disabled, [readonly], [aria-disabled='true']")) return;
+    return found;
+  });
+  if (!composer) throw new Error('宿主输入框不可用，已保留修改。');
+  const { input } = composer;
+  if (
+    composerValue(input).trim() ||
+    (composer.shell ?? composer.root).querySelector(
+      "[data-attachment-id], [data-testid='attachment-chip'], [data-testid='composer-attachment']",
+    )
+  )
+    throw new Error('宿主输入框已有草稿，请先处理后重试。');
+  writeComposer(input, text);
+  const ready = await waitForComposer(() => {
+    if (!active()) throw new Error('会话已切换，已保留修改。');
+    const current = readComposer(doc);
+    if (!current || composerValue(current.input).trim() !== text.trim()) return;
+    if (submit) return current;
+    if (
+      current.send &&
+      !current.send.closest(unavailableComposer) &&
+      !current.send.matches(":disabled, [aria-disabled='true']")
+    )
+      return current;
+  });
+  if (!ready) throw new Error('宿主未接受编辑内容，已保留修改。');
+  if (submit) await submit();
+  else ready.send?.click();
+  const sent = await waitForComposer(() => {
+    if (!active()) throw new Error('会话已切换，已保留修改。');
+    if (isConversationStreaming(doc)) return true;
+    const current = readComposer(doc);
+    if (current && !composerValue(current.input).trim()) return true;
+  });
+  if (!sent) throw new Error('无法确认宿主已发送，请检查输入框与会话。');
+}
+
+async function parseNewCommandItems(
+  services: ReturnType<typeof findHostSessionServices>,
+  text: string,
+  commands: string[],
+) {
+  if (services.parseCommandItems) {
+    const parsed = await Promise.resolve()
+      .then(() => services.parseCommandItems?.(text))
+      .catch(() => undefined);
+    const items = field(parsed, 'items') ?? field(parsed, 'userInputItems') ?? parsed;
+    if (Array.isArray(items)) {
+      const matches = items.filter((item) => {
+        const placeholder = userMessageItemPlaceholder(item);
+        return placeholder !== undefined && commands.includes(placeholder);
+      });
+      if (
+        commands.every((command) =>
+          matches.some((item) => userMessageItemPlaceholder(item) === command),
+        )
+      )
+        return matches;
+    }
+  }
+  return services.commandItems?.(commands);
 }
 
 function injected(node: Node) {
@@ -750,7 +915,8 @@ export function createSessionActions(doc: Document): RendererModule & {
     if (!current || !editEnabled() || editing || branching) return;
     const { conversationId, payload, source } = current;
     const text = current.field.value;
-    if (!text.trim() && !hasUserMessageAttachments(payload)) {
+    const items = replaceUserMessageText(payload.items, text);
+    if (!text.trim() && !hasUserMessageAttachments({ ...payload, items })) {
       current.error.setMessage('请输入消息内容或保留附件。');
       current.field.setAttribute('aria-invalid', 'true');
       current.field.focus();
@@ -769,8 +935,14 @@ export function createSessionActions(doc: Document): RendererModule & {
       toast('该消息已不在当前会话中。', 'edit', 'error');
       return;
     }
-    const { revertToIndex, sendMessage } = findHostSessionServices(doc);
-    if (!sendMessage || (source && !revertToIndex)) {
+    const services = findHostSessionServices(doc);
+    const { revertToIndex, sendMessage } = services;
+    const plainText = editedMessageText(payload.items, text);
+    const originalCommands = extractSlashCommands(payload.text);
+    const commands = extractSlashCommands(plainText).filter(
+      (command) => !originalCommands.includes(command),
+    );
+    if ((source && !revertToIndex) || (!sendMessage && !commands.length)) {
       current.error.setMessage('当前窗口未提供消息撤回或发送服务。');
       return;
     }
@@ -784,18 +956,39 @@ export function createSessionActions(doc: Document): RendererModule & {
     let reverted = current.recovery;
     const draft = { conversationId, payload, text };
     try {
+      const parsed =
+        commands.length && sendMessage
+          ? await parseNewCommandItems(services, plainText, commands).catch(() => undefined)
+          : undefined;
+      const useComposer = commands.length > 0 && !parsed;
+      if (
+        useComposer &&
+        (hasUserMessageAttachments({ ...payload, items }) || payload.commentOverrides)
+      )
+        throw new Error('当前宿主无法在保留原有附件或结构化条目的同时解析新命令。');
+      const active = () =>
+        editEnabled() &&
+        version === editVersion &&
+        findActiveConversationId(doc) === conversationId;
+      if (!active() || (source && !source.anchor.isConnected))
+        throw new Error('会话或消息已切换，已保留修改。');
       if (source) {
         await revertToIndex?.(conversationId, source.stepIndex - 1, { conversationOnly: true });
         reverted = true;
       }
-      await sendMessage({
-        type: 1,
-        cascadeId: conversationId,
-        items: replaceUserMessageText(payload.items, text),
-        media: payload.media,
-        resend: 'edit',
-        commentOverrides: payload.commentOverrides,
-      });
+      if (!active()) throw new Error('会话已切换，已保留修改。');
+      if (useComposer) {
+        await submitThroughComposer(doc, text, active, findHostSessionServices(doc).submitComposer);
+      } else {
+        await sendMessage?.({
+          type: 1,
+          cascadeId: conversationId,
+          items: parsed ? replaceUserMessageText([...payload.items, ...parsed], text) : items,
+          media: payload.media,
+          resend: 'edit',
+          commentOverrides: payload.commentOverrides,
+        });
+      }
       drafts.delete(conversationId);
       if (editor === current) closeEditor();
       if (editEnabled() && version === editVersion) toast('已重发消息。', 'edit', 'success');
