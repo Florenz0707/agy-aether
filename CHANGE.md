@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 文档
+
+- 新增 [docs/m7-plan.md](docs/m7-plan.md)（M7 详细执行计划），拆解 M7.1–M7.5 五个独立切片（重发消息触发 Skill 与侧栏无限滚动修复/宿主容错兼容矩阵、草稿跨刷新/重启防丢、长代码块吸顶折叠/行内 Diff 降噪/多行用户消息展开、单请求掉缓存与压缩标记/输入框 Git 分支栏、GitHub Releases 应用内分发与更新），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
+
 ---
 
 ## [v0.4.0] - 2026-12-25
