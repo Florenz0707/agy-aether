@@ -78,6 +78,7 @@
   - [docs/m4-plan.md](docs/m4-plan.md) — M4 详细执行计划与子切片验收矩阵
   - [docs/m5-plan.md](docs/m5-plan.md) — M5 详细执行计划与子切片验收矩阵（热重载、遥测与自定义、聊天增强、模型选择器、平滑光标、桌宠 2.0）
   - [docs/m6-plan.md](docs/m6-plan.md) — M6 详细执行计划与子切片验收矩阵（右键与光标修复、子智能体进度与隔离、紧凑双排仪表盘、设置与 Release 收口）
+  - [docs/m7-plan.md](docs/m7-plan.md) — M7 详细执行计划与子切片验收矩阵（重发 Skill 修复、宿主容错、草稿防丢、对话阅读升级、掉缓存/压缩标记、Git 分支栏与应用内更新）
 
 ### 4.2 `CHANGE.md` 与版本号自动确定规范
 
