@@ -1,7 +1,13 @@
+import {
+  UNKNOWN_HOST_VERSION,
+  type HostVersionInfo,
+  type ModuleHealthEntry,
+} from '../shared/compat.ts';
 import type { AetherConfig } from '../shared/config.ts';
 import type { OpenFileInput, WorkspaceEditor } from '../shared/protocol.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import { getModelPickerDiagnostics } from './model-picker.ts';
+import { getPartitionsDiagnostics } from './partitions-ui.ts';
 import {
   chat,
   field,
@@ -880,6 +886,7 @@ export function collectUiDiagnostics(
   doc: Document,
   config: AetherConfig,
   ignoredInertRoots?: ReadonlySet<Element>,
+  compatibility?: { hostVersion: HostVersionInfo; moduleHealth: readonly ModuleHealthEntry[] },
 ) {
   const { homeGlow, convGlow, ambientIntensity, homeRipple, convRipple } = config.effects;
   const surface = probe(() => findEffectSurface(doc, ignoredInertRoots));
@@ -893,6 +900,8 @@ export function collectUiDiagnostics(
   const opacity = glow?.style.opacity ? Number(glow.style.opacity) : undefined;
   const frames = [...accessibleFrames(doc)];
   return {
+    hostVersion: compatibility?.hostVersion ?? UNKNOWN_HOST_VERSION,
+    moduleHealth: compatibility?.moduleHealth ?? [],
     flags: {
       enabled: config.enabled,
       fileContextMenu: config.workflow.fileContextMenu,
@@ -926,6 +935,7 @@ export function collectUiDiagnostics(
     },
     iframes: { total: frames.length, sameOrigin: frames.filter((frame) => frame.doc).length },
     modelPicker: getModelPickerDiagnostics(doc),
+    sidebarPartitions: getPartitionsDiagnostics(doc),
     recentContextEvents: structuredClone(contextEvents.get(doc) ?? []),
   };
 }

@@ -7,6 +7,8 @@ import {
   findActiveConversationId,
   findSidebarProjectContainer,
   findSidebarProjectItems,
+  findSidebarVirtualList,
+  isSidebarVirtualRow,
   getSidebarConversationProjectKeys,
   getSidebarProjectKeys,
   sessionAnchorAttributes,
@@ -18,7 +20,7 @@ import { AETHER_UI_CSS, createButton } from './ui-kit.ts';
 
 const own = '[data-aether-ui]';
 const limitHidden = 'data-aether-limit-hidden';
-const indexRow = '[data-index]';
+const flowItem = '[data-aether-flow-item]';
 const hostButton = "button, [role='button']";
 const selected =
   "[data-selected='true'], [aria-current='page'], [aria-current='true'], [aria-selected='true']";
@@ -71,15 +73,16 @@ function controlKind(button: Element) {
 }
 
 function listProjects(container: Element) {
-  const projects = findSidebarProjectItems(container)
-    .filter((header) => !header.closest(own))
-    .map((header): Project => ({
-      keys: getSidebarProjectKeys(header),
-      header,
-      rows: [],
-      controls: [],
-      indexBlock: header.closest(indexRow),
-    }));
+  const headers = findSidebarProjectItems(container);
+  const virtualList = findSidebarVirtualList(container, headers);
+  const projects = headers.map((header): Project => ({
+    keys: getSidebarProjectKeys(header),
+    header,
+    rows: [],
+    controls: [],
+    indexBlock:
+      (virtualList && [...virtualList.children].find((row) => row.contains(header))) || null,
+  }));
   const byHeader = new Map(projects.map((project) => [project.header, project]));
   const byBlock = new Map(
     projects.flatMap((project) =>
@@ -135,7 +138,14 @@ function listProjects(container: Element) {
     const owner = ownerOf(button);
     if (owner && !owner.indexBlock?.contains(button)) owner.controls.push(button);
   }
-  return projects;
+  return { projects, virtualList };
+}
+
+function inVirtualRow(element: Element, sidebar: Element | null) {
+  for (let row: Element | null = element; row && row !== sidebar; row = row.parentElement) {
+    if (isSidebarVirtualRow(row)) return true;
+  }
+  return false;
 }
 
 function rowLink(row: Element) {
@@ -204,7 +214,8 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     }
     hiddenRows.clear();
     for (const row of next) {
-      if (!row.hasAttribute(limitHidden)) row.setAttribute(limitHidden, '');
+      const value = row.closest(flowItem) ? 'flow' : '';
+      if (row.getAttribute(limitHidden) !== value) row.setAttribute(limitHidden, value);
       hiddenRows.add(row);
     }
   }
@@ -216,13 +227,7 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     toggles.delete(key);
   }
 
-  function updateToggle(
-    key: string,
-    anchor: Element,
-    expanded: boolean,
-    remaining: number,
-    indexed: boolean,
-  ) {
+  function updateToggle(key: string, anchor: Element, expanded: boolean, remaining: number) {
     const parent = anchor.parentElement;
     if (!parent) return;
     let toggle = toggles.get(key);
@@ -253,21 +258,29 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     if (button.getAttribute('aria-expanded') !== String(expanded))
       button.setAttribute('aria-expanded', String(expanded));
 
-    // In a virtual list, keep the control inside a host row so its position follows the project.
-    if (indexed && anchor.closest(indexRow) !== anchor) {
-      if (button.parentNode !== parent) parent.append(button);
-    } else if (anchor.nextSibling !== button) {
-      parent.insertBefore(button, anchor.nextSibling);
-    }
+    if (anchor.matches(flowItem)) {
+      if (button.parentElement !== anchor) anchor.append(button);
+    } else if (anchor.nextSibling !== button) parent.insertBefore(button, anchor.nextSibling);
   }
 
   function syncSidebar() {
     sidebar = findSidebarProjectContainer(doc);
-    const projects = sidebar ? listProjects(sidebar) : [];
+    const { projects, virtualList } = sidebar
+      ? listProjects(sidebar)
+      : { projects: [], virtualList: null };
     const nextHidden = new Set<Element>();
     const nextToggles = new Set<string>();
     const nextControls = new Map<HTMLElement, string>();
     const expand: { key: string; button: HTMLElement }[] = [];
+    function canLimit(row: Element) {
+      return row.closest(flowItem) || (!virtualList?.contains(row) && !inVirtualRow(row, sidebar));
+    }
+    function canAnchor(row: Element) {
+      return (
+        !row.parentElement?.matches(hostButton) &&
+        !(row.matches(flowItem) && row.matches(`${hostButton}, a[href]`))
+      );
+    }
     for (const project of projects) {
       const key = project.keys[0];
       if (!key) continue;
@@ -286,29 +299,26 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
         continue;
       }
 
-      const rows = project.rows.filter((row) => !row.closest("[hidden], [aria-hidden='true']"));
+      const rows = project.rows.filter(
+        (row) => canLimit(row) && !row.closest("[hidden], [aria-hidden='true']"),
+      );
       const remaining = rows.length - limit;
       if (limit <= 0 || remaining <= 0) continue;
       const expanded = override === 'expanded';
+      const anchor =
+        project.controls.findLast((control) => canLimit(control) && canAnchor(control)) ??
+        (project.indexBlock && !expanded ? rows.slice(0, limit) : rows).findLast(canAnchor);
+      if (!anchor) continue;
       if (!expanded) {
         for (const row of rows.slice(limit)) {
-          const block = project.indexBlock && row.closest(indexRow);
-          // A grouped virtual list lays out the indexed blocks in normal flow.
+          const block = row.closest(flowItem);
           nextHidden.add(
-            block?.hasAttribute('data-aether-flow-item') &&
-              block.querySelectorAll(sidebarConversationRows).length === 1
-              ? block
-              : row,
+            block?.querySelectorAll(sidebarConversationRows).length === 1 ? block : row,
           );
         }
       }
-      const anchor =
-        project.controls.at(-1) ??
-        (project.indexBlock && !expanded ? rows[limit - 1] : rows.at(-1));
-      if (anchor && anchor.parentElement && !anchor.parentElement.matches(hostButton)) {
-        nextToggles.add(key);
-        updateToggle(key, anchor, expanded, remaining, !!project.indexBlock);
-      }
+      nextToggles.add(key);
+      updateToggle(key, anchor, expanded, remaining);
     }
     setHidden(nextHidden);
     for (const key of toggles.keys()) {
@@ -358,7 +368,10 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
       style = doc.createElement('style');
       style.setAttribute('data-aether-ui', 'sidebar-enhancements-style');
       style.textContent = `${AETHER_UI_CSS}
-        [${limitHidden}] { display: none !important; }
+        [${limitHidden}=''],
+        [data-aether-partition-flow] [${limitHidden}='flow']:is(${flowItem}, ${flowItem} *) {
+          display: none !important;
+        }
         [data-aether-ui="project-limit-toggle"] { display: flex; min-block-size: 20px; margin-inline-start: 8px; }
       `;
       (doc.head ?? doc.documentElement).append(style);

@@ -986,7 +986,92 @@ export interface UserMessagePayload {
   commentOverrides: unknown;
 }
 
+function isCommandKind(value: unknown) {
+  return (
+    typeof value === 'string' &&
+    /^(?:(?:userInput)?(?:skill|workflow|slashCommand|command|mention)(?:Item|Reference|Invocation)?)$/i.test(
+      value.replaceAll(/[-_]/g, ''),
+    )
+  );
+}
+
+export function userMessageItemPlaceholder(item: unknown): string | undefined {
+  const content = field(item, 'chunk') ?? field(item, 'content');
+  const kind = field(content, 'case') ?? field(item, 'type') ?? field(item, 'case');
+  const named = ['skill', 'workflow', 'slashCommand', 'command', 'mention'].find(
+    (key) => field(item, key) !== undefined || field(content, key) !== undefined,
+  );
+  if (!named && !isCommandKind(kind)) return;
+  const value =
+    (named && (field(item, named) ?? field(content, named))) ||
+    field(content, 'value') ||
+    field(item, 'value') ||
+    item;
+  const nested = ['skill', 'workflow', 'slashCommand', 'command', 'mention']
+    .map((key) => field(value, key))
+    .find((entry) => entry !== undefined);
+  const name = [nested, value, item]
+    .flatMap((source) => [
+      source,
+      ...['name', 'commandName', 'skillName', 'workflowName', 'displayName', 'label', 'id'].map(
+        (key) => field(source, key),
+      ),
+    ])
+    .find(
+      (entry): entry is string =>
+        typeof entry === 'string' && /^[/@]?[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(entry),
+    );
+  if (!name) return;
+  const prefix =
+    name.startsWith('/') || name.startsWith('@')
+      ? name[0]
+      : /mention/i.test(String(named ?? kind))
+        ? '@'
+        : '/';
+  return prefix + name.replace(/^[/@]/, '');
+}
+
+function messageTokens(text: string) {
+  return [
+    ...text.matchAll(/(?<!\S)([/@][\p{L}\p{N}][\p{L}\p{N}_-]*)(?=$|[\s,!?;:)\]}，。！？；：）])/gu),
+  ].map((match) => ({ value: match[0], index: match.index }));
+}
+
+export function extractSlashCommands(text: string): string[] {
+  return [
+    ...new Set(
+      messageTokens(text)
+        .map(({ value }) => value)
+        .filter((token) => token.startsWith('/')),
+    ),
+  ];
+}
+
+function removeMessageTokens(text: string, indices: ReadonlySet<number>) {
+  for (const { value, index } of messageTokens(text).reverse()) {
+    if (!indices.has(index)) continue;
+    const end = index + value.length;
+    const after = /[^\S\r\n]/.test(text.charAt(end)) ? end + 1 : end;
+    const before = after === end && /[^\S\r\n]/.test(text.charAt(index - 1)) ? index - 1 : index;
+    text = text.slice(0, before) + text.slice(after);
+  }
+  return text;
+}
+
+export function editedMessageText(items: readonly unknown[], text: string): string {
+  const indices = new Set<number>();
+  const tokens = messageTokens(text);
+  for (const item of items) {
+    const placeholder = userMessageItemPlaceholder(item);
+    if (!placeholder) continue;
+    const token = tokens.find(({ value, index }) => value === placeholder && !indices.has(index));
+    if (token) indices.add(token.index);
+  }
+  return removeMessageTokens(text, indices);
+}
+
 function textItem(item: unknown): string | undefined {
+  if (userMessageItemPlaceholder(item)) return;
   if (typeof item === 'string') return item;
   const text = field(item, 'text') ?? field(item, 'value');
   const type = field(item, 'type');
@@ -1002,10 +1087,20 @@ export function hasUserMessageAttachments({ items, media }: UserMessagePayload) 
 }
 
 export function replaceUserMessageText(items: readonly unknown[], text: string): unknown[] {
+  const tokens = messageTokens(text).map(({ value }) => value);
+  const retained = items.filter((item) => {
+    const placeholder = userMessageItemPlaceholder(item);
+    if (!placeholder) return true;
+    const index = tokens.indexOf(placeholder);
+    if (index === -1) return false;
+    tokens.splice(index, 1);
+    return true;
+  });
+  text = editedMessageText(retained, text);
   let replaced = false;
-  const next = items.flatMap((item) => {
+  const next = retained.flatMap((item) => {
     if (textItem(item) === undefined) return [item];
-    if (replaced) return [];
+    if (replaced || !text.trim()) return [];
     replaced = true;
     if (typeof item === 'string') return [text];
     if (isRecord(item)) {
@@ -1039,8 +1134,14 @@ export function readUserMessagePayload(node: Element, content: Element): UserMes
         field(candidate, 'userResponse') ??
         field(candidate, 'text') ??
         field(candidate, 'userInput');
-      if (Array.isArray(input)) items ??= input;
-      if (Array.isArray(attachments)) media ??= attachments;
+      if (
+        Array.isArray(input) &&
+        (!items?.length ||
+          (!items.some((item) => textItem(item) === undefined) &&
+            input.some((item) => textItem(item) === undefined)))
+      )
+        items = input;
+      if (Array.isArray(attachments) && !media?.length) media = attachments;
       if (typeof originalText === 'string') text ??= originalText;
       if (commentOverrides === undefined) commentOverrides = field(candidate, 'commentOverrides');
       if (stepComments === undefined) {
@@ -1058,8 +1159,19 @@ export function readUserMessagePayload(node: Element, content: Element): UserMes
     }
   }
   const itemText = items?.map(textItem).filter((part) => part !== undefined);
+  let editText = text ?? (itemText?.length ? itemText.join('') : (content.textContent ?? ''));
+  const existing = messageTokens(editText).map(({ value }) => value);
+  const prefix: string[] = [];
+  for (const item of items ?? []) {
+    const placeholder = userMessageItemPlaceholder(item);
+    if (!placeholder) continue;
+    const index = existing.indexOf(placeholder);
+    if (index === -1) prefix.push(placeholder);
+    else existing.splice(index, 1);
+  }
+  if (prefix.length) editText = [...prefix, editText].filter(Boolean).join(' ');
   return {
-    text: text ?? (itemText?.length ? itemText.join('') : (content.textContent ?? '')),
+    text: editText,
     items: items ?? [],
     media: media ?? [],
     commentOverrides: commentOverrides === undefined ? stepComments : commentOverrides,
@@ -1091,6 +1203,48 @@ function tanStackNavigation(router: unknown): ConversationNavigation | undefined
   }
 }
 
+function hostCommandRegistry(owner: unknown) {
+  const lookup = hostMethod(owner, ['getSlashCommand', 'getSkill', 'resolveSlashCommand']);
+  const construct = hostMethod(owner, ['createSlashCommandItem', 'createSkillItem']);
+  const registry =
+    field(owner, 'slashCommands') ??
+    field(owner, 'skills') ??
+    field(owner, 'commands') ??
+    field(owner, 'slashCommandRegistry') ??
+    field(owner, 'skillRegistry') ??
+    (Array.isArray(owner) || owner instanceof Map ? owner : undefined);
+  if (!lookup && !registry && !construct) return;
+  return async (commands: readonly string[]) => {
+    const items: unknown[] = [];
+    for (const command of commands) {
+      const name = command.slice(1);
+      const entry = lookup
+        ? await lookup(name)
+        : registry instanceof Map
+          ? (registry.get(name) ?? registry.get(command))
+          : Array.isArray(registry)
+            ? registry.find((item) => {
+                const label = field(item, 'name') ?? field(item, 'command') ?? field(item, 'id');
+                return (
+                  label === name ||
+                  label === command ||
+                  userMessageItemPlaceholder(item) === command
+                );
+              })
+            : (field(registry, name) ?? field(registry, command));
+      const create = hostMethod(entry, ['createItem', 'toUserInputItem']);
+      const item = create
+        ? await create()
+        : construct
+          ? await construct(name, entry)
+          : (field(entry, 'userInputItem') ?? field(entry, 'item') ?? entry);
+      if (userMessageItemPlaceholder(item) !== command) return;
+      items.push(item);
+    }
+    return items;
+  };
+}
+
 export function findHostSessionServices(root: Document) {
   const services: {
     forkConversation?: HostMethod;
@@ -1100,6 +1254,9 @@ export function findHostSessionServices(root: Document) {
     getConversationTitle?: HostMethod;
     revertToIndex?: HostMethod;
     sendMessage?: HostMethod;
+    parseCommandItems?: HostMethod;
+    commandItems?: ReturnType<typeof hostCommandRegistry>;
+    submitComposer?: HostMethod;
     navigate?: ConversationNavigation;
     title?: string;
   } = {};
@@ -1143,6 +1300,29 @@ export function findHostSessionServices(root: Document) {
             return field(field(metadata, 'annotations'), 'title') ?? field(metadata, 'title');
           });
         }
+        const composer = field(context, 'composer') ?? field(context, 'composerService');
+        for (const owner of [
+          context,
+          composer,
+          field(context, 'slashCommandService'),
+          field(context, 'skillService'),
+        ]) {
+          capture(
+            'parseCommandItems',
+            hostMethod(owner, ['parseSlashCommands', 'parseUserInputItems', 'parseComposerInput']),
+          );
+          capture(
+            'commandItems',
+            hostCommandRegistry(owner) ??
+              hostCommandRegistry(
+                field(owner, 'slashCommandRegistry') ?? field(owner, 'skillRegistry'),
+              ),
+          );
+        }
+        capture(
+          'submitComposer',
+          hostMethod(composer ?? context, ['submitComposer', 'submitUserInput']),
+        );
         capture('revertToIndex', hostMethod(steps, ['revertToIndex']));
         capture(
           'sendMessage',
@@ -1180,7 +1360,8 @@ export function findHostSessionServices(root: Document) {
       services.renameConversation &&
       services.title &&
       services.startCascade &&
-      services.deleteCascadeTrajectory
+      services.deleteCascadeTrajectory &&
+      (services.parseCommandItems || services.commandItems)
       ? true
       : undefined;
   });
@@ -1282,6 +1463,7 @@ export const sidebarProjectAttributes = [
   'data-sidebar-section-drop-id',
   'data-project-label',
   'data-index',
+  'data-conversation-id',
   ...projectIdentityAttributes,
 ];
 
@@ -1306,12 +1488,161 @@ export function findSidebarProjectContainer(root: Document): Element | null {
   );
 }
 
+export function isSidebarVirtualRow(row: Element) {
+  if (row.hasAttribute('data-index')) return true;
+  const style = (row as HTMLElement).style;
+  const parent = row.parentElement;
+  if (!style || !parent) return false;
+  const size = (parent as HTMLElement).style.height;
+  if (!size || size === 'auto') return false;
+  const position =
+    style.position || row.ownerDocument.defaultView?.getComputedStyle?.(row).position;
+  return position === 'absolute' && /translate(?:Y|3d)\(/.test(style.transform || '');
+}
+
+export function findSidebarVirtualList(container: Element, projects: readonly Element[] = []) {
+  for (const project of projects) {
+    for (let row: Element | null = project; row && row !== container; row = row.parentElement) {
+      if (isSidebarVirtualRow(row)) return row.parentElement;
+    }
+  }
+  const indexed = [...container.querySelectorAll('[data-index], [style*="translate"]')].find(
+    (row) => !row.closest('[data-aether-ui]') && isSidebarVirtualRow(row),
+  );
+  return indexed?.parentElement ?? null;
+}
+
+type SidebarScrollAdjustment = (
+  item: unknown,
+  delta: number,
+  virtualizer: SidebarVirtualizer,
+) => boolean;
+
+export interface SidebarVirtualizerOptions {
+  count: number;
+  getScrollElement?: () => Element | null;
+  shouldAdjustScrollPositionOnItemSizeChange?: SidebarScrollAdjustment | undefined;
+  overscan?: number | undefined;
+  rangeExtractor?:
+    | ((range: {
+        startIndex: number;
+        endIndex: number;
+        overscan: number;
+        count: number;
+      }) => number[])
+    | undefined;
+  onChange?: (virtualizer: SidebarVirtualizer, sync: boolean) => void;
+}
+
+export interface SidebarVirtualizer {
+  options: SidebarVirtualizerOptions;
+  setOptions(options: SidebarVirtualizerOptions): void;
+  getVirtualItems(): readonly unknown[];
+  measure?(): void;
+  shouldAdjustScrollPositionOnItemSizeChange?: SidebarScrollAdjustment | undefined;
+}
+
+export function findSidebarVirtualizer(
+  list: Element,
+  container: Element,
+  stats?: { maxHooksSeen: number },
+) {
+  let unattached: SidebarVirtualizer | undefined;
+  const visited = new Set<unknown>();
+
+  function ownsList(scrollElement: unknown) {
+    if (scrollElement === container) return true;
+    try {
+      const contains = field(scrollElement, 'contains');
+      return typeof contains === 'function' && contains.call(scrollElement, list) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function inspect(candidate: unknown) {
+    if (
+      !isRecord(candidate) ||
+      typeof candidate.getVirtualItems !== 'function' ||
+      typeof candidate.getTotalSize !== 'function' ||
+      typeof candidate.setOptions !== 'function' ||
+      !isRecord(candidate.options) ||
+      typeof candidate.options.count !== 'number'
+    )
+      return;
+    const virtualizer = candidate as unknown as SidebarVirtualizer;
+    if (ownsList(candidate.scrollElement)) return virtualizer;
+    const { getScrollElement } = candidate.options;
+    try {
+      const configured =
+        typeof getScrollElement === 'function' ? getScrollElement.call(candidate.options) : null;
+      if (ownsList(configured)) return virtualizer;
+      if (configured == null && candidate.scrollElement == null) unattached ??= virtualizer;
+    } catch {
+      // Refs can be unavailable while the host is mounting.
+    }
+  }
+
+  function inspectState(state: unknown) {
+    const instance =
+      inspect(state) ??
+      inspect(field(state, 'current')) ??
+      inspect(Array.isArray(state) && state[0]);
+    if (instance) return instance;
+    if (isRecord(state)) {
+      for (const value of Object.values(state)) {
+        const instance = inspect(value);
+        if (instance) return instance;
+      }
+    }
+  }
+
+  function inspectFiber(fiber: Record<string, unknown>) {
+    if (visited.has(fiber)) return;
+    visited.add(fiber);
+    const instance = inspectState(fiber.memoizedProps);
+    if (instance) return instance;
+    for (
+      let hook = fiber.memoizedState, index = 0;
+      isRecord(hook) && index < 300;
+      hook = hook.next, index++
+    ) {
+      if (stats) stats.maxHooksSeen = Math.max(stats.maxHooksSeen, index + 1);
+      const instance = inspectState(hook.memoizedState);
+      if (instance) return instance;
+    }
+    return inspectState(fiber.memoizedState);
+  }
+
+  for (const element of new Set([list, list.firstElementChild, list.parentElement, container])) {
+    for (
+      let fiber = reactFiber(element, '__reactFiber$'), depth = 0;
+      isRecord(fiber) && depth < 80 && !visited.has(fiber);
+      fiber = fiber.return, depth++
+    ) {
+      const instance = inspectFiber(fiber);
+      if (instance) return instance;
+    }
+  }
+  const queue = [field(reactFiber(container, '__reactFiber$'), 'child')];
+  for (let index = 0; index < queue.length && index < 120; index++) {
+    const fiber = queue[index];
+    if (!isRecord(fiber)) continue;
+    const instance = inspectFiber(fiber);
+    if (instance) return instance;
+    if (fiber.child) queue.push(fiber.child);
+    if (fiber.sibling) queue.push(fiber.sibling);
+  }
+  return unattached;
+}
+
 export function findSidebarProjectItems(container: Element): Element[] {
   const explicitSelector = `${projectItemSelector}, ${projectIdentitySelector}`;
   const items = Array.from(
     container.querySelectorAll(`${explicitSelector}, ${projectLinkSelector}`),
   ).filter((item) => {
     if (
+      item.closest('[data-aether-ui]') ||
       item.closest(`${sidebarConversationRows}, ${sidebarSectionHeaders}`) ||
       item.querySelector(sidebarSectionHeaders)
     )

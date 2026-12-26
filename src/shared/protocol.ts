@@ -1,3 +1,4 @@
+import { evaluateHostCompatibility, VERIFIED_HOST_RANGE, type HostVersionInfo } from './compat.ts';
 import {
   isApiKey,
   isWorkerProgressEvent,
@@ -66,6 +67,7 @@ export interface RuntimeStatus {
   connected: boolean;
   circuitOpen: boolean;
   mode: 'dev' | 'installed';
+  hostVersion: HostVersionInfo;
 }
 
 export interface BranchTurnInfo {
@@ -714,6 +716,29 @@ function isAsset<T>(value: unknown, validateContent: (entry: unknown) => entry i
 
 const isCss = (value: unknown): value is Assets['customCss'] => isAsset(value, isString);
 const isI18n = (value: unknown): value is Assets['customI18n'] => isAsset(value, isDictionary);
+export function isHostVersionInfo(value: unknown): value is HostVersionInfo {
+  if (
+    !fields<HostVersionInfo>(value, {
+      version: (entry) => entry === null || isString(entry),
+      source: (entry) => entry === 'plist' || entry === 'cdp' || entry === 'unknown',
+      compatibility: isString,
+      verifiedRange: (entry) =>
+        fields<HostVersionInfo['verifiedRange']>(entry, {
+          min: (range) => range === VERIFIED_HOST_RANGE.min,
+          max: (range) => range === VERIFIED_HOST_RANGE.max,
+        }),
+    })
+  )
+    return false;
+  const { version, source, compatibility } = value;
+  return (
+    compatibility === evaluateHostCompatibility(version) &&
+    (version === null
+      ? source === 'unknown'
+      : compatibility !== 'unknown' && (source === 'plist' || source === 'cdp'))
+  );
+}
+
 const isLauncher = (value: unknown): value is LauncherStatus =>
   fields<LauncherStatus>(value, { supported: isBoolean, path: isString, installed: isBoolean });
 
@@ -736,6 +761,7 @@ const resultChecks = {
       connected: isBoolean,
       circuitOpen: isBoolean,
       mode: (entry) => entry === 'dev' || entry === 'installed',
+      hostVersion: isHostVersionInfo,
     }),
   'runtime:reloadRenderer': (value) =>
     fields<RpcResults['runtime:reloadRenderer']>(value, {

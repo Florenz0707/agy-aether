@@ -153,6 +153,7 @@ function fixture() {
         bridge,
         listFonts: async () => [],
         refreshAssets: async () => {},
+        getModuleHealth: () => [],
         refreshQuota: async () => {
           quotaRefreshes++;
           return EMPTY_QUOTA;

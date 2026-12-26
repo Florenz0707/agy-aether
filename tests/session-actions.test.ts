@@ -128,6 +128,7 @@ function fixture(t: TestContext, { toolbar: hasToolbar = true, platform = 'MacIn
     bridge,
     listFonts: async () => [],
     refreshAssets: async () => {},
+    getModuleHealth: () => [],
     refreshQuota: async () => EMPTY_QUOTA,
   });
   t.after(() => {
@@ -366,6 +367,7 @@ test('shares one UI kit stylesheet with telemetry through either module lifecycl
     bridge: f.bridge,
     listFonts: async () => [],
     refreshAssets: async () => {},
+    getModuleHealth: () => [],
     refreshQuota: async () => EMPTY_QUOTA,
   });
   t.after(telemetry.unmount);
@@ -1099,4 +1101,196 @@ test('removes the fallback for a native branch control and restores it when the 
   f.deliver();
   t.mock.timers.tick(25);
   assert.equal(f.ui('branch-action')?.parentElement, f.toolbar);
+});
+
+function setOriginalMessage(
+  f: ReturnType<typeof fixture>,
+  original: { items: unknown[]; text: string; media?: unknown[] },
+) {
+  Object.assign(f.content, { __reactFiber$test: { memoizedProps: { message: original } } });
+  f.content.textContent = original.text;
+}
+
+test('shows placeholders and retains surviving Skill and Mention items when resending', async (t) => {
+  const f = fixture(t);
+  const skill = { chunk: { case: 'skill', value: { name: 'review', id: 'skill-id' } } };
+  const workflow = { type: 'slash_command', slashCommand: { commandName: 'deploy' } };
+  const mention = { type: 'mention', value: { name: 'alice' } };
+  const attachment = payload.items[1];
+  setOriginalMessage(f, {
+    text: 'Original @alice',
+    items: [
+      { chunk: { case: 'text', value: 'Original @alice' } },
+      skill,
+      mention,
+      workflow,
+      attachment,
+    ],
+  });
+  f.click('edit-action');
+  assert.equal(f.area().value, '/review /deploy Original @alice');
+  f.area().value = '/review Updated @alice';
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.deepEqual(f.calls[1]?.args, [
+    {
+      type: 1,
+      cascadeId: source,
+      items: [{ chunk: { case: 'text', value: 'Updated' } }, skill, mention, attachment],
+      media: [],
+      resend: 'edit',
+      commentOverrides: undefined,
+    },
+  ]);
+});
+
+test('uses the host parser for a new slash command and sends original attachments', async (t) => {
+  const f = fixture(t);
+  const skill = { chunk: { case: 'slashCommand', value: { name: 'review', invocationId: 'id' } } };
+  Object.assign(f.props, {
+    slashCommandService: {
+      parseUserInputItems(text: string) {
+        f.log('parse', text);
+        return { items: [skill] };
+      },
+    },
+  });
+  f.click('edit-action');
+  f.area().value = 'Please /review this /Users/a/b';
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['parse', 'revert', 'send'],
+  );
+  assert.deepEqual(f.calls[2]?.args, [
+    {
+      type: 1,
+      cascadeId: source,
+      items: [
+        { chunk: { case: 'text', value: 'Please this /Users/a/b' } },
+        payload.items[1],
+        skill,
+      ],
+      media: payload.media,
+      resend: 'edit',
+      commentOverrides: payload.commentOverrides,
+    },
+  ]);
+});
+
+test('uses a registered host Skill constructor when the parser fails', async (t) => {
+  const f = fixture(t);
+  const skill = { skill: { name: 'review', prompt: 'Host registration' } };
+  const registry = new Map([['review', { createItem: () => skill }]]);
+  Object.assign(f.props, {
+    skillRegistry: registry,
+    parseSlashCommands() {
+      throw new Error('Host parser unavailable');
+    },
+  });
+  f.click('edit-action');
+  f.area().value = '/review';
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.deepEqual(f.calls[1]?.args, [
+    {
+      type: 1,
+      cascadeId: source,
+      items: [payload.items[1], skill],
+      media: payload.media,
+      resend: 'edit',
+      commentOverrides: payload.commentOverrides,
+    },
+  ]);
+});
+
+for (const tag of ['textarea', 'div']) {
+  test(`writes and submits a new command through a native ${tag} composer after revert resolves`, async (t) => {
+    const f = fixture(t);
+    setOriginalMessage(f, { items: ['Original'], text: 'Original' });
+    const input = f.element(tag, 'message-input');
+    if (tag === 'div') input.setAttribute('contenteditable', 'true');
+    const value = () => (tag === 'textarea' ? input.value : input.textContent);
+    const send = f.element('button', 'send-button');
+    send.disabled = true;
+    input.addEventListener('input', () => {
+      f.log('input', value());
+      send.disabled = false;
+    });
+    send.addEventListener('click', () => {
+      f.log('submit', value());
+      input.value = '';
+      input.textContent = '';
+    });
+    let completeRevert: () => void = () => assert.fail('revert was not called');
+    f.stepHandler.revertToIndex = (...args) => {
+      f.log('revert', ...args);
+      return new Promise<void>((resolve) => {
+        completeRevert = () => {
+          f.user.remove();
+          f.composer.append(input, send);
+          resolve();
+        };
+      });
+    };
+    f.click('edit-action');
+    f.area().value = '/review new text';
+    f.click('edit-inline', '发送');
+    await until(() => f.calls.length === 1);
+    assert.deepEqual(
+      f.calls.map(({ name }) => name),
+      ['revert'],
+    );
+    completeRevert();
+    await until(
+      () => f.calls.some(({ name }) => name === 'submit') || f.ui('edit-draft-banner') !== null,
+    );
+    assert.equal(f.ui('edit-draft-banner')?.innerText, undefined);
+    assert.deepEqual(f.calls.slice(1), [
+      { name: 'input', args: ['/review new text'] },
+      { name: 'submit', args: ['/review new text'] },
+    ]);
+    assert.equal(f.ui('edit-draft-banner'), null);
+  });
+}
+
+test('paths and URLs still take the direct resend path', async (t) => {
+  const f = fixture(t);
+  const parser = t.mock.fn(() => []);
+  Object.assign(f.props, { parseSlashCommands: parser });
+  const text = '/Users/a/b foo/bar https://a/b ./other /Users/report.md';
+  f.click('edit-action');
+  f.area().value = text;
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.equal(parser.mock.callCount(), 0);
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['revert', 'send'],
+  );
+});
+
+test('keeps the recovery banner when the host composer already contains a draft', async (t) => {
+  const f = fixture(t);
+  setOriginalMessage(f, { items: ['Original'], text: 'Original' });
+  const input = f.element('textarea', 'message-input');
+  input.value = 'Unrelated draft';
+  f.composer.append(input, f.element('button', 'send-button'));
+  f.stepHandler.revertToIndex = (...args) => {
+    f.log('revert', ...args);
+    f.user.remove();
+  };
+  f.click('edit-action');
+  f.area().value = '/review unsent';
+  f.click('edit-inline', '发送');
+  await until(() => f.ui('edit-draft-banner') !== null);
+  assert.match(f.ui('edit-draft-banner')?.innerText ?? '', /宿主输入框已有草稿/);
+  assert.equal(input.value, 'Unrelated draft');
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['revert'],
+  );
+  f.click('edit-draft-banner', '恢复编辑');
+  assert.equal(f.area().value, '/review unsent');
 });

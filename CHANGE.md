@@ -8,9 +8,26 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **宿主升级容错与兼容矩阵（M7.1）**：
+  - 新增 `src/shared/compat.ts` 与 `src/injected/renderer-supervisor.ts`，为渲染端全部 16 个模块分配稳定 ID 并纳入统一沙箱监管：单次异常隔离捕获且不牵连兄弟模块，10 秒滑动窗口内异常达到 3 次自动熔断并安全 `unmount()` 清理残余 DOM，首次降级发出一次性 warning `Toast` 提示；
+  - 新增 `src/core/host-version.ts`（macOS 优先读取运行中或默认 `Antigravity.app/Contents/Info.plist` 的 `CFBundleShortVersionString`，降级探测本地 CDP `/json/version`），在 `runtime:status` 中返回宿主版本与兼容状态（`verified` / `unverified-newer` / `unsupported-older` / `unknown`，未验证新版不阻断加载）；
+  - 设置弹窗「系统与启动」新增「兼容性与模块健康」状态区块，并同步将 `hostVersion` 与 `moduleHealth` 纳入「复制诊断摘要」（脱敏且不含聊天内容与私有路径）；新增 [docs/compatibility.md](docs/compatibility.md) 兼容矩阵。
+
+### 修复
+
+- **原位编辑重发消息无法触发 Skill（M7.1）**：
+  - 增强 `readUserMessagePayload()` 与 `replaceUserMessageText()`，在原位编辑态为既有 Skill / Workflow / SlashCommand / Mention 结构化条目生成可读文本占位，保留占位则原样保留结构化条目、删除占位则同步移除；
+  - 编辑时新输入行首或空白后的 `/<command>`（严格排除文件路径与 URL）优先探测并调用宿主斜杠命令解析器/注册表构造结构化条目；若宿主未暴露解析器，则在 `revertToIndex` 撤回完成后自动回退至宿主主输入框写入并触发提交，确保真实触发宿主 Skill，失败仍保留既有恢复草稿横幅。
+- **启用 Aether 后左侧虚拟滚动侧栏滑到底部瞬移回顶（无限滚动）（M7.1）**：
+  - 在 `src/injected/selectors.ts` 新增 `findSidebarVirtualizer()` 经 React Fiber 精准识别侧栏 `@tanstack/react-virtual` 实例（严格校验 `scrollElement` 归属防误匹配）；
+  - 在 `src/injected/partitions-ui.ts` 中于安全行数上限（600 行）内拦截 `virtualizer.setOptions` 展开全量原生渲染范围并待全部行挂载后再启用 `renderFlow`，完整保留单一原生滚动条、原生项目/会话节点样式与无重复归组，彻底消除滚到底部卸载顶部行导致的高度坍塌、回顶循环与滚动空白；关闭/卸载或超限时 100% 还原原生 `setOptions`；
+  - 同步对齐 `sidebar-enhancements.ts`，仅对已进入文档流的虚拟行应用条数折叠，原生窗口化虚拟滚动模式下零侵入。
+
 ### 文档
 
-- 新增 [docs/m7-plan.md](docs/m7-plan.md)（M7 详细执行计划），拆解 M7.1–M7.5 五个独立切片（重发消息触发 Skill 与侧栏无限滚动修复/宿主容错兼容矩阵、草稿跨刷新/重启防丢、长代码块吸顶折叠/行内 Diff 降噪/多行用户消息展开、单请求掉缓存与压缩标记/输入框 Git 分支栏、GitHub Releases 应用内分发与更新），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
+- 新增 [docs/plan/m7-plan.md](docs/plan/m7-plan.md)（M7 详细执行计划），拆解 M7.1–M7.5 五个独立切片（重发消息触发 Skill 与侧栏无限滚动修复/宿主容错兼容矩阵、草稿跨刷新/重启防丢、长代码块吸顶折叠/行内 Diff 降噪/多行用户消息展开、单请求掉缓存与压缩标记/输入框 Git 分支栏、GitHub Releases 应用内分发与更新），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
 
 ---
 

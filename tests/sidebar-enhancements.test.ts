@@ -69,7 +69,8 @@ function fixture() {
     header.setAttribute('data-project-id', id);
     if (indexed) {
       header.setAttribute('data-index', '0');
-      header.setAttribute('data-aether-flow-item', '');
+      header.style.position = 'absolute';
+      header.style.transform = 'translateY(0px)';
     }
     container.append(header);
     if (!indexed) sidebar.append(container);
@@ -81,7 +82,8 @@ function fixture() {
       if (indexed) {
         const wrapper = doc.createElement('div');
         wrapper.setAttribute('data-index', String(index + 1));
-        wrapper.setAttribute('data-aether-flow-item', '');
+        wrapper.style.position = 'absolute';
+        wrapper.style.transform = `translateY(${32 * (index + 1)}px)`;
         wrapper.append(row);
         container.append(wrapper);
       } else {
@@ -182,6 +184,62 @@ test('limits each project independently and honors custom and native controls un
   f.ui.unmount();
 });
 
+test('protects translated virtual rows even when the host omits data-index', () => {
+  const f = fixture();
+  const project = f.project('/virtual', 6, true);
+  f.sidebar.style.height = '800px';
+  for (const block of f.sidebar.children) block.removeAttribute('data-index');
+  f.updateLimit(1);
+  for (const row of project.rows) {
+    assert.equal(row.hasAttribute(limitHidden), false);
+    assert.equal(row.parentElement?.hasAttribute(limitHidden), false);
+    assert.equal(row.parentElement?.style.position, 'absolute');
+  }
+  assert.equal(f.sidebar.style.height, '800px');
+  assert.equal(f.doc.querySelector(toggleSelector), null);
+  f.ui.unmount();
+  assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
+});
+
+test('limits indexed conversation blocks only while partitions lay them out in normal flow', () => {
+  const f = fixture();
+  const project = f.project('/virtual', 6, true);
+  const blocks = project.rows.map((row) => row.parentElement);
+  f.updateLimit(4);
+  assert.equal(f.doc.querySelector(toggleSelector), null);
+  assert.ok(blocks.every((block) => !block?.hasAttribute(limitHidden)));
+
+  function setFlow(active: boolean) {
+    if (active) f.sidebar.setAttribute('data-aether-partition-flow', '');
+    else f.sidebar.removeAttribute('data-aether-partition-flow');
+    for (const block of f.sidebar.children) {
+      if (active) block.setAttribute('data-aether-flow-item', '');
+      else block.removeAttribute('data-aether-flow-item');
+      f.mutation({ target: block, type: 'attributes', attributeName: 'data-aether-flow-item' });
+    }
+    f.deliver();
+  }
+
+  setFlow(true);
+  const toggle = project.native.parentElement?.querySelector(toggleSelector);
+  assert.ok(toggle);
+  assert.equal(toggle.innerText, '展开其余 2 条');
+  assert.deepEqual(
+    blocks.map((block) => block?.getAttribute(limitHidden)),
+    [null, null, null, null, 'flow', 'flow'],
+  );
+  toggle.click();
+  assert.equal(toggle.innerText, '收起');
+  assert.ok(blocks.every((block) => !block?.hasAttribute(limitHidden)));
+  toggle.click();
+  assert.equal(blocks.at(-1)?.hasAttribute(limitHidden), true);
+
+  setFlow(false);
+  assert.equal(f.doc.querySelector(toggleSelector), null);
+  assert.ok(blocks.every((block) => !block?.hasAttribute(limitHidden)));
+  f.ui.unmount();
+});
+
 test('expands native controls once per project, including a virtual project, and honors native collapse', () => {
   const f = fixture();
   const a = f.project('/virtual', 6, true);
@@ -190,8 +248,9 @@ test('expands native controls once per project, including a virtual project, and
   f.updateLimit(4);
   const lastBlock = a.rows.at(-1)?.parentElement;
   assert.ok(lastBlock);
-  assert.equal(lastBlock.hasAttribute(limitHidden), true);
-  assert.ok(a.native.parentElement?.querySelector(toggleSelector));
+  assert.equal(lastBlock.hasAttribute(limitHidden), false);
+  assert.ok(a.rows.every((row) => !row.hasAttribute(limitHidden)));
+  assert.equal(a.native.parentElement?.querySelector(toggleSelector), null);
   f.updateLimit(-1);
   assert.equal(lastBlock.hasAttribute(limitHidden), false);
   assert.equal(f.doc.querySelector(toggleSelector), null);

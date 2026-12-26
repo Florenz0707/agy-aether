@@ -1,3 +1,4 @@
+import { UNKNOWN_HOST_VERSION, type ModuleHealthEntry } from '../src/shared/compat.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createActivitySignal } from '../src/injected/activity-signal.ts';
@@ -48,6 +49,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     },
   });
   const modal = createSettingsModal(dom.document);
+  const moduleHealth: ModuleHealthEntry[] = [];
   const context = {
     document: dom.document,
     bridge,
@@ -62,6 +64,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
       assetReads++;
       return Promise.resolve();
     },
+    getModuleHealth: () => moduleHealth,
     refreshQuota(force?: boolean) {
       forcedQuota.push(force);
       return bridge.call('quota:refresh');
@@ -156,6 +159,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     fontReads: () => fontReads,
     assetReads: () => assetReads,
     forcedQuota,
+    moduleHealth,
     mount: () => modal.mount(state, context),
     close() {
       modal.unmount();
@@ -1126,6 +1130,7 @@ test('loads runtime and launcher status and wires launcher management and reset'
       mode: 'dev',
       connected: true,
       circuitOpen: true,
+      hostVersion: UNKNOWN_HOST_VERSION,
       bundleHash: 'a12b34c56d78e9f0',
     },
     runtimeRequest,
@@ -1211,6 +1216,7 @@ test('loads runtime and launcher status and wires launcher management and reset'
       mode: 'installed',
       connected: false,
       circuitOpen: false,
+      hostVersion: UNKNOWN_HOST_VERSION,
       bundleHash: 'abcdef12',
     },
     f.requests.at(-2),
@@ -1238,7 +1244,14 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   f.assertRequest('config:reset');
   f.modal.unmount();
   f.reply(
-    { version: '99', mode: 'dev', connected: true, circuitOpen: true, bundleHash: 'abcdef12' },
+    {
+      version: '99',
+      mode: 'dev',
+      connected: true,
+      circuitOpen: true,
+      hostVersion: UNKNOWN_HOST_VERSION,
+      bundleHash: 'abcdef12',
+    },
     f.requests[0],
   );
   f.fail(f.requests[1]);
@@ -1261,7 +1274,14 @@ test('maintenance actions use loading buttons with Toast feedback and inline err
   f.click('系统与启动');
 
   f.reply(
-    { version: '0.1.0', mode: 'dev', connected: true, circuitOpen: false, bundleHash: 'abcdef12' },
+    {
+      version: '0.1.0',
+      mode: 'dev',
+      connected: true,
+      circuitOpen: false,
+      hostVersion: UNKNOWN_HOST_VERSION,
+      bundleHash: 'abcdef12',
+    },
     f.requests.find((request) => request.method === 'runtime:status'),
   );
   await flush();
@@ -2263,6 +2283,22 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   Object.assign(f.window.navigator, {
     clipboard: { writeText: async (value: string) => void copies.push(value) },
   });
+  const hostVersion = {
+    ...UNKNOWN_HOST_VERSION,
+    version: '2.44.0',
+    source: 'cdp',
+    compatibility: 'unverified-newer',
+  } as const;
+  f.moduleHealth.push(
+    { id: 'settings', status: 'healthy', errorCount: 0 },
+    {
+      id: 'partitions',
+      status: 'degraded',
+      errorCount: 3,
+      degradedReason: '宿主节点不可用',
+      degradedAt: 1000,
+    },
+  );
   f.mount();
   f.trigger()?.click();
   f.click('系统与启动');
@@ -2272,11 +2308,18 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
       mode: 'installed',
       connected: true,
       circuitOpen: false,
+      hostVersion,
       bundleHash: 'abcdef12',
     },
     f.requests.find((request) => request.method === 'runtime:status'),
   );
   await flush();
+  assert.match(f.root().innerText, /兼容性与模块健康/);
+  assert.match(
+    f.root().innerText,
+    /Antigravity 2\.44\.0 · 未验证新版（继续运行） · 已验证范围 2\.35\.0 – 2\.43\.x/,
+  );
+  assert.match(f.root().innerText, /partitions · 宿主节点不可用/);
   const copy = f.click('复制诊断摘要');
   assert.equal(copy.getAttribute('data-aether-ui'), 'runtime-maintenance');
   assert.equal(loading(copy), 'true');
@@ -2287,10 +2330,14 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   assert.doesNotMatch(payload, /private|file\.ts|custom\.css/);
   const summary = JSON.parse(payload) as {
     flags: { convGlow: boolean; fileContextMenu: boolean };
+    hostVersion: unknown;
+    moduleHealth: unknown;
     effectSurface: unknown;
     ambientGlow: unknown;
     recentContextEvents: unknown[];
   };
+  assert.deepEqual(summary.hostVersion, hostVersion);
+  assert.deepEqual(summary.moduleHealth, f.moduleHealth);
   assert.equal(summary.flags.convGlow, true);
   assert.equal(summary.flags.fileContextMenu, state.config.workflow.fileContextMenu);
   assert.deepEqual(summary.effectSurface, {
