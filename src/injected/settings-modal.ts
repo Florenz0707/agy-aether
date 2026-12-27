@@ -1,3 +1,4 @@
+import { DRAFTS_CLEAR_EVENT } from './draft-writer.ts';
 import { UNKNOWN_HOST_VERSION, type HostVersionInfo } from '../shared/compat.ts';
 import { REASONING_EFFORTS, SUBAGENT_PERMISSIONS } from '../shared/subagents.ts';
 import { createSubagentSettings } from './subagent-settings.ts';
@@ -1479,6 +1480,27 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
     }
 
+    const clearDrafts = action(
+      '清空已保存草稿',
+      () => {
+        confirmAction({
+          anchor: clearDrafts.element,
+          title: '清空已保存草稿？',
+          confirmLabel: '确认清空',
+          tone: 'warning',
+          async onConfirm() {
+            doc.defaultView?.dispatchEvent(new Event(DRAFTS_CLEAR_EVENT));
+            try {
+              const { cleared } = await bridge.call('drafts:clear');
+              report(`已清理 ${cleared} 条草稿。`);
+            } catch {
+              report('无法清空已保存草稿。', 'error');
+            }
+          },
+        });
+      },
+      'ghost',
+    );
     sections.get('workflow')?.panel.append(
       group(
         toggle(
@@ -1496,6 +1518,12 @@ export function createSettingsModal(doc: Document): RendererModule {
           (config) => config.workflow.messageEdit,
           (messageEdit) => ({ workflow: { messageEdit } }),
         ),
+        toggle(
+          '草稿跨刷新 / 重启防丢',
+          (config) => config.workflow.draftPersistence,
+          (draftPersistence) => ({ workflow: { draftPersistence } }),
+        ),
+        clearDrafts.element,
         select(
           '项目默认展示会话数',
           (config) => String(config.workflow.sidebarProjectLimit),

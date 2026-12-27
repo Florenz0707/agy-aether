@@ -2434,3 +2434,33 @@ test('offers a smooth caret card with an editable preview and validates optional
   assert.equal(input.getAttribute('aria-invalid'), null);
   f.reply(state.config);
 });
+
+test('toggles draft persistence and clears saved drafts only after confirmation', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('工作流与分组');
+  const toggle = f.control('草稿跨刷新 / 重启防丢', '[role="switch"]');
+  assert.equal(checked(toggle), true);
+  toggle.click();
+  f.assertRequest('config:patch', { workflow: { draftPersistence: false } });
+  f.reply({ ...state.config, workflow: { ...state.config.workflow, draftPersistence: false } });
+  await flush();
+  assert.equal(checked(toggle), false);
+  f.click('清空已保存草稿');
+  const confirmation = f.root().querySelector('.aether-popconfirm');
+  assert.ok(confirmation);
+  assert.match(confirmation.innerText, /清空已保存草稿？/);
+  assert.ok(!f.requests.some(({ method }) => method === 'drafts:clear'));
+  f.click('取消');
+  assert.ok(!f.requests.some(({ method }) => method === 'drafts:clear'));
+  f.click('清空已保存草稿');
+  const confirm = f.click('确认清空');
+  f.assertRequest('drafts:clear');
+  assert.equal(loading(confirm), 'true');
+  f.reply({ cleared: 3 });
+  await flush();
+  assert.equal(f.root().querySelector('.aether-popconfirm'), null);
+  assert.equal(f.root().querySelector('.aether-settings-status')?.textContent, '已清理 3 条草稿。');
+});

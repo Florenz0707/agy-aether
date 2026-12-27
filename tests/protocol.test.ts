@@ -1,9 +1,12 @@
+import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { UNKNOWN_HOST_VERSION } from '../src/shared/compat.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import {
+  DRAFT_MAX_BYTES,
   decodePushEvent,
+  isDraftKey,
   decodeRequest,
   decodeRpcResponse,
   dispatchExpression,
@@ -73,6 +76,22 @@ const telemetry: TelemetrySnapshot = {
 test('all declared RPC requests survive JSON transport', () => {
   const calls: RpcRequest[] = [
     { method: 'config:get', id: 0 },
+    { method: 'drafts:get', id: 'draft-get', params: { key: 'composer:abc' } },
+    { method: 'drafts:list', id: 'draft-list', params: { prefix: 'edit:abc:' } },
+    { method: 'drafts:list', id: 'draft-list-all', params: {} },
+    { method: 'drafts:save', id: 'draft-save', params: { key: 'composer:new:abc', text: ' ' } },
+    { method: 'drafts:delete', id: 'draft-delete', params: { key: 'edit:abc:0' } },
+    { method: 'drafts:clear', id: 'draft-clear' },
+    {
+      method: 'mentions:suggest',
+      id: 'edit-mentions',
+      params: { kind: 'mention', query: '', workspacePath: '/work/repo', conversationId: null },
+    },
+    {
+      method: 'config:patch',
+      id: 'draft-toggle',
+      params: { workflow: { draftPersistence: false } },
+    },
     { method: 'config:reset', id: 1 },
     { method: 'config:patch', id: 'x', params: { fonts: { cjk: '星' }, userBubbleTint: true } },
     { method: 'assets:get', id: 2 },
@@ -102,6 +121,29 @@ test('all declared RPC requests survive JSON transport', () => {
     { method: 'subagents:cancelWorker', id: 21, params: { sessionId: 'worker-1' } },
   ];
   for (const call of calls) assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
+});
+
+test('validates suggestion requests and results', () => {
+  const method = 'mentions:suggest';
+  const request = (params: unknown) => decodeRequest(JSON.stringify({ id: 1, method, params }));
+  assert.ok(request({ kind: 'slash', query: '' }));
+  assert.ok(request({ kind: 'mention', query: 'x'.repeat(256), workspacePath: null }));
+  for (const params of [
+    { kind: 'file', query: '' },
+    { kind: 'slash' },
+    { kind: 'slash', query: 'x'.repeat(257) },
+    { kind: 'mention', query: '', workspacePath: '/'.repeat(4097) },
+    { kind: 'mention', query: '', workspacePath: '/path\0' },
+    { kind: 'mention', query: '', conversationId: '../conversation' },
+    { kind: 'mention', query: '', extra: true },
+  ])
+    assert.equal(request(params), null);
+  const item = { kind: 'slash', value: 'review', label: '/review', source: 'plugin' };
+  assert.equal(isRpcResult(method, { items: [item] }), true);
+  assert.equal(isRpcResult(method, { items: [item], extra: true }), false);
+  assert.equal(isRpcResult(method, { items: [{ ...item, detail: false }] }), false);
+  assert.equal(isRpcResult(method, { items: [{ ...item, source: 'unknown' }] }), false);
+  assert.equal(isRpcResult(method, { items: Array(31).fill(item) }), false);
 });
 
 test('maintenance RPCs, notices and symlink states validate strictly', () => {
@@ -690,4 +732,75 @@ test('mascot pack RPC and push validate manifests, IDs, and local image data', (
     assert.equal(isRpcResult('mascots:get', data), false);
     assert.equal(decodePushEvent({ ...event, data }), null);
   }
+});
+
+test('strictly validates draft keys, UTF-8 sizes, RPC fields and config workflow flag', () => {
+  const key = 'edit:chat_1:0';
+  for (const invalid of [
+    'composer:../chat',
+    'composer:/tmp/chat',
+    'composer:new:..',
+    'composer:\\tmp',
+    'composer:x\n',
+    'composer:x\u0000',
+    'composer:项目',
+    'composer:' + 'a'.repeat(250),
+    'edit:chat:-1',
+    'edit:chat:1.2',
+    'edit:chat:9007199254740992',
+  ]) {
+    assert.equal(isDraftKey(invalid), false);
+    assert.equal(
+      decodeRequest(JSON.stringify({ id: 1, method: 'drafts:get', params: { key: invalid } })),
+      null,
+    );
+  }
+  assert.equal(isDraftKey(key), true);
+  assert.equal(isDraftKey('composer:new:project-a'), true);
+  const request = (method: string, params: unknown) =>
+    decodeRequest(JSON.stringify({ id: 1, method, params }));
+  const max = '🦀'.repeat(DRAFT_MAX_BYTES / 4);
+  assert.ok(request('drafts:save', { key, text: max }));
+  assert.ok(request('drafts:save', { key: 'edit:chat:2', text: 'draft', reverted: true }));
+  assert.equal(
+    request('drafts:save', { key: 'composer:chat', text: 'draft', reverted: true }),
+    null,
+  );
+  assert.equal(
+    request('drafts:save', { key: 'edit:chat:2', text: 'draft', reverted: 'true' }),
+    null,
+  );
+  assert.equal(request('drafts:save', { key, text: max + 'a' }), null);
+  assert.equal(request('drafts:save', { key, text: 'draft', extra: true }), null);
+  assert.equal(request('drafts:list', { prefix: 'edit:../:' }), null);
+  assert.equal(request('drafts:list', { extra: true }), null);
+  assert.equal(request('drafts:delete', { key, text: 'draft' }), null);
+  assert.equal(request('drafts:clear', {}), null);
+  assert.equal(request('config:patch', { workflow: { draftPersistence: 'false' } }), null);
+  assert.ok(isRpcResult('config:get', DEFAULT_CONFIG));
+  assert.equal(
+    isRpcResult('config:get', {
+      ...DEFAULT_CONFIG,
+      workflow: { ...DEFAULT_CONFIG.workflow, draftPersistence: null },
+    }),
+    false,
+  );
+
+  const entry = { key, text: 'draft', updatedAt: 7 };
+  const older = { ...entry, key: 'composer:chat_1', updatedAt: 6 };
+  assert.ok(isRpcResult('drafts:get', null));
+  assert.ok(isRpcResult('drafts:get', entry));
+  assert.ok(isRpcResult('drafts:save', null));
+  assert.ok(isRpcResult('drafts:save', entry));
+  assert.ok(isRpcResult('drafts:get', { ...entry, key: 'edit:chat:2', reverted: true }));
+  assert.equal(isRpcResult('drafts:get', { ...entry, extra: true }), false);
+  assert.equal(isRpcResult('drafts:save', { ...entry, text: ' ' }), false);
+  assert.equal(isRpcResult('drafts:get', { ...entry, updatedAt: -1 }), false);
+  assert.ok(isRpcResult('drafts:list', [entry, older]));
+  assert.equal(isRpcResult('drafts:list', [older, entry]), false);
+  assert.equal(isRpcResult('drafts:list', [entry, entry]), false);
+  assert.ok(isRpcResult('drafts:delete', { deleted: false }));
+  assert.equal(isRpcResult('drafts:delete', { deleted: 0 }), false);
+  assert.ok(isRpcResult('drafts:clear', { cleared: 0 }));
+  assert.equal(isRpcResult('drafts:clear', { cleared: 1.2 }), false);
 });

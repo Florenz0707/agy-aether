@@ -5,6 +5,7 @@ export const RENDERER_MODULE_IDS = [
   'telemetry',
   'partitions',
   'session-actions',
+  'draft-guard',
   'worker-progress',
   'model-picker',
   'turn-outline',
