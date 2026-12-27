@@ -10,6 +10,11 @@
 
 ### 新增
 
+- **草稿跨刷新 / 重启防丢（M7.2）**：
+  - 新增 Sidecar 原子草稿存储 `src/core/drafts-store.ts`（持久化至 `drafts.json`，严格 `0600` 权限 + `O_NOFOLLOW`，自动执行 50 条 LRU 容量上限、7 天过期清理与单条 256 KiB 上限保护，损坏文件自动隔离重建且草稿原文绝不进日志）与 `drafts:get` / `drafts:list` / `drafts:save` / `drafts:delete` / `drafts:clear` RPC；
+  - 新增渲染端 `draft-guard` 模块（`src/injected/draft-guard.ts`）与语义化输入框读写工具 `src/injected/composer.ts`（支持 Lexical 有序列表 `1. `、无序/任务列表与引用块语义保真序列化；空输入框跳过清空、非空清空优先 `selectAll` + `delete`，多行回填直接优先单次 `ClipboardEvent('paste')` 避免重复拼接与样式失常，不支持时回退逐行 `insertText` + `insertLineBreak`）：自动采集主输入框内容（400ms 节流、IME 组合态暂缓、`beforeunload`/`pagehide` 立即 flush、发送/清空即时删盘），刷新或重启回到会话且目标输入框为空时静默回填（非空绝不覆写，屏蔽 Lexical 异步回声防误清提示），并弹出带一键「清空」动作按钮的轻量 `Toast`（同步为 `ui-kit.ts` `ToastOptions` 增加可选 `action` 幽灵按钮）；
+  - 打通 `session-actions.ts` 原位编辑草稿跨刷新/重启持久化（`edit:<conversationId>:<stepIndex>`，区分未撤回与已撤回状态）：刷新回到会话时若原消息尚未挂载于视口内，自动定位对话滚动容器（含 React Fiber 虚拟器探测）分步滚动寻址原消息（支持滚轮/触摸立即打断），命中后直接在其气泡内原位恢复编辑并做防回拉居中校正，同时新编辑自动清理同会话旧残留草稿，仅原消息已撤回或无法定位时才降级为输入框上方恢复横幅；
+  - 设置弹窗「工作流与分组」新增「草稿跨刷新 / 重启防丢」（`workflow.draftPersistence`）开关与带 `PopConfirm` 二次确认的「清空已保存草稿」按钮。
 - **宿主升级容错与兼容矩阵（M7.1）**：
   - 新增 `src/shared/compat.ts` 与 `src/injected/renderer-supervisor.ts`，为渲染端全部 16 个模块分配稳定 ID 并纳入统一沙箱监管：单次异常隔离捕获且不牵连兄弟模块，10 秒滑动窗口内异常达到 3 次自动熔断并安全 `unmount()` 清理残余 DOM，首次降级发出一次性 warning `Toast` 提示；
   - 新增 `src/core/host-version.ts`（macOS 优先读取运行中或默认 `Antigravity.app/Contents/Info.plist` 的 `CFBundleShortVersionString`，降级探测本地 CDP `/json/version`），在 `runtime:status` 中返回宿主版本与兼容状态（`verified` / `unverified-newer` / `unsupported-older` / `unknown`，未验证新版不阻断加载）；
@@ -17,9 +22,10 @@
 
 ### 修复
 
-- **原位编辑重发消息无法触发 Skill（M7.1）**：
-  - 增强 `readUserMessagePayload()` 与 `replaceUserMessageText()`，在原位编辑态为既有 Skill / Workflow / SlashCommand / Mention 结构化条目生成可读文本占位，保留占位则原样保留结构化条目、删除占位则同步移除；
-  - 编辑时新输入行首或空白后的 `/<command>`（严格排除文件路径与 URL）优先探测并调用宿主斜杠命令解析器/注册表构造结构化条目；若宿主未暴露解析器，则在 `revertToIndex` 撤回完成后自动回退至宿主主输入框写入并触发提交，确保真实触发宿主 Skill，失败仍保留既有恢复草稿横幅。
+- **原位编辑重发消息无法触发 Skill 与 `@file` 引用（M7.1 / M7.2 补强）**：
+  - 增强 `readUserMessagePayload()` 与 `replaceUserMessageText()`，识别原消息中的 Skill / Workflow / SlashCommand / Mention 及 `chunk.case === 'item'` 文件/上下文结构化条目并在编辑态展示可读占位，保留占位则原样保留结构化条目、删除占位则同步移除；
+  - 新增 Sidecar 只读 `mentions:suggest` 接口（`src/core/edit-mentions.ts`）与原位编辑补全浮层（`src/injected/edit-mention-menu.ts`）：在原位编辑 `<textarea>` 内输入行首或空白（含空格加 `/` 或 `@`）即刻弹出轻量补全菜单，支持浏览并过滤工作区/全局/插件/内置 Skills & Workflows 与当前工作区文件，支持方向键、`Enter`/`Tab`/点击选中插入，`Esc` 仅关闭菜单不退出编辑框；
+  - 编辑时新增 `/<command>` 或 `@<file>`（支持中英文标点及中文紧贴，严格排除路径 `/Users/...`、URL 与邮箱；原消息仅含可文本还原的旧 mentions 时允许与新增 mentions 一并经宿主输入框重建）优先探测并调用宿主解析器/注册表构造结构化条目；若宿主未暴露解析器，则在 `revertToIndex` 撤回完成后通过宿主 Lexical 输入框**分段顺序追加**（将前置空格与触发符 `/` / `@` 分步输入并派发 `keydown`+`insertText`+`keyup`），宽泛探测语义菜单及 Floating/Radix Portal 悬浮层中的候选项（兼容纯 `div` 菜单项、并排子元素叶子文本与两行「文件名 + 目录」复合路径评分、支持深层 `@dir/file` 路径回退 basename 精确匹配），通过 `pointerdown`/`mousedown`/`click` + 菜单激活态 `Enter`/`Tab` 双重确认转为原生 Pill 节点后发送，已显式选中的技能/文件若未能生成 Pill 则拦截报错并保留恢复草稿横幅。
 - **启用 Aether 后左侧虚拟滚动侧栏滑到底部瞬移回顶（无限滚动）（M7.1）**：
   - 在 `src/injected/selectors.ts` 新增 `findSidebarVirtualizer()` 经 React Fiber 精准识别侧栏 `@tanstack/react-virtual` 实例（严格校验 `scrollElement` 归属防误匹配）；
   - 在 `src/injected/partitions-ui.ts` 中于安全行数上限（600 行）内拦截 `virtualizer.setOptions` 展开全量原生渲染范围并待全部行挂载后再启用 `renderFlow`，完整保留单一原生滚动条、原生项目/会话节点样式与无重复归组，彻底消除滚到底部卸载顶部行导致的高度坍塌、回顶循环与滚动空白；关闭/卸载或超限时 100% 还原原生 `setOptions`；

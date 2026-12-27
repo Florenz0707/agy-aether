@@ -115,7 +115,71 @@ export interface ExportMarkdownResult {
   turns: number;
 }
 
+export interface DraftEntry {
+  key: string;
+  text: string;
+  updatedAt: number;
+  reverted?: boolean;
+}
+
+export interface MentionSuggestion {
+  kind: 'slash' | 'mention';
+  value: string;
+  label: string;
+  detail?: string;
+  source?: 'workspace' | 'plugin' | 'global' | 'builtin';
+}
+
+export interface MentionSuggestInput {
+  kind: MentionSuggestion['kind'];
+  query: string;
+  workspacePath?: string | null;
+  conversationId?: string | null;
+}
+
+export const DRAFT_MAX_BYTES = 256 * 1024;
+
+export function isDraftKey(key: unknown): key is string {
+  if (typeof key !== 'string' || key.length > 256 || key.trim() !== key || key.includes('..'))
+    return false;
+  const match = /^(?:composer:(?:new:)?([A-Za-z0-9_.-]+)|edit:([A-Za-z0-9_.-]+):(\d+))$/.exec(key);
+  return (
+    !!match &&
+    (match[1] ?? match[2]) !== '.' &&
+    (match[3] === undefined || Number.isSafeInteger(Number(match[3])))
+  );
+}
+
+function isDraftPrefix(prefix: unknown): prefix is string {
+  if (isDraftKey(prefix)) return true;
+  return (
+    typeof prefix === 'string' &&
+    (prefix === 'composer:' ||
+      prefix === 'composer:new:' ||
+      prefix === 'edit:' ||
+      (prefix.startsWith('edit:') &&
+        isDraftKey(prefix.endsWith(':') ? prefix + '0' : prefix + ':0')))
+  );
+}
+
+export function isDraftText(text: unknown): text is string {
+  if (typeof text !== 'string' || text.length > DRAFT_MAX_BYTES) return false;
+  let bytes = 0;
+  for (const character of text) {
+    const point = character.codePointAt(0) ?? 0;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+    if (bytes > DRAFT_MAX_BYTES) return false;
+  }
+  return true;
+}
+
 export interface RpcResults {
+  'mentions:suggest': { items: MentionSuggestion[] };
+  'drafts:get': DraftEntry | null;
+  'drafts:list': DraftEntry[];
+  'drafts:save': DraftEntry | null;
+  'drafts:delete': { deleted: boolean };
+  'drafts:clear': { cleared: number };
   'config:get': AetherConfig;
   'config:patch': AetherConfig;
   'config:reset': AetherConfig;
@@ -151,6 +215,11 @@ export interface RpcResults {
 }
 
 type Params = {
+  'mentions:suggest': MentionSuggestInput;
+  'drafts:get': { key: string };
+  'drafts:list': { prefix?: string };
+  'drafts:save': Omit<DraftEntry, 'updatedAt'>;
+  'drafts:delete': { key: string };
   'config:patch': ConfigPatch;
   'assets:open': AssetAction;
   'telemetry:setActive': { conversationId: string | null };
@@ -212,6 +281,47 @@ function arrayOf<T>(value: unknown, validate: (entry: unknown) => entry is T): v
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string';
+const isMentionKind = (value: unknown) => value === 'slash' || value === 'mention';
+
+export function isMentionSuggestInput(value: unknown): value is MentionSuggestInput {
+  return (
+    isRecord(value) &&
+    fields<MentionSuggestInput>(value, {
+      kind: isMentionKind,
+      query: (query) => isString(query) && query.length <= 256,
+      ...(Object.hasOwn(value, 'workspacePath')
+        ? {
+            workspacePath: (path) =>
+              path === null || (isString(path) && path.length <= 4096 && !path.includes('\0')),
+          }
+        : {}),
+      ...(Object.hasOwn(value, 'conversationId')
+        ? { conversationId: (id) => id === null || isConversationId(id) }
+        : {}),
+    })
+  );
+}
+
+function isMentionSuggestion(value: unknown): value is MentionSuggestion {
+  return (
+    isRecord(value) &&
+    fields<MentionSuggestion>(value, {
+      kind: isMentionKind,
+      value: (item) =>
+        isString(item) && item.length > 0 && item.length <= 4096 && !/[\r\n\0]/.test(item),
+      label: (label) => isString(label) && label.length > 0 && label.length <= 4097,
+      ...(Object.hasOwn(value, 'detail')
+        ? { detail: (detail) => isString(detail) && detail.length <= 4096 }
+        : {}),
+      ...(Object.hasOwn(value, 'source')
+        ? {
+            source: (source) =>
+              isString(source) && ['workspace', 'plugin', 'global', 'builtin'].includes(source),
+          }
+        : {}),
+    })
+  );
+}
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
 const isId = (value: unknown): value is Id =>
   (isString(value) && value.length > 0) ||
@@ -583,6 +693,29 @@ export function decodeRequest(payload: string): RpcRequest | null {
   )
     return null;
   switch (method) {
+    case 'mentions:suggest':
+      return isMentionSuggestInput(params) ? { id, method, params } : null;
+    case 'drafts:get':
+    case 'drafts:delete':
+      return fields<Params['drafts:get']>(params, { key: isDraftKey })
+        ? { id, method, params }
+        : null;
+    case 'drafts:save':
+      return fields<Params['drafts:save']>(params, {
+        key: isDraftKey,
+        text: isDraftText,
+        ...draftRevertedField(params),
+      })
+        ? { id, method, params }
+        : null;
+    case 'drafts:list':
+      if (!isRecord(params)) return null;
+      if (Object.keys(params).length === 0) return { id, method, params: {} };
+      return fields<{ prefix: string }>(params, { prefix: isDraftPrefix })
+        ? { id, method, params }
+        : null;
+    case 'drafts:clear':
+      return params === undefined ? { id, method } : null;
     case 'config:patch':
       if (!matchesPatch(params, { ...sanitizeConfig(params) })) return null;
       return { id, method, params: params as ConfigPatch };
@@ -742,7 +875,37 @@ export function isHostVersionInfo(value: unknown): value is HostVersionInfo {
 const isLauncher = (value: unknown): value is LauncherStatus =>
   fields<LauncherStatus>(value, { supported: isBoolean, path: isString, installed: isBoolean });
 
+function draftRevertedField(value: unknown) {
+  return isRecord(value) && Object.hasOwn(value, 'reverted')
+    ? {
+        reverted: (flag: unknown) =>
+          typeof value.key === 'string' && value.key.startsWith('edit:') && isBoolean(flag),
+      }
+    : {};
+}
+
+export function isDraftEntry(value: unknown): value is DraftEntry {
+  return fields<DraftEntry>(value, {
+    key: isDraftKey,
+    text: (text) => isDraftText(text) && !!text.trim(),
+    updatedAt: count,
+    ...draftRevertedField(value),
+  });
+}
+
 const resultChecks = {
+  'mentions:suggest': (value) =>
+    fields<RpcResults['mentions:suggest']>(value, {
+      items: (items) => arrayOf(items, isMentionSuggestion) && items.length <= 30,
+    }),
+  'drafts:get': (value) => value === null || isDraftEntry(value),
+  'drafts:list': (value) =>
+    arrayOf(value, isDraftEntry) &&
+    new Set(value.map(({ key }) => key)).size === value.length &&
+    value.every(({ updatedAt }, index) => updatedAt <= (value[index - 1]?.updatedAt ?? Infinity)),
+  'drafts:save': (value) => value === null || isDraftEntry(value),
+  'drafts:delete': (value) => fields<RpcResults['drafts:delete']>(value, { deleted: isBoolean }),
+  'drafts:clear': (value) => fields<RpcResults['drafts:clear']>(value, { cleared: count }),
   'config:get': isConfig,
   'config:patch': isConfig,
   'config:reset': isConfig,

@@ -217,6 +217,7 @@ test('Wave 1 options default correctly for existing config files', () => {
     projectPartitions: true,
     branchSession: true,
     messageEdit: false,
+    draftPersistence: true,
     sidebarProjectLimit: 0,
     turnOutline: true,
     taskbarUnreadBadge: true,
@@ -409,4 +410,20 @@ test('mascot preferences preserve legacy choices and validate custom IDs and siz
       DEFAULT_CONFIG.mascot,
     );
   }
+});
+
+test('draft persistence defaults on for old or invalid config and preserves false', () => {
+  assert.equal(DEFAULT_CONFIG.workflow.draftPersistence, true);
+  assert.equal(
+    sanitizeConfig({ workflow: { messageEdit: false } }).workflow.draftPersistence,
+    true,
+  );
+  assert.equal(
+    sanitizeConfig({ workflow: { draftPersistence: 'false' } }).workflow.draftPersistence,
+    true,
+  );
+  assert.equal(
+    sanitizeConfig({ workflow: { draftPersistence: false } }).workflow.draftPersistence,
+    false,
+  );
 });

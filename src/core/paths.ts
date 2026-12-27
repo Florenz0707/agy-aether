@@ -20,6 +20,7 @@ export function resolvePaths(env = process.env, home = homedir(), platform = pro
       env.AGY_AETHER_DEVTOOLS_PORT_FILE || join(support, 'Antigravity', 'DevToolsActivePort'),
     ),
     config: join(dataDir, 'config.json'),
+    drafts: join(dataDir, 'drafts.json'),
     mascotsDir: join(dataDir, 'mascots'),
     providers: join(dataDir, 'providers.json'),
     secrets: join(dataDir, 'secrets.json'),

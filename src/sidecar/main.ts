@@ -1,6 +1,7 @@
 import { detectHostVersion } from '../core/host-version.ts';
 import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectCdp } from '../cdp/cdp-client.ts';
@@ -10,6 +11,8 @@ import { createTargetFsm, type Handler } from '../cdp/target-fsm.ts';
 import { createMascotsStore } from '../core/mascots-store.ts';
 import { createAssetsStore } from '../core/assets-store.ts';
 import { acquirePidLock, watchFile } from '../core/atomic-fs.ts';
+import { createDraftsStore } from '../core/drafts-store.ts';
+import { createEditMentionProvider } from '../core/edit-mentions.ts';
 import { createConfigStore } from '../core/config-store.ts';
 import { createPartitionsStore } from '../core/partitions-store.ts';
 import { createKeychainStore } from '../core/keychain.ts';
@@ -219,6 +222,8 @@ export function startSidecar(
       conversationsDir: paths.conversationsDir,
     });
     const quota = createQuotaClient({ ...quotaOptions, cacheFile: paths.quotaCache });
+    const drafts = createDraftsStore(paths.drafts);
+    const editMentions = createEditMentionProvider({ home: homedir() });
     const partitions = createPartitionsStore({ path: paths.partitions });
     let previousQuota = quotaFingerprint(quota.get());
     let telemetryEnabled = false;
@@ -286,6 +291,18 @@ export function startSidecar(
     ): ReturnType<Handler> {
       if (stopped || !config.get().enabled) throw new Error('Disabled');
       switch (request.method) {
+        case 'mentions:suggest':
+          return editMentions.suggest(request.params);
+        case 'drafts:get':
+          return drafts.get(request.params.key);
+        case 'drafts:list':
+          return drafts.list(request.params.prefix);
+        case 'drafts:save':
+          return drafts.save(request.params.key, request.params.text, request.params.reverted);
+        case 'drafts:delete':
+          return { deleted: drafts.delete(request.params.key) };
+        case 'drafts:clear':
+          return { cleared: drafts.clear() };
         case 'config:get':
           return config.get();
         case 'config:patch':

@@ -1,7 +1,7 @@
 import { isModelStatusBadge, normalizeEffort, type NativeOption } from '../shared/model-picker.ts';
 
 import type { ActivityPhase } from '../shared/effects.ts';
-import { isRecord } from '../shared/protocol.ts';
+import { isRecord, type MentionSuggestion } from '../shared/protocol.ts';
 import { isConversationId, isSafePartitionKey } from '../shared/telemetry.ts';
 
 export const chat = {
@@ -808,6 +808,76 @@ export function findActiveConversationId(root: Document): string | null {
   );
 }
 
+function absoluteWorkspacePath(value: unknown): string | undefined {
+  if (isRecord(value)) value = value.fsPath ?? (value.scheme === 'file' ? value.path : null);
+  if (typeof value !== 'string' || value.length > 4096) return;
+  if (/^file:\/\//i.test(value)) {
+    const url = URL.parse(value);
+    if (!url || url.hostname || url.search || url.hash) return;
+    try {
+      value = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:\/)/i, '');
+    } catch {
+      return;
+    }
+  }
+  if (
+    typeof value === 'string' &&
+    !/[\0\r\n]/.test(value) &&
+    /^(?:\/(?!\/)|[a-z]:[/\\])/i.test(value)
+  )
+    return value;
+}
+
+export function findActiveWorkspacePath(root: Document): string | null {
+  const href = root.defaultView?.location?.href;
+  const url = href ? URL.parse(href) : null;
+  const project = absoluteWorkspacePath(url?.searchParams.get('project'));
+  if (project) return project;
+
+  const attributes = ['data-workspace-path', 'data-workspace-uri'];
+  const selector = attributes.map((name) => '[' + name + ']').join(', ');
+  const active = [
+    root.querySelector(chat.conversation),
+    ...root.querySelectorAll(
+      "[data-testid='active-conversation'], [aria-current='page'], [aria-current='true'], [aria-selected='true']",
+    ),
+  ];
+  for (const node of active) {
+    if (!node || node.closest("[data-aether-ui], [hidden], [aria-hidden='true']")) continue;
+    for (const element of [node, node.closest(selector), node.querySelector(selector)]) {
+      for (const name of attributes) {
+        const path = absoluteWorkspacePath(element?.getAttribute(name));
+        if (path) return path;
+      }
+    }
+  }
+
+  return searchConversationFibers(root, (fiber) => {
+    for (const source of fiberSources(fiber)) {
+      const context = field(source, 'cascadeContext');
+      const state = field(context, 'state');
+      for (const owner of [source, context, state]) {
+        for (const entry of [
+          owner,
+          field(owner, 'overview'),
+          field(owner, 'workspace'),
+          field(owner, 'project'),
+        ]) {
+          for (const value of [
+            ...['workspacePath', 'workspaceUri', 'projectPath', 'rootPath', 'cwd'].map((key) =>
+              field(entry, key),
+            ),
+            field(field(entry, 'repository'), 'rootUri'),
+          ]) {
+            const path = absoluteWorkspacePath(value);
+            if (path) return path;
+          }
+        }
+      }
+    }
+  });
+}
+
 const userMessages = [chat.userStep, chat.userMessage, chat.userBubble].join(', ');
 const streamingSelectors = [
   chat.inputCancelButton,
@@ -854,6 +924,62 @@ export function findUserStepAnchors(root: Document): Element[] {
       (node.matches(chat.userStep) ||
         (!node.querySelector(chat.userStep) && !node.parentElement?.closest(userMessages))),
   );
+}
+
+export function findConversationScrollContainer(root: Document): HTMLElement | null {
+  const conversation = root.querySelector(chat.conversation);
+  if (!conversation) return null;
+  const view = conversation;
+  const messages = `${userMessages}, ${chat.response}`;
+  function scrollable(value: unknown): value is HTMLElement {
+    const node = value as HTMLElement | null;
+    return (
+      !!node &&
+      node.nodeType === 1 &&
+      node.isConnected &&
+      node.clientHeight > 0 &&
+      node.scrollHeight > node.clientHeight + 4 &&
+      (node.contains(view) || (view.contains(node) && !!node.querySelector(messages)))
+    );
+  }
+  const visited = new Set<Element>();
+  for (const message of Array.from(view.querySelectorAll(messages)).reverse()) {
+    for (let node = message.parentElement; node && !visited.has(node); node = node.parentElement) {
+      visited.add(node);
+      if (
+        scrollable(node) &&
+        /^(auto|scroll|overlay)$/.test(
+          root.defaultView?.getComputedStyle?.(node).overflowY ?? node.style.overflowY,
+        )
+      )
+        return node;
+    }
+  }
+  return searchConversationFibers(root, (fiber) => {
+    const states = fiberSources(fiber);
+    for (
+      let hook = fiber.memoizedState, index = 0;
+      isRecord(hook) && index < 80;
+      hook = hook.next, index++
+    )
+      states.push(hook.memoizedState);
+    for (const state of states) {
+      const candidates = isRecord(state) ? [state, ...Object.values(state)] : [state];
+      for (const value of candidates) {
+        const instance = field(value, 'current') ?? value;
+        const options = field(instance, 'options');
+        const owner = typeof field(options, 'getScrollElement') === 'function' ? options : instance;
+        const get = field(owner, 'getScrollElement');
+        if (typeof get !== 'function') continue;
+        try {
+          const node: unknown = get.call(owner);
+          if (scrollable(node)) return node;
+        } catch {
+          // The virtualizer's ref can be unavailable during mount.
+        }
+      }
+    }
+  });
 }
 
 export function getUserMessageContent(node: Element) {
@@ -986,63 +1112,164 @@ export interface UserMessagePayload {
   commentOverrides: unknown;
 }
 
-function isCommandKind(value: unknown) {
-  return (
-    typeof value === 'string' &&
-    /^(?:(?:userInput)?(?:skill|workflow|slashCommand|command|mention)(?:Item|Reference|Invocation)?)$/i.test(
-      value.replaceAll(/[-_]/g, ''),
-    )
+const messageItemKeys = [
+  'skill',
+  'workflow',
+  'slashCommand',
+  'command',
+  'mention',
+  'file',
+  'codeContextItem',
+  'directory',
+  'item',
+  'contextItem',
+];
+
+function itemPlaceholder(value: unknown, kind = '', depth = 0): string | undefined {
+  if (depth > 6) return;
+  const type = field(value, 'case') ?? field(value, 'type');
+  const normalized = (typeof type === 'string' ? type : kind).replaceAll(/[-_]/g, '');
+  for (const key of messageItemKeys) {
+    const child = field(value, key);
+    if (child === undefined) continue;
+    const placeholder = itemPlaceholder(child, key, depth + 1);
+    if (placeholder) return placeholder;
+  }
+  const inner = field(value, 'value');
+  if (inner !== undefined) {
+    const placeholder = itemPlaceholder(inner, normalized, depth + 1);
+    if (placeholder) return placeholder;
+  }
+  const command =
+    /^(?:userInput)?(?:skill|workflow|slashCommand|command)(?:Item|Reference|Invocation)?$/i.test(
+      normalized,
+    );
+  const mention = /^(?:userInput)?mention(?:Item|Reference)?$/i.test(normalized);
+  const file =
+    /^(?:userInput)?(?:file|directory|codeContextItem|contextItem|item)(?:Item|Reference)?$/i.test(
+      normalized,
+    );
+  if (!command && !mention && !file) return;
+  if (!command) {
+    for (const key of [
+      'relativePath',
+      'workspacePath',
+      'filePath',
+      'path',
+      'absolutePath',
+      'uri',
+      'absoluteUri',
+    ]) {
+      const entry = field(value, key);
+      const path = isRecord(entry) ? (field(entry, 'fsPath') ?? field(entry, 'path')) : entry;
+      if (typeof path !== 'string') continue;
+      const uriPath = /Uri$|^uri$/.test(key) ? (URL.parse(path)?.pathname ?? path) : path;
+      const normalizedPath = uriPath.replaceAll('\\', '/').replace(/\/$/, '');
+      const pathLabel = /^(?:\/|[\w]:\/)/.test(normalizedPath)
+        ? normalizedPath.split('/').at(-1)
+        : normalizedPath.replace(/^\.\//, '');
+      if (pathLabel && /^[\p{L}\p{N}_./-]*[\p{L}\p{N}_-]$/u.test(pathLabel)) return '@' + pathLabel;
+    }
+  }
+  if (/^(?:item|contextItem)$/i.test(normalized)) return;
+  const commandUri = command && (field(value, 'workflowUri') ?? field(value, 'skillUri'));
+  const commandFile =
+    typeof commandUri === 'string'
+      ? (URL.parse(commandUri)?.pathname ?? commandUri)
+          .replaceAll('\\', '/')
+          .split('/')
+          .filter(Boolean)
+          .at(-1)
+      : undefined;
+  const name = [
+    value,
+    ...['name', 'commandName', 'skillName', 'workflowName', 'displayName', 'label', 'id'].map(
+      (key) => field(value, key),
+    ),
+    commandFile?.replace(/\.[^.]+$/, ''),
+  ].find(
+    (entry): entry is string =>
+      typeof entry === 'string' &&
+      (command
+        ? /^[/@]?[\p{L}\p{N}][\p{L}\p{N}_-]*$/u
+        : /^@?[\p{L}\p{N}_./-]*[\p{L}\p{N}_-]$/u
+      ).test(entry),
   );
+  if (name) return (command ? '/' : '@') + name.replace(/^[/@]/, '');
 }
 
 export function userMessageItemPlaceholder(item: unknown): string | undefined {
-  const content = field(item, 'chunk') ?? field(item, 'content');
-  const kind = field(content, 'case') ?? field(item, 'type') ?? field(item, 'case');
-  const named = ['skill', 'workflow', 'slashCommand', 'command', 'mention'].find(
-    (key) => field(item, key) !== undefined || field(content, key) !== undefined,
+  return itemPlaceholder(field(item, 'chunk') ?? field(item, 'content')) ?? itemPlaceholder(item);
+}
+
+export interface ComposerMention {
+  kind: 'slash' | 'mention';
+  raw: string;
+  query: string;
+  start: number;
+  end: number;
+}
+
+const mentionBoundary = /(?:^|(?<=[\s\p{Script=Han}([{“‘"'〈《「『【（，。！？；：、,!?;:]))/u
+  .source;
+const mentionEnd =
+  /(?=$|[\s,!?;:()[\]{}"'“”‘’，。！？；：（）、【】《》〈〉「」『』]|\.(?=$|[^\p{L}\p{N}_./-]))/u
+    .source;
+const mentionAtCaret = new RegExp(
+  mentionBoundary + /(?:\/[\p{L}\p{N}_-]*|@[\p{L}\p{N}_./-]*)$/u.source,
+  'u',
+);
+const mentionBody = /\/[\p{L}\p{N}][\p{L}\p{N}_-]*|@[\p{L}\p{N}_./-]*[\p{L}\p{N}_-]/u.source;
+
+function composerMentionPrefix(text: string, start: number) {
+  const prefix = text
+    .slice(0, start)
+    .match(/[^\s,;!?()[\]{}"'“”‘’，。！？；：（）、【】《》〈〉「」『』]+$/u)?.[0];
+  return !prefix || (!/[\\/@]/.test(prefix) && !/^(?:[a-z]|https?|file):$/i.test(prefix));
+}
+
+export function composerMentionAtCaret(text: string, end: number): ComposerMention | undefined {
+  const match = mentionAtCaret.exec(text.slice(0, end));
+  if (!match || !composerMentionPrefix(text, match.index)) return;
+  const raw = match[0];
+  const query = raw.slice(1);
+  if (query.length > 256 || (raw.startsWith('@') && query.startsWith('/'))) return;
+  return { kind: raw.startsWith('/') ? 'slash' : 'mention', raw, query, start: match.index, end };
+}
+
+export function extractComposerMentions(
+  text: string,
+  chosen?: ReadonlySet<string>,
+): ComposerMention[] {
+  // Keep a chosen path containing spaces or punctuation together when resending it.
+  const literals = chosen?.size
+    ? [...chosen]
+        .sort((a, b) => b.length - a.length)
+        .map((raw) => raw.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'))
+    : [];
+  const pattern = new RegExp(
+    mentionBoundary + '(?:' + [...literals, mentionBody].join('|') + ')' + mentionEnd,
+    'gu',
   );
-  if (!named && !isCommandKind(kind)) return;
-  const value =
-    (named && (field(item, named) ?? field(content, named))) ||
-    field(content, 'value') ||
-    field(item, 'value') ||
-    item;
-  const nested = ['skill', 'workflow', 'slashCommand', 'command', 'mention']
-    .map((key) => field(value, key))
-    .find((entry) => entry !== undefined);
-  const name = [nested, value, item]
-    .flatMap((source) => [
-      source,
-      ...['name', 'commandName', 'skillName', 'workflowName', 'displayName', 'label', 'id'].map(
-        (key) => field(source, key),
-      ),
-    ])
-    .find(
-      (entry): entry is string =>
-        typeof entry === 'string' && /^[/@]?[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(entry),
-    );
-  if (!name) return;
-  const prefix =
-    name.startsWith('/') || name.startsWith('@')
-      ? name[0]
-      : /mention/i.test(String(named ?? kind))
-        ? '@'
-        : '/';
-  return prefix + name.replace(/^[/@]/, '');
+  return Array.from(text.matchAll(pattern), (match): ComposerMention => ({
+    kind: match[0].startsWith('/') ? 'slash' : 'mention',
+    raw: match[0],
+    query: match[0].slice(1),
+    start: match.index,
+    end: match.index + match[0].length,
+  })).filter(({ start }) => composerMentionPrefix(text, start));
 }
 
 function messageTokens(text: string) {
-  return [
-    ...text.matchAll(/(?<!\S)([/@][\p{L}\p{N}][\p{L}\p{N}_-]*)(?=$|[\s,!?;:)\]}，。！？；：）])/gu),
-  ].map((match) => ({ value: match[0], index: match.index }));
+  return extractComposerMentions(text).map(({ raw, start }) => ({ value: raw, index: start }));
 }
 
 export function extractSlashCommands(text: string): string[] {
   return [
     ...new Set(
-      messageTokens(text)
-        .map(({ value }) => value)
-        .filter((token) => token.startsWith('/')),
+      extractComposerMentions(text)
+        .filter(({ kind }) => kind === 'slash')
+        .map(({ raw }) => raw),
     ),
   ];
 }
@@ -1084,6 +1311,18 @@ function textItem(item: unknown): string | undefined {
 
 export function hasUserMessageAttachments({ items, media }: UserMessagePayload) {
   return media.length > 0 || items.some((item) => textItem(item) === undefined);
+}
+
+export function hasUnrebuildableUserMessageAttachments({
+  items,
+  media,
+  commentOverrides,
+}: UserMessagePayload) {
+  return (
+    media.length > 0 ||
+    (Array.isArray(commentOverrides) ? commentOverrides.length > 0 : !!commentOverrides) ||
+    items.some((item) => textItem(item) === undefined && !userMessageItemPlaceholder(item))
+  );
 }
 
 export function replaceUserMessageText(items: readonly unknown[], text: string): unknown[] {
@@ -1245,6 +1484,48 @@ function hostCommandRegistry(owner: unknown) {
   };
 }
 
+export function findHostSlashCommandSuggestions(root: Document, query: string) {
+  const items = new Map<string, MentionSuggestion>();
+  const seen = new Set<unknown>();
+  const search = query.toLowerCase();
+  searchConversationFibers(root, (fiber) => {
+    for (const source of fiberSources(fiber)) {
+      for (const context of [source, field(source, 'cascadeContext'), field(source, 'services')]) {
+        const composer = field(context, 'composer') ?? field(context, 'composerService');
+        const service = field(context, 'slashCommandService');
+        for (const owner of [context, composer, service]) {
+          const registry =
+            field(owner, 'slashCommands') ??
+            field(owner, 'slashCommandRegistry') ??
+            (owner === service ? field(owner, 'commands') : undefined);
+          if (!registry || seen.has(registry)) continue;
+          seen.add(registry);
+          const entries =
+            registry instanceof Map
+              ? registry.entries()
+              : Array.isArray(registry)
+                ? registry.map((item) => [undefined, item])
+                : isRecord(registry)
+                  ? Object.entries(registry)
+                  : [];
+          for (const [key, entry] of entries) {
+            const name = field(entry, 'name') ?? field(entry, 'command') ?? key ?? entry;
+            if (typeof name !== 'string' || !/^\/?[\p{L}\p{N}][\p{L}\p{N}_-]{0,255}$/u.test(name))
+              continue;
+            const value = name.replace(/^\//, '');
+            const label = value.toLowerCase();
+            if (label.includes(search) && !items.has(label)) {
+              items.set(label, { kind: 'slash', value, label: '/' + value });
+              if (items.size === 30) return true;
+            }
+          }
+        }
+      }
+    }
+  });
+  return [...items.values()];
+}
+
 export function findHostSessionServices(root: Document) {
   const services: {
     forkConversation?: HostMethod;
@@ -1309,7 +1590,12 @@ export function findHostSessionServices(root: Document) {
         ]) {
           capture(
             'parseCommandItems',
-            hostMethod(owner, ['parseSlashCommands', 'parseUserInputItems', 'parseComposerInput']),
+            hostMethod(owner, [
+              'parseCommandItems',
+              'parseSlashCommands',
+              'parseUserInputItems',
+              'parseComposerInput',
+            ]),
           );
           capture(
             'commandItems',

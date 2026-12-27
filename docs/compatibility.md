@@ -17,7 +17,7 @@
 ## 2. 单模块沙箱与自动熔断机制
 
 - **模块注册与隔离**（`src/shared/compat.ts`、`src/injected/renderer-supervisor.ts`、`src/injected/index.ts`）：
-  - 渲染端全部 16 个功能模块均分配稳定 ID 并经由 `createRendererSupervisor` 隔离执行 `mount()` / `update()` / `unmount()`。
+  - 渲染端全部 17 个功能模块均分配稳定 ID 并经由 `createRendererSupervisor` 隔离执行 `mount()` / `update()` / `unmount()`。
   - 单次异常会被捕获并记录脱敏原因（剥离绝对/相对路径与引号敏感片段，截断至 ≤120 字符），**不会中断同批兄弟模块渲染**。
 - **滑动窗口自动熔断**：
   - 单个模块在 `10s`（`MODULE_BREAKER_WINDOW_MS = 10_000`）滑动窗口内累计异常达到 `3` 次（`MODULE_BREAKER_THRESHOLD = 3`）时，自动进入 `degraded` 降级态。
@@ -36,6 +36,7 @@
 | `telemetry`            | `src/injected/telemetry-ui.ts`         | 输入框工具栏、`[data-testid="model-selector-trigger"]`、助手回复底栏、Fiber 配额 Context                          | 宿主配额不可读时回退 Sidecar LS RPC 与离线缓存                                                                                         |
 | `partitions`           | `src/injected/partitions-ui.ts`        | 侧栏容器、`project-header-container`、`[data-index]` / `@tanstack/react-virtual` Fiber 实例、会话菜单             | 600 行内展开侧栏虚拟器全量原生行后启用单一滚动条 `renderFlow`；缺失虚拟器或超限时自动保底回退原生虚拟滚动，卸载 100% 还原 `setOptions` |
 | `session-actions`      | `src/injected/session-actions.ts`      | `[data-testid="user-input-step"]`、助手回复工具栏、Fiber `revertToIndex` / `sendMessage` / Skill 解析器、主输入框 | 新斜杠命令优先走宿主解析器/注册表，否则撤回后回退宿主输入框提交；失败保留恢复草稿横幅                                                  |
+| `draft-guard`          | `src/injected/draft-guard.ts`          | 宿主主输入框（`textarea` / `contenteditable` / Lexical）、发送按钮、`conversationId` 会话路由                     | 仅在目标输入框为空时静默回填并附带一键「清空」Toast；非空绝不覆写，草稿原文零进日志                                                    |
 | `worker-progress`      | `src/injected/worker-progress-ui.ts`   | 输入框工具栏、`conversationId` 会话路由                                                                           | 严格按 `conversationId` 隔离，无任务/失焦 0-FPS 停表                                                                                   |
 | `model-picker`         | `src/injected/model-picker.ts`         | `[data-testid="model-selector-trigger"]`、原生模型下拉菜单                                                        | 面板异常或关闭时完整回退宿主原生下拉菜单                                                                                               |
 | `turn-outline`         | `src/injected/turn-outline.ts`         | 对话滚动区、用户/助手消息锚点                                                                                     | 节点缺失时不挂载目录圆点                                                                                                               |
@@ -51,6 +52,6 @@
 
 ## 4. 宿主升级后的核验与更新流程
 
-1. 升级 Antigravity 后，打开设置弹窗「系统与启动 → 兼容性与模块健康」，核对识别到的宿主版本与 16 个模块运行态；
+1. 升级 Antigravity 后，打开设置弹窗「系统与启动 → 兼容性与模块健康」，核对识别到的宿主版本与 17 个模块运行态；
 2. 实机快速冒烟：侧栏快速滚到底部与回滚、原位编辑含 `/skill` 重发、分支按钮、模型选择器、遥测与右键菜单；
 3. 若全部核心契约通过实机验证，更新 `src/shared/compat.ts` 中的 `VERIFIED_HOST_RANGE`、本兼容矩阵与配套回归单测。

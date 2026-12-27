@@ -25,6 +25,7 @@ import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
 import { createModelPicker } from './model-picker.ts';
 import { createPartitionsUi } from './partitions-ui.ts';
+import { createDraftGuard } from './draft-guard.ts';
 import { createSessionActions } from './session-actions.ts';
 import { findActiveConversationId } from './selectors.ts';
 import { createSettingsModal } from './settings-modal.ts';
@@ -100,6 +101,7 @@ function startRenderer(host: Window) {
     telemetry: () => createTelemetryUi(context.document, { managedActivation: true }),
     partitions: () => createPartitionsUi(context.document),
     'session-actions': () => sessionActions,
+    'draft-guard': () => createDraftGuard(context.document),
     'worker-progress': () => createWorkerProgressUi(context.document),
     'model-picker': () => createModelPicker(context.document),
     'turn-outline': () => createTurnOutline(context.document),

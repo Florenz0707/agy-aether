@@ -1,14 +1,28 @@
-import type { ForkSessionResult } from '../shared/protocol.ts';
+import { isDraftKey, isDraftText, type ForkSessionResult } from '../shared/protocol.ts';
 import { isConversationId } from '../shared/telemetry.ts';
+import {
+  appendComposerText,
+  composerPillSelector,
+  composerValue,
+  deleteComposerSuffix,
+  normalizeComposerText,
+  readComposer,
+  readOnlyComposer,
+  unavailableComposer,
+  writeComposer,
+} from './composer.ts';
+import { createDraftWriter, DRAFTS_CLEAR_EVENT } from './draft-writer.ts';
+import { attachEditMentionMenu } from './edit-mention-menu.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import {
   chat,
   editedMessageText,
-  extractSlashCommands,
+  extractComposerMentions,
   field,
   findActiveConversationId,
   findAssistantResponseAnchors,
   findComposerTelemetryAnchor,
+  findConversationScrollContainer,
   findHostSessionServices,
   findUserStepAnchors,
   findResponseToolbar,
@@ -23,13 +37,16 @@ import {
   getUserMessageContent,
   getUserStepIndex,
   hasUserMessageAttachments,
+  hasUnrebuildableUserMessageAttachments,
   isConversationStreaming,
   isCurrentAssistantReply,
+  reactFiber,
   readUserMessagePayload,
   replaceUserMessageText,
   sessionAnchorAttributes,
   sessionAnchorSelector,
   userMessageItemPlaceholder,
+  type ComposerMention,
   type UserMessagePayload,
 } from './selectors.ts';
 import {
@@ -111,9 +128,12 @@ interface AnchorButton {
 
 interface Draft {
   conversationId: string;
+  stepIndex: number;
   text: string;
-  payload: UserMessagePayload;
+  payload?: UserMessagePayload;
+  reverted?: boolean;
   failure?: string;
+  chosenMentions?: Set<string>;
 }
 
 interface Placement {
@@ -123,6 +143,7 @@ interface Placement {
 
 interface Edit {
   conversationId: string;
+  stepIndex: number;
   box: HTMLDivElement;
   field: HTMLTextAreaElement;
   error: ReturnType<typeof createFieldError>;
@@ -140,6 +161,13 @@ interface Edit {
   payload: UserMessagePayload;
   recovery: boolean;
   events: AbortController;
+  mentions: ReturnType<typeof attachEditMentionMenu> | undefined;
+}
+
+class EditError extends Error {}
+
+function editDraftKey({ conversationId, stepIndex }: Pick<Draft, 'conversationId' | 'stepIndex'>) {
+  return `edit:${conversationId}:${stepIndex}`;
 }
 
 function errorMessage(error: unknown) {
@@ -147,89 +175,8 @@ function errorMessage(error: unknown) {
   return typeof message === 'string' && message ? message : '宿主操作失败';
 }
 
-const composerInput = "textarea, [contenteditable='true']";
-const composerSend = [
-  "[data-testid='send-button']",
-  "[data-testid='send-message-button']",
-  "[data-testid='composer-send-button']",
-  "[data-testid='send-message']",
-  "[data-testid='input-send-button']",
-  "button[type='submit']",
-  "button[aria-label='Send']",
-  "button[aria-label='Send message']",
-  "button[aria-label='发送']",
-  "button[title='Send']",
-  "button[title='发送']",
-].join(', ');
-const unavailableComposer = "[data-aether-ui], [hidden], [inert], [aria-hidden='true']";
-
-function readComposer(doc: Document) {
-  const root = [
-    ...doc.querySelectorAll(
-      `${chat.composer}, textarea[aria-label="Message input"], [contenteditable="true"][aria-label="Message input"]`,
-    ),
-  ].find((candidate) => !candidate.closest(unavailableComposer));
-  if (!root) return;
-  const input = (
-    root.matches(composerInput) ? root : root.querySelector(composerInput)
-  ) as HTMLElement | null;
-  if (!input || input.closest(unavailableComposer)) return;
-  const shell = root.closest(
-    "form, .surface-composer, [data-testid='composer-container'], [data-testid='composer-card']",
-  );
-  const send = (root.querySelector(composerSend) ??
-    shell?.querySelector(composerSend) ??
-    root.parentElement?.querySelector(composerSend)) as HTMLElement | null | undefined;
-  return { root, input, send, shell };
-}
-
-function textareaInput(input: HTMLElement): input is HTMLTextAreaElement {
-  return input.tagName === 'TEXTAREA';
-}
-
-function composerValue(input: HTMLElement) {
-  return textareaInput(input) ? input.value : (input.innerText ?? input.textContent ?? '');
-}
-
-function writeComposer(input: HTMLElement, text: string) {
-  const doc = input.ownerDocument;
-  const win = doc.defaultView;
-  input.focus();
-  if (textareaInput(input)) {
-    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
-    if (setter) setter.call(input, text);
-    else input.value = text;
-  } else {
-    const selection = doc.getSelection?.();
-    if (selection && doc.execCommand) {
-      selection.selectAllChildren(input);
-      if (doc.execCommand('insertText', false, text)) return;
-    }
-    // Lexical needs its model updated by the browser edit or its beforeinput handler.
-    if (input.hasAttribute('data-lexical-editor')) {
-      if (win?.InputEvent)
-        input.dispatchEvent(
-          new win.InputEvent('beforeinput', {
-            bubbles: true,
-            cancelable: true,
-            inputType: 'insertText',
-            data: text,
-          }),
-        );
-      return;
-    }
-    input.textContent = text;
-  }
-  const Input = win?.InputEvent;
-  input.dispatchEvent(
-    Input
-      ? new Input('input', { bubbles: true, inputType: 'insertText', data: text })
-      : new Event('input', { bubbles: true }),
-  );
-}
-
-async function waitForComposer<T>(check: () => T | undefined) {
-  const deadline = Date.now() + 1000;
+async function waitForComposer<T>(check: () => T | undefined, timeout = 1000) {
+  const deadline = Date.now() + timeout;
   do {
     const result = check();
     if (result !== undefined) return result;
@@ -237,19 +184,173 @@ async function waitForComposer<T>(check: () => T | undefined) {
   } while (Date.now() < deadline);
 }
 
+const typeaheadMenu = [
+  "[role='listbox']",
+  "[role='menu']",
+  '#typeahead-menu',
+  "[id*='typeahead' i]",
+  "[class*='typeahead' i]",
+  '[data-lexical-typeahead]',
+  ...['typeahead', 'mention', 'slash', 'skill', 'file'].map((name) => `[data-testid*='${name}' i]`),
+].join(', ');
+const floatingMenu = [
+  '[data-floating-ui-portal]',
+  '[data-floating-ui-placement]',
+  '[data-radix-popper-content-wrapper]',
+  '[popover]',
+].join(', ');
+const typeaheadOption = [
+  'li',
+  'button',
+  "[role='option']",
+  "[role='menuitem']",
+  '[aria-selected]',
+  '[data-selected]',
+  '[tabindex]',
+  '.cursor-pointer',
+].join(', ');
+
+function composerOptions(input: HTMLElement) {
+  const doc = input.ownerDocument;
+  const root = input.closest(chat.composer) ?? input;
+  const menuSelector = `${typeaheadMenu}, ${floatingMenu}`;
+  const options = new Map<HTMLElement, string>();
+  const available = (option: HTMLElement) =>
+    !option.contains(input) &&
+    !input.contains(option) &&
+    !option.closest(unavailableComposer) &&
+    !option.matches(":disabled, [aria-disabled='true'], [role='listbox'], [role='menu']") &&
+    option.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false;
+  for (const option of doc.body.querySelectorAll<HTMLElement>(typeaheadOption)) {
+    if (!available(option)) continue;
+    if (!option.closest(menuSelector) && !option.matches("[role='option'], [role='menuitem']")) {
+      let layer = option.parentElement;
+      while (layer && layer !== doc.body && !layer.contains(root)) {
+        const position =
+          doc.defaultView?.getComputedStyle?.(layer).position ?? layer.style.position;
+        if (/^(absolute|fixed)$/.test(position) || layer.parentElement === doc.body) break;
+        layer = layer.parentElement;
+      }
+      if (!layer || layer === doc.body || layer.contains(root)) continue;
+    }
+    options.set(option, optionLabels(option).join('\n'));
+  }
+  for (const menu of doc.body.querySelectorAll<HTMLElement>(menuSelector)) {
+    if (
+      menu.closest(unavailableComposer) ||
+      Array.from(options.keys()).some((option) => menu.contains(option))
+    )
+      continue;
+    for (const option of menu.querySelectorAll<HTMLElement>('div')) {
+      if (!available(option)) continue;
+      const props = reactFiber(option, '__reactProps$');
+      if (
+        option.onclick ||
+        ['onClick', 'onPointerDown', 'onMouseDown'].some(
+          (name) => typeof field(props, name) === 'function',
+        ) ||
+        doc.defaultView?.getComputedStyle?.(option).cursor === 'pointer'
+      )
+        options.set(option, optionLabels(option).join('\n'));
+    }
+  }
+  for (const option of options.keys()) {
+    for (let parent = option.parentElement; parent; parent = parent.parentElement) {
+      if (!options.has(parent)) continue;
+      options.delete(option);
+      break;
+    }
+  }
+  return options;
+}
+
+function optionLabels(option: HTMLElement) {
+  const lines = (option.innerText ?? option.textContent ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const leaves = Array.from(option.querySelectorAll<HTMLElement>('*'))
+    .filter((element) => !element.childElementCount)
+    .map((element) => element.textContent?.trim())
+    .filter((label): label is string => !!label);
+  return [
+    option.getAttribute('data-value'),
+    option.getAttribute('data-path'),
+    option.getAttribute('aria-label'),
+    option.getAttribute('title'),
+    ...[lines, leaves].flatMap((labels) =>
+      labels.flatMap((label, index) => {
+        const next = labels[index + 1];
+        return next ? [label, next + '/' + label, label + '/' + next, label + ' ' + next] : [label];
+      }),
+    ),
+  ];
+}
+
+function matchingComposerOption(options: HTMLElement[], token: ComposerMention) {
+  const normalize = (value: string) =>
+    value
+      .trim()
+      .replace(/^[/@](?!\/)/, '')
+      .replaceAll('\\', '/')
+      .replace(/\/{2,}/g, '/')
+      .replace(/^\.\//, '')
+      .toLowerCase();
+  const query = normalize(token.query);
+  const matches = options
+    .map((option) => {
+      const score = Math.max(
+        0,
+        ...optionLabels(option).map((label) => {
+          if (!label) return 0;
+          const value = normalize(label);
+          if (value === query) return 3;
+          if (value.endsWith('/' + query) || value.startsWith(query + ' ')) return 2;
+          return 0;
+        }),
+      );
+      return { option, score };
+    })
+    .filter(({ score }) => score > 0)
+    .sort((a, b) => b.score - a.score);
+  const best = matches[0];
+  if (best && best.score !== matches[1]?.score) return best.option;
+}
+
+function composerKey(input: HTMLElement, type: 'keyup' | 'keydown', key: string) {
+  const Keyboard = input.ownerDocument.defaultView?.KeyboardEvent;
+  if (Keyboard) input.dispatchEvent(new Keyboard(type, { key, bubbles: true, cancelable: true }));
+}
+
+function clickComposerOption(option: HTMLElement) {
+  const view = option.ownerDocument.defaultView;
+  const Mouse = view?.MouseEvent;
+  if (!Mouse) return option.click();
+  const down = { bubbles: true, cancelable: true, button: 0, buttons: 1 };
+  const Pointer = view.PointerEvent ?? Mouse;
+  option.dispatchEvent(
+    new Pointer('pointerdown', { ...down, pointerId: 1, pointerType: 'mouse', isPrimary: true }),
+  );
+  option.dispatchEvent(new Mouse('mousedown', down));
+  option.dispatchEvent(new Mouse('mouseup', { ...down, buttons: 0 }));
+  option.dispatchEvent(new Mouse('click', { ...down, buttons: 0 }));
+}
+
 async function submitThroughComposer(
   doc: Document,
   text: string,
+  tokens: ComposerMention[],
   active: () => boolean,
+  chosenMentions: ReadonlySet<string> | undefined,
   submit?: () => unknown,
 ) {
   const composer = await waitForComposer(() => {
-    if (!active()) throw new Error('会话已切换，已保留修改。');
+    if (!active()) throw new EditError('会话已切换，已保留修改。');
     const found = readComposer(doc);
-    if (!found || found.input.matches(":disabled, [readonly], [aria-disabled='true']")) return;
+    if (!found || found.input.matches(readOnlyComposer)) return;
     return found;
   });
-  if (!composer) throw new Error('宿主输入框不可用，已保留修改。');
+  if (!composer) throw new EditError('宿主输入框不可用，已保留修改。');
   const { input } = composer;
   if (
     composerValue(input).trim() ||
@@ -257,30 +358,163 @@ async function submitThroughComposer(
       "[data-attachment-id], [data-testid='attachment-chip'], [data-testid='composer-attachment']",
     )
   )
-    throw new Error('宿主输入框已有草稿，请先处理后重试。');
-  writeComposer(input, text);
-  const ready = await waitForComposer(() => {
-    if (!active()) throw new Error('会话已切换，已保留修改。');
+    throw new EditError('宿主输入框已有草稿，请先处理后重试。');
+  function checkInput() {
+    if (!active()) throw new EditError('会话已切换，已保留修改。');
     const current = readComposer(doc);
-    if (!current || composerValue(current.input).trim() !== text.trim()) return;
-    if (submit) return current;
-    if (
-      current.send &&
-      !current.send.closest(unavailableComposer) &&
-      !current.send.matches(":disabled, [aria-disabled='true']")
-    )
-      return current;
+    if (current?.input !== input || input.matches(readOnlyComposer))
+      throw new EditError('宿主输入框已切换，已保留修改。');
+    return current;
+  }
+  const lexical = input.hasAttribute('data-lexical-editor');
+  if (!lexical && tokens.some(({ raw }) => chosenMentions?.has(raw)))
+    throw new EditError('当前宿主输入框无法添加所选技能或文件，已保留修改。');
+  const normalize = (value: string) => normalizeComposerText(value).replaceAll(' ', ' ');
+  let typeaheadOpen = () => false;
+  if (lexical) {
+    async function append(segment: string) {
+      if (!segment) return;
+      checkInput();
+      const before = normalize(composerValue(input));
+      const suffix = normalize(segment);
+      appendComposerText(input, segment);
+      await Promise.resolve();
+      if (!suffix.trim()) return;
+      if (
+        !(await waitForComposer(() => {
+          checkInput();
+          const value = normalize(composerValue(input));
+          return value !== before && value.endsWith(suffix) ? true : undefined;
+        }))
+      )
+        throw new EditError('宿主未接受编辑内容，已保留修改。');
+    }
+
+    let offset = 0;
+    let baseline = composerOptions(input);
+    function candidates() {
+      checkInput();
+      return Array.from(composerOptions(input))
+        .filter(([node, label]) => baseline.get(node) !== label)
+        .map(([node]) => node);
+    }
+    typeaheadOpen = () => input.getAttribute('aria-expanded') === 'true' || candidates().length > 0;
+    async function query(trigger: string, value: string, spacer = '') {
+      input.focus({ preventScroll: true });
+      await append(spacer);
+      composerKey(input, 'keydown', trigger);
+      await append(trigger);
+      composerKey(input, 'keyup', trigger);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await append(value);
+      composerKey(input, 'keyup', Array.from(value).at(-1) ?? trigger);
+    }
+
+    for (const token of tokens) {
+      await append(text.slice(offset, token.start));
+      offset = token.end;
+      baseline = composerOptions(input);
+      const trigger = token.raw.charAt(0);
+      const prefix = composerValue(input);
+      const spacer = prefix && !/[\s(]$/.test(prefix) ? ' ' : '';
+      await query(trigger, token.query, spacer);
+      const basename = token.kind === 'mention' ? token.query.split('/').at(-1) : undefined;
+      const match = () => matchingComposerOption(candidates(), token);
+      let found = await waitForComposer(match, basename && basename !== token.query ? 900 : 2000);
+      let typed = token.raw;
+      if (!found && basename && basename !== token.query && deleteComposerSuffix(input, typed)) {
+        typed = trigger + basename;
+        await query(trigger, basename);
+        found = await waitForComposer(match, 1100);
+      }
+      if (!found) {
+        if (typeaheadOpen()) {
+          composerKey(input, 'keydown', 'Escape');
+          if (!(await waitForComposer(() => (!typeaheadOpen() ? true : undefined), 250)))
+            throw new EditError('宿主未关闭提及菜单，已保留修改。');
+        }
+        if (chosenMentions?.has(token.raw))
+          throw new EditError('宿主找不到所选技能或文件，已保留修改。');
+        if (typed !== token.raw || spacer) {
+          if (!deleteComposerSuffix(input, spacer + typed))
+            throw new EditError('宿主未接受编辑内容，已保留修改。');
+          await append(token.raw);
+          if (typeaheadOpen()) {
+            composerKey(input, 'keydown', 'Escape');
+            if (!(await waitForComposer(() => (!typeaheadOpen() ? true : undefined), 250)))
+              throw new EditError('宿主未关闭提及菜单，已保留修改。');
+          }
+        }
+        continue;
+      }
+
+      const option = found;
+      const pills = new Set(input.querySelectorAll(composerPillSelector));
+      const before = composerValue(input);
+      const newPill = () =>
+        Array.from(input.querySelectorAll(composerPillSelector)).find((pill) => !pills.has(pill));
+      const selected = () => {
+        const open = typeaheadOpen();
+        return !open &&
+          (newPill() || (!chosenMentions?.has(token.raw) && composerValue(input) !== before))
+          ? true
+          : undefined;
+      };
+      clickComposerOption(option);
+      let confirmed = await waitForComposer(selected, 150);
+      for (const key of ['Enter', 'Tab']) {
+        if (confirmed || newPill()) break;
+        const live = candidates();
+        const activeId = input.getAttribute('aria-activedescendant');
+        const activeOption = live.find(
+          (candidate) =>
+            (activeId && candidate.id === activeId) ||
+            candidate.matches("[aria-selected='true'], [data-selected='true'], [data-highlighted]"),
+        );
+        if (!typeaheadOpen() || (activeOption ?? live[0]) !== option) break;
+        input.focus({ preventScroll: true });
+        // Lexical's editor listener handles selection before the host's outer send shortcuts.
+        input.addEventListener('keydown', (event) => event.stopPropagation(), { once: true });
+        composerKey(input, 'keydown', key);
+        confirmed = await waitForComposer(selected, 150);
+      }
+      if (!confirmed) throw new EditError('宿主未确认提及选项，已保留修改。');
+      const pill = newPill();
+      if (spacer && pill) deleteComposerSuffix(input, ' ', pill);
+      if (/[ \u00a0]$/.test(composerValue(input))) {
+        if (text[offset] === ' ') offset++;
+        else if (pill) deleteComposerSuffix(input, ' ');
+      }
+    }
+    await append(text.slice(offset));
+  } else {
+    writeComposer(input, text);
+  }
+  const ready = await waitForComposer(() => {
+    const current = checkInput();
+    const value = normalize(composerValue(input)).trim();
+    if (!value || (!lexical && value !== normalize(text).trim()) || typeaheadOpen()) return;
+    return current;
   });
-  if (!ready) throw new Error('宿主未接受编辑内容，已保留修改。');
+  if (!ready) throw new EditError('宿主未接受编辑内容，已保留修改。');
   if (submit) await submit();
-  else ready.send?.click();
+  else if (
+    ready.send &&
+    !ready.send.closest(unavailableComposer) &&
+    !ready.send.matches(":disabled, [aria-disabled='true']")
+  )
+    ready.send.click();
+  else {
+    input.focus({ preventScroll: true });
+    composerKey(input, 'keydown', 'Enter');
+  }
   const sent = await waitForComposer(() => {
-    if (!active()) throw new Error('会话已切换，已保留修改。');
+    if (!active()) throw new EditError('会话已切换，已保留修改。');
     if (isConversationStreaming(doc)) return true;
     const current = readComposer(doc);
     if (current && !composerValue(current.input).trim()) return true;
   });
-  if (!sent) throw new Error('无法确认宿主已发送，请检查输入框与会话。');
+  if (!sent) throw new EditError('无法确认宿主已发送，请检查输入框与会话。');
 }
 
 async function parseNewCommandItems(
@@ -294,16 +528,15 @@ async function parseNewCommandItems(
       .catch(() => undefined);
     const items = field(parsed, 'items') ?? field(parsed, 'userInputItems') ?? parsed;
     if (Array.isArray(items)) {
+      const pending = [...commands];
       const matches = items.filter((item) => {
         const placeholder = userMessageItemPlaceholder(item);
-        return placeholder !== undefined && commands.includes(placeholder);
+        const index = placeholder === undefined ? -1 : pending.indexOf(placeholder);
+        if (index === -1) return false;
+        pending.splice(index, 1);
+        return true;
       });
-      if (
-        commands.every((command) =>
-          matches.some((item) => userMessageItemPlaceholder(item) === command),
-        )
-      )
-        return matches;
+      if (!pending.length) return matches;
     }
   }
   return services.commandItems?.(commands);
@@ -437,6 +670,8 @@ export function createSessionActions(doc: Document): RendererModule & {
   const branchButtons = new Map<Element, AnchorButton>();
   const editButtons = new Map<Element, AnchorButton>();
   const drafts = new Map<string, Draft>();
+  const attemptedDrafts = new WeakSet<Draft>();
+  const latestEdits = new Map<string, Draft>();
   let state: RendererState | undefined;
   let context: RendererContext | undefined;
   let observer: MutationObserver | undefined;
@@ -454,6 +689,11 @@ export function createSessionActions(doc: Document): RendererModule & {
   let editing = false;
   let branchVersion = 0;
   let editVersion = 0;
+  let draftWriter: ReturnType<typeof createDraftWriter> | undefined;
+  let draftEvents: AbortController | undefined;
+  let lookupConversation: string | null | undefined;
+  let lookupVersion = 0;
+  let locating: { draft: Draft; events: AbortController } | undefined;
 
   const branchEnabled = () => !!state?.config.enabled && state.config.workflow.branchSession;
   const editEnabled = () => !!state?.config.enabled && state.config.workflow.messageEdit;
@@ -731,6 +971,61 @@ export function createSessionActions(doc: Document): RendererModule & {
     );
   }
 
+  function removeDraft(draft: Pick<Draft, 'conversationId' | 'stepIndex'>) {
+    const saved = drafts.get(draft.conversationId);
+    if (saved?.stepIndex === draft.stepIndex) drafts.delete(draft.conversationId);
+    draftWriter?.remove(editDraftKey(draft));
+    ++lookupVersion;
+  }
+
+  function deleteOlderEditDrafts(draft: Draft, writer: NonNullable<typeof draftWriter>) {
+    const { conversationId, stepIndex } = draft;
+    latestEdits.set(conversationId, draft);
+    if (drafts.get(conversationId)?.stepIndex !== stepIndex) drafts.delete(conversationId);
+    const prefix = `edit:${conversationId}:`;
+    const currentKey = editDraftKey(draft);
+    void context?.bridge
+      .call('drafts:list', { prefix })
+      .then((entries) => {
+        if (latestEdits.get(conversationId) !== draft || draftWriter !== writer) return;
+        latestEdits.delete(conversationId);
+        for (const { key } of entries)
+          if (key.startsWith(prefix) && key !== currentKey) writer.remove(key);
+      })
+      .catch(() => {});
+  }
+
+  function loadDraft(conversationId: string | null) {
+    if (!draftWriter || lookupConversation === conversationId) return;
+    lookupConversation = conversationId;
+    const version = ++lookupVersion;
+    if (!conversationId || drafts.has(conversationId)) return;
+    const prefix = `edit:${conversationId}:`;
+    void context?.bridge
+      .call('drafts:list', { prefix })
+      .then((entries) => {
+        if (
+          !draftWriter ||
+          lookupVersion !== version ||
+          findActiveConversationId(doc) !== conversationId ||
+          drafts.has(conversationId)
+        )
+          return;
+        const draft = entries
+          .filter(({ key }) => key.startsWith(prefix) && isDraftKey(key))
+          .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+        if (!draft) return;
+        drafts.set(conversationId, {
+          conversationId,
+          stepIndex: Number(draft.key.slice(prefix.length)),
+          text: draft.text,
+          ...(draft.reverted !== undefined ? { reverted: draft.reverted } : {}),
+        });
+        syncDraft(conversationId);
+      })
+      .catch(() => {});
+  }
+
   function closeEditor() {
     if (!editor) return;
     const { source, box, events, wrappers } = editor;
@@ -766,7 +1061,10 @@ export function createSessionActions(doc: Document): RendererModule & {
     placement: { parent: Element; before: Node | null },
     source?: Edit['source'],
   ) {
+    draftWriter?.flush();
     closeEditor();
+    clearBanner();
+    ++lookupVersion;
     const events = new AbortController();
     const { signal } = events;
     const box = doc.createElement('div');
@@ -775,27 +1073,74 @@ export function createSessionActions(doc: Document): RendererModule & {
     if (!source) box.setAttribute('data-recovery', '');
     const field = doc.createElement('textarea');
     field.setAttribute('aria-label', '编辑消息');
+    field.setAttribute('data-aether-ui', '');
     field.value = draft.text;
+    const mentions =
+      context &&
+      attachEditMentionMenu(doc, field, {
+        bridge: context.bridge,
+        conversationId: draft.conversationId,
+        signal,
+        chosen: (draft.chosenMentions ??= new Set()),
+      });
     const error = createFieldError(doc);
     function autoResize() {
       field.style.height = 'auto';
       field.style.height = `${field.scrollHeight}px`;
     }
+    let composing = false;
+    let captured = false;
+    function captureDraft(immediate = false) {
+      if (!draftWriter) return;
+      const saved = drafts.get(draft.conversationId);
+      if (!field.value.trim()) {
+        removeDraft(draft);
+        return;
+      }
+      if (saved?.stepIndex === draft.stepIndex) {
+        saved.text = field.value;
+        if (mentions) saved.chosenMentions = mentions.chosen;
+      }
+      if (source && !captured && isDraftText(field.value)) {
+        captured = true;
+        deleteOlderEditDrafts(draft, draftWriter);
+      }
+      draftWriter.capture(editDraftKey(draft), field.value, immediate, draft.reverted);
+    }
+    field.addEventListener(
+      'compositionstart',
+      () => {
+        composing = true;
+        draftWriter?.cancel();
+      },
+      { signal },
+    );
+    field.addEventListener(
+      'compositionend',
+      () => {
+        composing = false;
+        captureDraft(true);
+      },
+      { signal },
+    );
     field.addEventListener(
       'input',
-      () => {
+      (event) => {
         autoResize();
         error.setMessage();
         field.removeAttribute('aria-invalid');
+        if (!composing && !(event as InputEvent).isComposing) captureDraft();
       },
       { signal },
     );
 
     const controls = doc.createElement('div');
+    controls.setAttribute('data-aether-ui', '');
     controls.className = 'aether-edit-controls';
     const submit = button('发送', () => void submitEdit(), signal, 'ghost');
     function cancelEditor() {
       if (editing) return;
+      if (draftWriter) removeDraft(draft);
       closeEditor();
       scheduleSync();
     }
@@ -804,7 +1149,8 @@ export function createSessionActions(doc: Document): RendererModule & {
     field.addEventListener(
       'keydown',
       (event) => {
-        if (event.isComposing) return;
+        if (event.isComposing || composing || event.keyCode === 229) return;
+        if (mentions?.handleKeydown(event)) return;
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
@@ -835,15 +1181,17 @@ export function createSessionActions(doc: Document): RendererModule & {
     }
     editor = {
       conversationId: draft.conversationId,
+      stepIndex: draft.stepIndex,
       box,
       field,
       error,
       submit,
       cancel,
       wrappers,
-      payload: draft.payload,
+      payload: draft.payload ?? { text: '', items: [], media: [], commentOverrides: undefined },
       recovery: !source,
       events,
+      mentions,
       ...(source ? { source } : {}),
     };
     if (source) {
@@ -852,7 +1200,7 @@ export function createSessionActions(doc: Document): RendererModule & {
     }
     placement.parent.insertBefore(box, placement.before);
     updateActionAvailability();
-    field.focus();
+    field.focus({ preventScroll: !!source });
     autoResize();
     const win = doc.defaultView;
     const resizeFrame = win?.requestAnimationFrame?.(() => {
@@ -877,14 +1225,22 @@ export function createSessionActions(doc: Document): RendererModule & {
       toast('无法识别该消息的可编辑内容或步骤。', 'edit', 'error');
       return;
     }
-    if (drafts.has(conversationId)) {
-      toast('请先恢复或丢弃此会话中未发送的修改。', 'edit', 'warning');
-      return;
-    }
     if (editor?.source?.anchor === anchor) {
       editor.field.focus();
       return;
     }
+    locating?.events.abort();
+    const failure = showSourceEditor(anchor, content, { conversationId, stepIndex });
+    if (failure) toast(failure, 'edit', 'error');
+  }
+
+  function showSourceEditor(
+    anchor: Element,
+    content: HTMLElement,
+    scope: Pick<Draft, 'conversationId' | 'stepIndex'>,
+    recoveredText?: string,
+  ) {
+    if (!content.parentElement) return '该消息已不在当前会话中。';
     const payload = readUserMessagePayload(anchor, content);
     // A host version with unfamiliar attachment props must not discard visible attachments.
     if (
@@ -893,16 +1249,15 @@ export function createSessionActions(doc: Document): RendererModule & {
         "[data-testid='user-message-attachment'], [data-testid='attachment-chip'], [data-testid='user-message-media']",
       )
     ) {
-      toast('无法读取该消息的附件，已保留原消息。', 'edit', 'error');
-      return;
+      return '无法读取该消息的附件，已保留原消息。';
     }
     showEditor(
-      { conversationId, text: payload.text, payload },
+      { ...scope, text: recoveredText ?? payload.text, payload },
       { parent: content.parentElement, before: content.nextSibling },
       {
         anchor,
         content,
-        stepIndex,
+        stepIndex: scope.stepIndex,
         wasHidden: content.hidden,
         hiddenAttribute: content.getAttribute('hidden'),
         editHiddenAttribute: content.getAttribute(EDIT_HIDDEN),
@@ -913,8 +1268,8 @@ export function createSessionActions(doc: Document): RendererModule & {
   async function submitEdit() {
     const current = editor;
     if (!current || !editEnabled() || editing || branching) return;
-    const { conversationId, payload, source } = current;
-    const text = current.field.value;
+    const { conversationId, payload, source, stepIndex } = current;
+    const text = normalizeComposerText(current.field.value);
     const items = replaceUserMessageText(payload.items, text);
     if (!text.trim() && !hasUserMessageAttachments({ ...payload, items })) {
       current.error.setMessage('请输入消息内容或保留附件。');
@@ -938,11 +1293,10 @@ export function createSessionActions(doc: Document): RendererModule & {
     const services = findHostSessionServices(doc);
     const { revertToIndex, sendMessage } = services;
     const plainText = editedMessageText(payload.items, text);
-    const originalCommands = extractSlashCommands(payload.text);
-    const commands = extractSlashCommands(plainText).filter(
-      (command) => !originalCommands.includes(command),
-    );
-    if ((source && !revertToIndex) || (!sendMessage && !commands.length)) {
+    const chosenMentions = current.mentions?.chosen;
+    const newTokens = extractComposerMentions(plainText, chosenMentions);
+    const tokens = extractComposerMentions(text, chosenMentions);
+    if ((source && !revertToIndex) || (!sendMessage && !tokens.length)) {
       current.error.setMessage('当前窗口未提供消息撤回或发送服务。');
       return;
     }
@@ -952,33 +1306,48 @@ export function createSessionActions(doc: Document): RendererModule & {
     current.field.removeAttribute('aria-invalid');
     current.submit.setLoading(true);
     current.field.readOnly = true;
+    current.mentions?.close();
     updateActionAvailability();
     let reverted = current.recovery;
-    const draft = { conversationId, payload, text };
+    const draft = {
+      conversationId,
+      stepIndex,
+      payload,
+      text,
+      ...(chosenMentions ? { chosenMentions } : {}),
+    };
     try {
       const parsed =
-        commands.length && sendMessage
-          ? await parseNewCommandItems(services, plainText, commands).catch(() => undefined)
+        newTokens.length && sendMessage
+          ? await parseNewCommandItems(
+              services,
+              plainText,
+              newTokens.map(({ raw }) => raw),
+            ).catch(() => undefined)
           : undefined;
-      const useComposer = commands.length > 0 && !parsed;
-      if (
-        useComposer &&
-        (hasUserMessageAttachments({ ...payload, items }) || payload.commentOverrides)
-      )
-        throw new Error('当前宿主无法在保留原有附件或结构化条目的同时解析新命令。');
+      const useComposer = tokens.length > 0 && (!sendMessage || (newTokens.length > 0 && !parsed));
+      if (useComposer && hasUnrebuildableUserMessageAttachments(payload))
+        throw new EditError('当前宿主无法在保留原有附件或结构化条目的同时解析新命令。');
       const active = () =>
         editEnabled() &&
         version === editVersion &&
         findActiveConversationId(doc) === conversationId;
       if (!active() || (source && !source.anchor.isConnected))
-        throw new Error('会话或消息已切换，已保留修改。');
+        throw new EditError('会话或消息已切换，已保留修改。');
       if (source) {
         await revertToIndex?.(conversationId, source.stepIndex - 1, { conversationOnly: true });
         reverted = true;
       }
-      if (!active()) throw new Error('会话已切换，已保留修改。');
+      if (!active()) throw new EditError('会话已切换，已保留修改。');
       if (useComposer) {
-        await submitThroughComposer(doc, text, active, findHostSessionServices(doc).submitComposer);
+        await submitThroughComposer(
+          doc,
+          text,
+          tokens,
+          active,
+          chosenMentions,
+          findHostSessionServices(doc).submitComposer,
+        );
       } else {
         await sendMessage?.({
           type: 1,
@@ -989,13 +1358,21 @@ export function createSessionActions(doc: Document): RendererModule & {
           commentOverrides: payload.commentOverrides,
         });
       }
-      drafts.delete(conversationId);
+      removeDraft(draft);
       if (editor === current) closeEditor();
       if (editEnabled() && version === editVersion) toast('已重发消息。', 'edit', 'success');
     } catch (error) {
       if (editEnabled() && version === editVersion) {
-        const failure = errorMessage(error);
-        if (reverted) drafts.set(conversationId, { ...draft, failure });
+        const failure =
+          error instanceof EditError
+            ? error.message
+            : reverted
+              ? '消息重发失败，已保留修改。'
+              : '无法撤回原消息，已保留修改。';
+        if (reverted) {
+          drafts.set(conversationId, { ...draft, failure, reverted: true });
+          draftWriter?.capture(editDraftKey(draft), draft.text, true, true);
+        }
         if (editor === current) {
           if (reverted && !current.recovery) closeEditor();
           else current.error.setMessage(failure);
@@ -1009,10 +1386,177 @@ export function createSessionActions(doc: Document): RendererModule & {
     }
   }
 
-  function syncBanner(conversationId: string | null) {
+  function findDraftSource(draft: Draft, anchors: Element[]) {
+    const anchor = anchors.find((node) => getUserStepIndex(node) === draft.stepIndex);
+    const content = anchor && getUserMessageContent(anchor);
+    if (anchor && content?.parentElement) return { anchor, content };
+  }
+
+  async function locateAndRestoreDraft(draft: Draft, manual = false) {
+    const events = new AbortController();
+    const { signal } = events;
+    const lookup = { draft, events };
+    locating = lookup;
+    clearBanner();
+    const version = lookupVersion;
+    const inScope = () =>
+      editEnabled() &&
+      drafts.get(draft.conversationId) === draft &&
+      findActiveConversationId(doc) === draft.conversationId;
+    const canLocate = () =>
+      !signal.aborted &&
+      inScope() &&
+      lookupVersion === version &&
+      !editor &&
+      !editing &&
+      !isConversationStreaming(doc);
+    for (const type of ['wheel', 'touchstart', 'pointerdown'])
+      doc.addEventListener(type, () => events.abort(), { capture: true, passive: true, signal });
+    let failure: string | undefined;
+    function pause(ms: number) {
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(finish, ms);
+        function finish() {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          resolve();
+        }
+        if (signal.aborted) finish();
+        else signal.addEventListener('abort', finish, { once: true });
+      });
+    }
+    try {
+      let anchors = findUserStepAnchors(doc);
+      for (let attempt = 0; canLocate() && !anchors.length && attempt < 12; attempt++) {
+        await pause(50);
+        anchors = findUserStepAnchors(doc);
+      }
+      if (!canLocate()) return;
+      let source = findDraftSource(draft, anchors);
+      let container = findConversationScrollContainer(doc);
+      if (!source && !container) {
+        await pause(50);
+        if (!canLocate()) return;
+        anchors = findUserStepAnchors(doc);
+        source = findDraftSource(draft, anchors);
+        container = findConversationScrollContainer(doc);
+      }
+      let direction = -1;
+      for (let step = 0; canLocate() && !source && container?.isConnected && step < 30; step++) {
+        const bounds = container.getBoundingClientRect();
+        const visible = anchors.filter((anchor) => {
+          const rect = anchor.getBoundingClientRect();
+          return rect.bottom > bounds.top && rect.top < bounds.bottom;
+        });
+        const indices = (visible.length ? visible : anchors)
+          .map(getUserStepIndex)
+          .filter((index) => index !== null);
+        const nextDirection = !indices.length
+          ? direction
+          : draft.stepIndex < Math.min(...indices)
+            ? -1
+            : draft.stepIndex > Math.max(...indices)
+              ? 1
+              : direction;
+        const top = container.scrollTop;
+        const height = container.clientHeight;
+        const distance = nextDirection > 0 ? height * 0.5 : Math.max(height * 0.85, 420);
+        direction = nextDirection;
+        container.scrollTop = Math.max(
+          0,
+          Math.min(top + direction * distance, container.scrollHeight - height),
+        );
+        await pause(48);
+        if (!canLocate()) return;
+        anchors = findUserStepAnchors(doc);
+        source = findDraftSource(draft, anchors);
+        if (container.scrollTop === top) break;
+      }
+      if (!canLocate()) return;
+      if (source) {
+        failure = showSourceEditor(source.anchor, source.content, draft, draft.text);
+        if (!failure) {
+          attemptedDrafts.delete(draft);
+          const restored = editor as Edit | undefined;
+          if (!restored) return;
+          function center(checkVisibility = false) {
+            if (signal.aborted || !inScope() || editor !== restored || !restored?.box.isConnected)
+              return;
+            const box = restored.box.getBoundingClientRect();
+            const target = box.height ? restored.box : source?.anchor;
+            if (!container?.isConnected) {
+              if (!checkVisibility)
+                target?.scrollIntoView?.({ behavior: 'instant', block: 'center' });
+              return;
+            }
+            const rect = target?.getBoundingClientRect();
+            if (!rect) return;
+            const top = container.getBoundingClientRect().top + container.clientTop;
+            const middle = (rect.top + rect.bottom) / 2;
+            const bottom = top + container.clientHeight;
+            const visible =
+              rect.height > container.clientHeight
+                ? middle >= top && middle <= bottom
+                : rect.top >= top && rect.bottom <= bottom;
+            if (!checkVisibility || !visible)
+              container.scrollTop += middle - (top + container.clientHeight / 2);
+          }
+          center();
+          toast('已定位并恢复上次原位编辑草稿', 'edit', 'info');
+          restored.events.signal.addEventListener('abort', () => events.abort(), {
+            once: true,
+            signal,
+          });
+          await pause(48);
+          center(true);
+          await pause(72);
+          center(true);
+          return;
+        }
+      }
+      if (manual) {
+        const placement = composerPlacement();
+        if (placement.parent) {
+          showEditor(draft, { parent: placement.parent, before: placement.before });
+          editor?.error.setMessage(failure);
+        }
+      }
+    } catch {
+      failure = '无法定位原消息，已保留修改。';
+    } finally {
+      if (locating === lookup) locating = undefined;
+      events.abort();
+      if (
+        inScope() &&
+        lookupVersion === version &&
+        !editor &&
+        !editing &&
+        !isConversationStreaming(doc)
+      ) {
+        if (failure) draft.failure = failure;
+        attemptedDrafts.add(draft);
+        syncDraft(draft.conversationId);
+      }
+    }
+  }
+
+  function syncDraft(conversationId: string | null) {
     const draft = conversationId && drafts.get(conversationId);
+    if (!draft || editor) {
+      clearBanner();
+      return;
+    }
+    if (locating?.draft === draft) return;
+    if (!draft.reverted && !editing && !attemptedDrafts.has(draft)) {
+      if (isConversationStreaming(doc)) {
+        clearBanner();
+        return;
+      }
+      void locateAndRestoreDraft(draft);
+      return;
+    }
     const { parent, before } = composerPlacement();
-    if (!draft || !parent || editor?.recovery) {
+    if (!parent) {
       clearBanner();
       return;
     }
@@ -1032,6 +1576,10 @@ export function createSessionActions(doc: Document): RendererModule & {
             error.setMessage('会话正在生成回复或运行工具，请稍后恢复。');
             return;
           }
+          if (!draft.reverted) {
+            void locateAndRestoreDraft(draft, true);
+            return;
+          }
           const placement = composerPlacement();
           if (!placement.parent) return;
           clearBanner();
@@ -1043,7 +1591,7 @@ export function createSessionActions(doc: Document): RendererModule & {
       const discard = button(
         '丢弃',
         () => {
-          drafts.delete(draft.conversationId);
+          removeDraft(draft);
           clearBanner();
         },
         signal,
@@ -1054,7 +1602,9 @@ export function createSessionActions(doc: Document): RendererModule & {
       label.className = 'aether-edit-draft-label';
       label.textContent = '已保留未发送的编辑草稿';
       const controls = doc.createElement('div');
+      controls.setAttribute('data-aether-ui', '');
       controls.className = 'aether-edit-controls';
+      label.setAttribute('data-aether-ui', '');
       controls.append(restore.element, discard.element);
       banner.append(label, error.element, controls);
       banner.setAttribute('data-aether-ui', 'edit-draft-banner');
@@ -1078,6 +1628,8 @@ export function createSessionActions(doc: Document): RendererModule & {
       const branch = branchEnabled();
       const edit = editEnabled();
       const conversationId = branch || edit ? findActiveConversationId(doc) : null;
+      if (locating && (!edit || locating.draft.conversationId !== conversationId))
+        locating.events.abort();
       if (
         editor &&
         (editor.conversationId !== conversationId ||
@@ -1085,8 +1637,10 @@ export function createSessionActions(doc: Document): RendererModule & {
           (editor.source &&
             (!editor.source.content.isConnected ||
               !editor.source.anchor.contains(editor.source.content))))
-      )
+      ) {
+        draftWriter?.flush();
         closeEditor();
+      }
       syncButtons(
         branchButtons,
         branch && conversationId ? branchAnchors() : [],
@@ -1119,7 +1673,10 @@ export function createSessionActions(doc: Document): RendererModule & {
         }),
         openEdit,
       );
-      if (edit) syncBanner(conversationId);
+      if (edit) {
+        loadDraft(conversationId);
+        syncDraft(conversationId);
+      }
       updateActionAvailability();
     } finally {
       observer?.takeRecords();
@@ -1131,6 +1688,37 @@ export function createSessionActions(doc: Document): RendererModule & {
     const hadBranch = branchEnabled();
     const hadEdit = editEnabled();
     state = next;
+    if (editEnabled() && state?.config.workflow.draftPersistence && context) {
+      if (!draftWriter) {
+        draftWriter = createDraftWriter(context.bridge);
+        draftEvents = new AbortController();
+        const { signal } = draftEvents;
+        for (const type of ['pagehide', 'beforeunload'])
+          doc.defaultView?.addEventListener(type, draftWriter.flush, { signal });
+        doc.defaultView?.addEventListener(
+          DRAFTS_CLEAR_EVENT,
+          () => {
+            draftWriter?.cancel();
+            latestEdits.clear();
+            locating?.events.abort();
+            ++lookupVersion;
+            for (const [id, draft] of drafts) if (!draft.payload) drafts.delete(id);
+            sync();
+          },
+          { signal },
+        );
+      }
+    } else if (draftWriter) {
+      draftWriter.cancel();
+      latestEdits.clear();
+      locating?.events.abort();
+      draftWriter = undefined;
+      draftEvents?.abort();
+      draftEvents = undefined;
+      lookupConversation = undefined;
+      ++lookupVersion;
+      for (const [id, draft] of drafts) if (!draft.payload) drafts.delete(id);
+    }
     if (hadBranch && !branchEnabled()) ++branchVersion;
     if (hadEdit && !editEnabled()) {
       ++editVersion;

@@ -117,6 +117,7 @@ export interface AetherConfig {
     projectPartitions: boolean;
     branchSession: boolean;
     messageEdit: boolean;
+    draftPersistence: boolean;
     sidebarProjectLimit: number;
     turnOutline: boolean;
     taskbarUnreadBadge: boolean;
@@ -207,6 +208,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
     projectPartitions: true,
     branchSession: true,
     messageEdit: true,
+    draftPersistence: true,
     sidebarProjectLimit: 0,
     turnOutline: true,
     taskbarUnreadBadge: true,
@@ -472,6 +474,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       ),
       branchSession: asBoolean(workflow.branchSession, DEFAULT_CONFIG.workflow.branchSession),
       messageEdit: asBoolean(workflow.messageEdit, DEFAULT_CONFIG.workflow.messageEdit),
+      draftPersistence: asBoolean(
+        workflow.draftPersistence,
+        DEFAULT_CONFIG.workflow.draftPersistence,
+      ),
       sidebarProjectLimit: Math.round(
         clampNumber(
           workflow.sidebarProjectLimit,
