@@ -578,6 +578,15 @@ const composerCard = '.surface-composer-card';
 const modelSelectorTrigger = "[data-testid='model-selector-trigger']";
 const conversationAttributes = ['data-conversation-id', 'data-cascade-id', 'data-trajectory-id'];
 const conversationIdSelector = conversationAttributes.map((name) => `[${name}]`).join(', ');
+const workspaceAttributes = ['data-workspace-path', 'data-workspace-uri'];
+const activeConversation = "[data-testid='active-conversation']";
+export const conversationScopeAttributes = [...conversationAttributes, ...workspaceAttributes];
+export const conversationScopeSelector = [
+  chat.conversation,
+  activeConversation,
+  conversationIdSelector,
+  ...workspaceAttributes.map((name) => `[${name}]`),
+].join(', ');
 const responseStepAttributes = ['data-step-index', 'data-step_index', 'data-response-step-index'];
 const responseTurnAttributes = ['data-turn-index', 'data-turn_index'];
 const conversationQueryKeys = [
@@ -762,8 +771,9 @@ function searchConversationFibers<T>(
   }
 
   const walked = new Set<unknown>();
-  while (trees.length && walked.size + visited.size < MAX_FIBERS) {
-    const fiber = trees.pop();
+  let head = 0;
+  while (head < trees.length && walked.size + visited.size < MAX_FIBERS) {
+    const fiber = trees[head++];
     if (!isRecord(fiber) || walked.has(fiber)) continue;
     walked.add(fiber);
     const id = visited.has(fiber) ? undefined : inspect(fiber);
@@ -821,7 +831,7 @@ export function findActiveConversationId(root: Document): string | null {
     conversationId(root.documentElement) ??
     conversationId(root.body) ??
     conversationId(view?.querySelector(conversationIdSelector) ?? null) ??
-    conversationId(root.querySelector("[data-testid='active-conversation']")) ??
+    conversationId(root.querySelector(activeConversation)) ??
     selected ??
     fiberConversationId(root)
   );
@@ -853,18 +863,17 @@ export function findActiveWorkspacePath(root: Document): string | null {
   const project = absoluteWorkspacePath(url?.searchParams.get('project'));
   if (project) return project;
 
-  const attributes = ['data-workspace-path', 'data-workspace-uri'];
-  const selector = attributes.map((name) => '[' + name + ']').join(', ');
+  const selector = workspaceAttributes.map((name) => `[${name}]`).join(', ');
   const active = [
     root.querySelector(chat.conversation),
     ...root.querySelectorAll(
-      "[data-testid='active-conversation'], [aria-current='page'], [aria-current='true'], [aria-selected='true']",
+      `${activeConversation}, [aria-current='page'], [aria-current='true'], [aria-selected='true']`,
     ),
   ];
   for (const node of active) {
     if (!node || node.closest("[data-aether-ui], [hidden], [aria-hidden='true']")) continue;
     for (const element of [node, node.closest(selector), node.querySelector(selector)]) {
-      for (const name of attributes) {
+      for (const name of workspaceAttributes) {
         const path = absoluteWorkspacePath(element?.getAttribute(name));
         if (path) return path;
       }
@@ -906,6 +915,7 @@ const streamingSelectors = [
   "[data-streaming='true']",
   "[data-tool-running='true']",
 ].join(', ');
+export const conversationStreamingSelector = `${streamingSelectors}, ${chat.conversation}[aria-busy='true'], ${chat.response}[aria-busy='true']`;
 export const sessionAnchorSelector = [
   chat.response,
   userMessages,
@@ -1011,9 +1021,7 @@ export function getUserMessageContent(node: Element) {
 }
 
 export function isConversationStreaming(root: Document) {
-  const nodes = root.querySelectorAll(
-    `${streamingSelectors}, ${chat.conversation}[aria-busy='true'], ${chat.response}[aria-busy='true']`,
-  );
+  const nodes = root.querySelectorAll(conversationStreamingSelector);
   return Array.from(nodes).some(
     (node) => !node.closest("[hidden], [aria-hidden='true'], [data-aether-ui]"),
   );
@@ -2068,14 +2076,14 @@ const mainSurfaces = [
   '.surface-main',
 ];
 const composerShell = '.surface-composer';
+export const effectComposerAnchorSelector = [chat.composer, composerShell, composerCard].join(', ');
+export const composerGitAnchorAttribute = 'data-aether-git-anchor';
+export const composerGitInsetAttribute = 'data-aether-git-inset';
+export const composerTopInsetEvent = 'aether:composer-top-inset-change';
 const effectSidebars = "[data-testid='sidebar'], nav, aside";
 const effectTurnSelector = `${chat.response}, ${chat.userStep}`;
 const inactiveEffectTurnRoots = `${effectSidebars}, ${conversationRows}`;
-const conversationSurfaces = [
-  chat.conversation,
-  "[data-testid='active-conversation']",
-  '.surface-conversation',
-];
+const conversationSurfaces = [chat.conversation, activeConversation, '.surface-conversation'];
 const inactiveEffectRoots = [
   '[data-aether-ui]',
   '[hidden]',
@@ -2133,6 +2141,32 @@ const inlineInteraction = [
   questionControls,
   "[data-testid='ask-question-header-text']",
 ].join(', ');
+const approvalInteraction = `${inlineInteraction}, ${approvalStates}, ${approvalPrompts}`;
+const composerOverlayDialogs =
+  "dialog, [role='dialog'], [role='alertdialog'], [data-floating-ui-portal], [data-radix-portal]";
+export const composerTopOverlaySelector = `${approvalInteraction}, ${inlineCard}, [data-inline-card-state], ${composerOverlayDialogs}`;
+export const composerTopOverlayStateAttributes = [
+  'data-testid',
+  'role',
+  'aria-label',
+  'data-status',
+  'data-status-kind',
+  'data-inline-card-state',
+  'data-approval-required',
+  'data-floating-ui-portal',
+  'data-radix-portal',
+];
+export const composerTopOverlayAttributes = [
+  ...composerTopOverlayStateAttributes,
+  'hidden',
+  'aria-hidden',
+  'inert',
+  'class',
+  'style',
+  'open',
+  'disabled',
+  'aria-disabled',
+];
 const actionButtons = "button, [role='button']";
 const disabledAction = ":disabled, [disabled], [aria-disabled='true']";
 const approvalLabel =
@@ -2396,32 +2430,119 @@ function findComposerAnchor(root: ParentNode, visibility?: EffectAnchorVisibilit
   );
 }
 
-function isPendingInlineInteraction(marker: Element) {
+function isPendingInlineInteraction(marker: Element, visible?: (element: Element) => boolean) {
   if (marker.checkVisibility?.({ visibilityProperty: true }) === false) return false;
   if (marker.matches(inlinePermissionCard)) return true;
   if (marker.closest(disabledAction)) return false;
-  const card = marker.closest(inlineCard);
+  const card = marker.closest(`${inlineCard}, [data-testid='ask-question'], .ask-question`);
   const actions = card?.querySelectorAll(`${actionButtons}, ${questionControls}`);
-  return !actions?.length || Array.from(actions).some((action) => !action.closest(disabledAction));
+  return (
+    !actions?.length ||
+    Array.from(actions).some(
+      (action) => !action.closest(disabledAction) && (!visible || visible(action)),
+    )
+  );
 }
 
-function hasApprovalPrompt(root: ParentNode, excludeSidebar = false) {
+function hasApprovalPrompt(
+  root: ParentNode,
+  excludeSidebar = false,
+  visible?: (element: Element) => boolean,
+) {
   const inScope = (element: Element) =>
-    !element.closest(closedInlineCard) && (!excludeSidebar || !element.closest(conversationRows));
+    !element.closest(closedInlineCard) &&
+    (!excludeSidebar || !element.closest(conversationRows)) &&
+    (!visible || visible(element));
   if (effectAnchors(root, approvalStates).some(inScope)) return true;
-  if (effectAnchors(root, inlineInteraction).filter(inScope).some(isPendingInlineInteraction))
+  if (
+    effectAnchors(root, inlineInteraction).some(
+      (marker) => inScope(marker) && isPendingInlineInteraction(marker, visible),
+    )
+  )
     return true;
   return effectAnchors(root, approvalPrompts)
     .filter(inScope)
     .some((prompt) =>
       effectAnchors(prompt, actionButtons).some(
         (button) =>
-          !button.matches("[disabled], [aria-disabled='true']") &&
+          !button.closest(disabledAction) &&
+          inScope(button) &&
           approvalLabel.test(
             (button.getAttribute('aria-label') || button.textContent || '').trim(),
           ),
       ),
     );
+}
+
+export function composerTopOverlayContainers(composer: Element): Element[] {
+  const parent = composer.parentElement;
+  if (!parent) return [];
+  const inputParent = composer.closest(chat.composer)?.parentElement;
+  return inputParent && inputParent !== parent && !inputParent.matches('body, html, #root')
+    ? [parent, inputParent]
+    : [parent];
+}
+
+export function hasComposerTopOverlay(doc: Document, composer: Element): boolean {
+  const conversationSelector = conversationSurfaces.join(', ');
+  const conversation =
+    composer.closest(chat.conversation) ??
+    composer.closest(conversationSelector) ??
+    firstEffectAnchor(doc, conversationSurfaces);
+  const surface = conversation ?? composer.closest([...homeSurfaces, ...mainSurfaces].join(', '));
+  const containers = composerTopOverlayContainers(composer);
+  const visible = (element: Element) => {
+    if (element.closest(`${effectSidebars}, ${conversationRows}, [aria-hidden='true']`))
+      return false;
+    const owner = element.closest(conversationSelector);
+    return (
+      (!owner || owner === conversation || !!conversation?.contains(owner)) &&
+      element.checkVisibility?.({ visibilityProperty: true }) !== false
+    );
+  };
+  const outer = containers.at(-1);
+  const local = outer && !outer.matches('body, html, #root') ? outer : composer;
+  if (surface && hasApprovalPrompt(surface, true, visible)) return true;
+  if (!surface?.contains(local) && hasApprovalPrompt(local, true, visible)) return true;
+  for (const portal of doc.querySelectorAll(`${composerOverlayDialogs}, ${approvalPrompts}`)) {
+    if (
+      !surface?.contains(portal) &&
+      !local.contains(portal) &&
+      hasApprovalPrompt(portal, true, visible)
+    )
+      return true;
+  }
+
+  const { left, top, width, height } = composer.getBoundingClientRect();
+  if (width <= 0 || height <= 0) return false;
+  const messages = `${chat.response}, ${userMessages}`;
+  const knownOverlay = `${approvalInteraction}, ${inlineCard}, [data-inline-card-state], [data-approval-required]`;
+  for (const container of containers) {
+    for (const sibling of container.children) {
+      if (sibling.contains(composer) || !visibleEffectAnchor(sibling) || !visible(sibling))
+        continue;
+      const box = sibling.getBoundingClientRect();
+      if (
+        box.width <= 0 ||
+        box.height <= 0 ||
+        box.left >= left + 280 ||
+        box.right <= left ||
+        box.top >= top ||
+        box.bottom <= top - 40
+      )
+        continue;
+      const overflow = doc.defaultView?.getComputedStyle?.(sibling).overflowY;
+      if (
+        overflow === 'auto' ||
+        overflow === 'scroll' ||
+        sibling.matches(`[role='log'], ${messages}, ${knownOverlay}`) ||
+        sibling.querySelector(`${messages}, ${knownOverlay}`)
+      )
+        continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 export function readEffectActivity(root: Document, surface: Element | null) {

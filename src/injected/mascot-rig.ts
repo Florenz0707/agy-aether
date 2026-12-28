@@ -23,11 +23,17 @@ import {
   readMascotPositions,
   saveMascotPositions,
 } from './mascot-position.ts';
+import {
+  composerGitAnchorAttribute,
+  composerGitInsetAttribute,
+  composerTopInsetEvent,
+} from './selectors.ts';
 import { createButton } from './ui-kit.ts';
 
 const anchor = 'data-aether-mascot-anchor';
 const emoteMs = 760;
 const dragThreshold = 4;
+const ballSize = 6;
 const stageSelector = '[data-aether-ui="mascot-rig"]';
 const spriteSelector = '[data-aether-ui="mascot-sprite"]';
 const emoteSelector = '[data-aether-ui="mascot-emote"]';
@@ -73,7 +79,7 @@ const css = `
   ${stageSelector} [data-aether-ui="mascot-visual"] { display: block; }
   ${stageSelector} [data-aether-ui="mascot-image"] { object-fit: contain; object-position: bottom; }
   ${stageSelector} [data-aether-ui="mascot-ball"] {
-    position: absolute; width: 6px; height: 6px; transform: translateX(-50%);
+    position: absolute; width: ${ballSize}px; height: ${ballSize}px; transform: translateX(-50%);
     background: #ffc76b; box-shadow: inset -2px -2px #e38151, inset 1px 1px #fff2bf;
     clip-path: polygon(16% 0, 84% 0, 84% 16%, 100% 16%, 100% 84%,
       84% 84%, 84% 100%, 16% 100%, 16% 84%, 0 84%, 0 16%, 16% 16%);
@@ -137,7 +143,7 @@ function attachStage(
   const previousAnchor = composer.getAttribute(anchor);
   if (
     win?.getComputedStyle?.(composer)?.position === 'static' ||
-    composer.matches('[data-aether-glow-anchor]')
+    composer.matches(`[data-aether-glow-anchor], [${composerGitAnchorAttribute}]`)
   )
     composer.setAttribute(anchor, '');
   composer.append(stage);
@@ -150,7 +156,7 @@ function attachStage(
   let motionTimer: ReturnType<typeof setTimeout> | undefined;
   let lastStep: number | undefined;
   let width = 0;
-  let inset = 0;
+  let leftInset = 0;
   let minGap = 0;
   let patrol: MascotPatrol | undefined;
   let ball: { node: HTMLElement; slot: Slot; state: ReturnType<typeof createBallToss> } | undefined;
@@ -180,15 +186,21 @@ function attachStage(
 
   function measure() {
     width = composer.getBoundingClientRect().width;
+    const reservedLeft = Math.max(0, Number(composer.getAttribute(composerGitInsetAttribute)) || 0);
+    const usableWidth = Math.max(0, width - reservedLeft);
     const first = sprites[0];
     const second = sprites[1];
     if (!first) return;
-    const maxWidth = Math.max(first.visual.width, second?.visual.width ?? 0);
+    const maxWidth = Math.max(
+      first.visual.width,
+      second?.visual.width ?? 0,
+      config.interactive ? ballSize : 0,
+    );
     const gap = second ? (first.visual.width + second.visual.width) / 2 : 0;
     const track = config.patrol || config.interactive ? MASCOT_TRACK_MAX - MASCOT_TRACK_MIN : 0.9;
     const minimumWidth = maxWidth + gap / track;
     const preferred = config.scale === 'compact' ? 1 : 2;
-    const available = width / minimumWidth;
+    const available = usableWidth / minimumWidth;
     scale =
       config.scale === 'normal'
         ? Math.min(preferred, available)
@@ -197,8 +209,9 @@ function attachStage(
           : 1;
     stage.hidden = available < 1;
     if (stage.hidden) return;
-    inset = (maxWidth * scale) / 2;
-    travel = width - 2 * inset;
+    const rightInset = (maxWidth * scale) / 2;
+    leftInset = reservedLeft + rightInset;
+    travel = Math.max(0, width - leftInset - rightInset);
     minGap = second ? (gap * scale) / travel : 0;
     for (const mascot of sprites) mascot.visual.size(scale);
   }
@@ -218,7 +231,7 @@ function attachStage(
     sprites.forEach((mascot, slot) => {
       const previousRatio = mascot.ratio;
       mascot.ratio = ratios[slot] ?? 0.5;
-      const left = `${((inset + travel * mascot.ratio) / width) * 100}%`;
+      const left = `${((leftInset + travel * mascot.ratio) / width) * 100}%`;
       if (mascot.element.style.left !== left) mascot.element.style.left = left;
       let direction = typing ? (mascot.ratio > 0.5 ? -1 : 1) : patrol?.pets[slot]?.direction;
       // Compare the rendered positions after applying the layout's gap and track limits.
@@ -517,7 +530,7 @@ function attachStage(
 
   function drawBall() {
     if (!ball) return;
-    ball.node.style.left = `${inset + travel * ball.state.x}px`;
+    ball.node.style.left = `${leftInset + travel * ball.state.x}px`;
     ball.node.style.bottom = `${4 + ball.state.y}px`;
   }
 
@@ -621,12 +634,14 @@ function attachStage(
     if (patrol) separatePatrol(patrol);
     place();
     syncFrames();
+    drawBall();
   }
 
   const observer = win?.ResizeObserver ? new win.ResizeObserver(layout) : undefined;
   observer?.observe(composer);
   if (!observer) win?.addEventListener('resize', layout, options);
   doc.addEventListener(MASCOT_RESET_EVENT, reset, options);
+  doc.addEventListener(composerTopInsetEvent, layout, options);
   win?.addEventListener(MASCOT_RESET_EVENT, reset, options);
   layout();
 

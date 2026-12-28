@@ -106,6 +106,7 @@ export interface AetherConfig {
     showCacheHit: boolean;
     showContext: boolean;
     showTurnFooter: boolean;
+    showTurnAnomalyBadges: boolean;
     showTurnTiming: boolean;
     turnFooterFields: {
       tokens: boolean;
@@ -125,6 +126,7 @@ export interface AetherConfig {
     branchSession: boolean;
     messageEdit: boolean;
     draftPersistence: boolean;
+    composerGitBar: boolean;
     sidebarProjectLimit: number;
     turnOutline: boolean;
     taskbarUnreadBadge: boolean;
@@ -210,6 +212,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
     showCacheHit: true,
     showContext: true,
     showTurnFooter: true,
+    showTurnAnomalyBadges: true,
     showTurnTiming: true,
     turnFooterFields: { tokens: true, cacheHit: true, duration: true, model: true, subagent: true },
     tokenUnit: 'compact',
@@ -223,6 +226,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
     branchSession: true,
     messageEdit: true,
     draftPersistence: true,
+    composerGitBar: true,
     sidebarProjectLimit: 0,
     turnOutline: true,
     taskbarUnreadBadge: true,
@@ -477,6 +481,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       showCacheHit: telemetryFlag('showCacheHit', 'showSpeedAndCache'),
       showContext: telemetryFlag('showContext', 'showContextRing'),
       showTurnFooter: asBoolean(telemetry.showTurnFooter, defaults.showTurnFooter),
+      showTurnAnomalyBadges: asBoolean(
+        telemetry.showTurnAnomalyBadges,
+        defaults.showTurnAnomalyBadges,
+      ),
       showTurnTiming: asBoolean(telemetry.showTurnTiming, defaults.showTurnTiming),
       turnFooterFields: {
         tokens: asBoolean(footer.tokens, defaults.turnFooterFields.tokens),
@@ -510,6 +518,7 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
         workflow.draftPersistence,
         DEFAULT_CONFIG.workflow.draftPersistence,
       ),
+      composerGitBar: asBoolean(workflow.composerGitBar, DEFAULT_CONFIG.workflow.composerGitBar),
       sidebarProjectLimit: Math.round(
         clampNumber(
           workflow.sidebarProjectLimit,

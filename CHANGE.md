@@ -10,6 +10,10 @@
 
 ### 新增
 
+- **单请求掉缓存 / 压缩标记与输入框 Git 分支栏（M7.4）**：
+  - **单请求掉缓存 / 压缩标记**：扩展 `TurnMetrics` 与 `src/core/transcript-parser.ts`，新增纯函数 `annotateTurnAnomalies()` 精确识别短间隔（`< 5 分钟`）同模型高基线（上轮命中率 `≥ 50%` 且输入 `≥ 2000 Token`、未压缩）骤降（降幅 `≥ 30` 个百分点且低于 `35%`）的掉缓存轮次，以及自动 `CHECKPOINT` 与用户显式 `/compact` 触发的上下文压缩轮次（显式 `/compact` 归入紧随其后的首轮 AI 回复并标记 `manualCompaction`）；在 `src/injected/telemetry-ui.ts` 每轮回复底栏末尾按需追加 `掉缓存`（柔琥珀）与 `已压缩`（柔紫）低饱和微徽标及精确对比 Tooltip（区分自动/手动压缩），并在设置弹窗「遥测与指标」提供「掉缓存与压缩标记」（`telemetry.showTurnAnomalyBadges`）开关；
+  - **单层输入卡片**：插件启用时清除双层输入框外槽的背景、边框、阴影、内边距和 Tailwind 聚焦环，保留原生内卡及桌宠、Git 胶囊与流光的定位。样式随插件关闭或卸载移除，用户 `custom.css` 保持在最后加载。
+  - **输入框 Git 分支栏**：新增 Sidecar `src/core/git-service.ts` 与 `git:status` / `git:listBranches` / `git:checkout` RPC（使用 `execFile` 参数数组、剥离继承的 `GIT_*` 环境、并发去重与 2s 短缓存、安全拒绝切换到其他 Worktree 占用的分支）。同一次 Git 状态读取统计新增、更改、删除文件数。输入框左上方的悬浮磨砂胶囊依次展示分支图标、分支名、下拉箭头和变更指示，每类每 10 个文件显示一格，最多五格且每个非零类别至少显示一格，干净时显示三个灰色窄方格。悬停提示与无障碍标签依次显示项目名、分支名和工作区状态。有改动时提示与切换面板展示精确分类计数，桌宠和抛球按胶囊宽度向右避让。面板保留领先/落后、分支搜索、Worktree 占用路径提示和切换错误。分支栏按会话或工作区变更、打开面板、窗口聚焦（5s 冷却）或流式结束刷新，并可在「工作流与分组」设置（`workflow.composerGitBar`）中控制。
 - **对话阅读体验升级（M7.3）**：
   - 新增 `reading` 配置分组（`codeBlockCollapse`、`codeBlockCollapseLines` 默认 25、`inlineDiffDenoise`、`userMessageExpand`、`userMessagePreviewLines` 默认 12）与受单模块沙箱监管的渲染模块 `chat-reading-ux`（`src/injected/chat-reading-ux.ts`），并在设置弹窗「字体与排版」新增独立「对话阅读体验」卡片分组；
   - **长代码块吸顶折叠**：覆盖独立 Markdown 与规划回复容器内的代码块（四重行数统计兼容逐行高亮 DOM，复制保留换行，严格排除 `.xterm`、`.monaco-editor` 与行内 Diff），超阈值默认收敛至约 12 行并附 11.5px 柔和灰「展开全部（共 N 行）」幽灵按钮；展开后顶部挂载磨砂操作栏（语言标签、行数、`收起`、`复制`），滚动进入代码块中段时自动切为 `fixed` 吸顶并原位占位突破宿主 `overflow: hidden` 裁切，收起时仅当第一行已离开可视区才平滑滚回画面顶部；
@@ -25,7 +29,16 @@
   - 新增 `src/core/host-version.ts`（macOS 优先读取运行中或默认 `Antigravity.app/Contents/Info.plist` 的 `CFBundleShortVersionString`，降级探测本地 CDP `/json/version`），在 `runtime:status` 中返回宿主版本与兼容状态（`verified` / `unverified-newer` / `unsupported-older` / `unknown`，未验证新版不阻断加载）；
   - 设置弹窗「系统与启动」新增「兼容性与模块健康」状态区块，并同步将 `hostVersion` 与 `moduleHealth` 纳入「复制诊断摘要」（脱敏且不含聊天内容与私有路径）；新增 [docs/compatibility.md](docs/compatibility.md) 兼容矩阵。
 
+### 变更
+
+- 遥测仪表盘按钮移至指标最右侧，弹窗优先与按钮右边缘对齐并在视口内避边。
+
 ### 修复
+
+- 输入框上方出现待处理的提问或审批浮窗时，Git 分支胶囊临时让位并释放桌宠轨道。浮窗关闭后从已有 Git 状态恢复显示。
+- 上滑加载历史消息时优先读取浅层会话 Fiber。同会话的工作区暂时无法解析时，Git 分支胶囊沿用已确认的工作区。
+- 显式 `/compact` 后的首轮助手回复显示「已压缩」徽标，悬停提示区分手动与自动压缩，并在有数据时显示压缩前后的 Token。
+- 回复指标文案与「掉缓存」「已压缩」徽标使用独立的悬停提示触发点，鼠标在文案和徽标之间移动时只显示当前提示。
 
 - **原位编辑重发消息无法触发 Skill 与 `@file` 引用（M7.1 / M7.2 补强）**：
   - 增强 `readUserMessagePayload()` 与 `replaceUserMessageText()`，识别原消息中的 Skill / Workflow / SlashCommand / Mention 及 `chunk.case === 'item'` 文件/上下文结构化条目并在编辑态展示可读占位，保留占位则原样保留结构化条目、删除占位则同步移除；

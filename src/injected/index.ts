@@ -21,6 +21,7 @@ import { createWorkingGlow } from './working-glow.ts';
 import { createBridge } from './bridge.ts';
 import { createChatReadingUx } from './chat-reading-ux.ts';
 import { createFileContextMenu } from './file-context-menu.ts';
+import { createGitBranchBar } from './git-branch-bar.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
@@ -106,6 +107,7 @@ function startRenderer(host: Window) {
     'draft-guard': () => createDraftGuard(context.document),
     'worker-progress': () => createWorkerProgressUi(context.document),
     'model-picker': () => createModelPicker(context.document),
+    'git-branch-bar': () => createGitBranchBar(context.document),
     'turn-outline': () => createTurnOutline(context.document),
     'file-context-menu': () => createFileContextMenu(context.document),
     'smooth-caret': () => createSmoothCaret(context.document),

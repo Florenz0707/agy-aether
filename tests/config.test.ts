@@ -218,6 +218,7 @@ test('Wave 1 options default correctly for existing config files', () => {
     branchSession: true,
     messageEdit: false,
     draftPersistence: true,
+    composerGitBar: true,
     sidebarProjectLimit: 0,
     turnOutline: true,
     taskbarUnreadBadge: true,
@@ -476,5 +477,21 @@ test('reading settings default for older configs and normalize toggle and line v
     });
     assert.equal(reading.codeBlockCollapseLines, code);
     assert.equal(reading.userMessagePreviewLines, message);
+  }
+});
+
+test('defaults the Git bar and anomaly badges for older configs and honors boolean overrides', () => {
+  for (const [value, expected] of [
+    [undefined, true],
+    ['false', true],
+    [false, false],
+    [true, true],
+  ]) {
+    const config = sanitizeConfig({
+      telemetry: { showTurnAnomalyBadges: value },
+      workflow: { composerGitBar: value },
+    });
+    assert.equal(config.telemetry.showTurnAnomalyBadges, expected);
+    assert.equal(config.workflow.composerGitBar, expected);
   }
 });

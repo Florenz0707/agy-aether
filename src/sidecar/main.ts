@@ -25,6 +25,7 @@ import { resolvePaths } from '../core/paths.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
 import { createBranchService } from '../core/branch-service.ts';
+import { createGitService } from '../core/git-service.ts';
 import { createWorkspaceActions } from '../core/workspace-actions.ts';
 import { createWorkersMonitor } from '../core/workers-monitor.ts';
 import { DEFAULT_CONFIG, sanitizeConfig, type AetherConfig } from '../shared/config.ts';
@@ -216,6 +217,7 @@ export function startSidecar(
       paths.conversationsDir,
       paths.workersDir,
     );
+    const git = createGitService();
     const branches = createBranchService(paths.brainDir, paths.conversationsDir);
     const workspace = createWorkspaceActions({
       brainDir: paths.brainDir,
@@ -371,6 +373,12 @@ export function startSidecar(
         }
         case 'branch:resolveStep':
           return branches.resolveStep(request.params.conversationId, request.params.turnNumber);
+        case 'git:status':
+          return git.status(request.params.workspacePath, request.params.force);
+        case 'git:listBranches':
+          return git.listBranches(request.params.workspacePath);
+        case 'git:checkout':
+          return git.checkout(request.params.workspacePath, request.params.branch);
         case 'workspace:detectEditors':
           return workspace.detectEditors();
         case 'workspace:openFile':

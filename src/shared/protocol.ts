@@ -31,6 +31,7 @@ import {
   type QuotaSnapshot,
   type TelemetrySnapshot,
   type TurnMetrics,
+  type TurnAnomalyDetail,
   type TurnToolCall,
 } from './telemetry.ts';
 
@@ -173,6 +174,51 @@ export function isDraftText(text: unknown): text is string {
   return true;
 }
 
+export interface GitStatusSnapshot {
+  repoRoot: string;
+  repoName: string;
+  branch: string;
+  detached: boolean;
+  commitShort: string;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  dirtyCount: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  ahead: number;
+  behind: number;
+}
+
+export interface GitBranchInfo {
+  name: string;
+  current: boolean;
+  worktreePath: string | null;
+  isOtherWorktree: boolean;
+}
+
+export interface GitCheckoutResult {
+  branch: string;
+  status: GitStatusSnapshot;
+}
+
+export function isSafeGitBranchName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    value !== 'HEAD' &&
+    value !== '@' &&
+    !value.startsWith('-') &&
+    !/[\p{Cc}\s~^:\\?*[]/u.test(value) &&
+    !value.includes('..') &&
+    !value.includes('@{') &&
+    !value.endsWith('.') &&
+    value.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'))
+  );
+}
+
 export interface RpcResults {
   'mentions:suggest': { items: MentionSuggestion[] };
   'drafts:get': DraftEntry | null;
@@ -196,6 +242,9 @@ export interface RpcResults {
   'telemetry:get': TelemetrySnapshot | null;
   'telemetry:setActive': TelemetrySnapshot | null;
   'branch:resolveStep': BranchStepResolution | null;
+  'git:status': GitStatusSnapshot | null;
+  'git:listBranches': { branches: GitBranchInfo[] };
+  'git:checkout': GitCheckoutResult;
   'workspace:detectEditors': WorkspaceEditor[];
   'workspace:openFile': { opened: true };
   'conversation:exportMarkdown': ExportMarkdownResult;
@@ -224,6 +273,9 @@ type Params = {
   'assets:open': AssetAction;
   'telemetry:setActive': { conversationId: string | null };
   'branch:resolveStep': { conversationId: string; turnNumber?: number };
+  'git:status': { workspacePath: string; force?: boolean };
+  'git:listBranches': { workspacePath: string };
+  'git:checkout': { workspacePath: string; branch: string };
   'workspace:openFile': OpenFileInput;
   'conversation:exportMarkdown': ExportMarkdownInput;
   'quota:report': QuotaSnapshot;
@@ -593,14 +645,41 @@ function isTurnToolCall(value: unknown): value is TurnToolCall {
   });
 }
 
+const anomalyDetailFields = {
+  prevCacheHitRate: fraction,
+  gapMs: nonnegative,
+  prevContextTokens: count,
+  afterContextTokens: count,
+  manualCompaction: isBoolean,
+} satisfies Record<keyof TurnAnomalyDetail, Check>;
+
+function isAnomalyDetail(value: unknown) {
+  return (
+    isRecord(value) &&
+    Object.entries(value).every(
+      ([key, entry]) =>
+        Object.hasOwn(anomalyDetailFields, key) &&
+        anomalyDetailFields[key as keyof TurnAnomalyDetail](entry),
+    )
+  );
+}
+
 function isTurnMetrics(value: unknown): value is TurnMetrics {
   if (!isRecord(value)) return false;
-  const { model, ttftMs, tools, ...base } = value;
+  const { model, ttftMs, tools, compacted, cacheDropped, anomalyDetail, ...base } = value;
   return (
     (!Object.hasOwn(value, 'model') || model === null || isString(model)) &&
     (!Object.hasOwn(value, 'ttftMs') || measurement(ttftMs)) &&
     (!Object.hasOwn(value, 'tools') || arrayOf(tools, isTurnToolCall)) &&
-    fields<Omit<TurnMetrics, 'model' | 'ttftMs' | 'tools'>>(base, {
+    (!Object.hasOwn(value, 'compacted') || isBoolean(compacted)) &&
+    (!Object.hasOwn(value, 'cacheDropped') || isBoolean(cacheDropped)) &&
+    (!Object.hasOwn(value, 'anomalyDetail') || isAnomalyDetail(anomalyDetail)) &&
+    fields<
+      Omit<
+        TurnMetrics,
+        'model' | 'ttftMs' | 'tools' | 'compacted' | 'cacheDropped' | 'anomalyDetail'
+      >
+    >(base, {
       ...tokenFields,
       stepIndex: count,
       durationMs: measurement,
@@ -676,6 +755,39 @@ function matchesPatch(value: unknown, sanitized: Record<string, unknown>, hex = 
   );
 }
 
+const isWorkspacePath = (value: unknown): value is string =>
+  isPath(value) && /^(?:\/|[a-z]:[/\\])/i.test(value);
+
+function isGitStatus(value: unknown): value is GitStatusSnapshot {
+  return (
+    fields<GitStatusSnapshot>(value, {
+      repoRoot: isWorkspacePath,
+      repoName: isPath,
+      branch: isPath,
+      detached: isBoolean,
+      commitShort: (entry) => isString(entry) && /^(?:[a-f0-9]{7,64})?$/.test(entry),
+      staged: count,
+      unstaged: count,
+      untracked: count,
+      dirtyCount: count,
+      added: count,
+      modified: count,
+      deleted: count,
+      ahead: count,
+      behind: count,
+    }) && value.added + value.modified + value.deleted === value.dirtyCount
+  );
+}
+
+function isGitBranch(value: unknown): value is GitBranchInfo {
+  return fields<GitBranchInfo>(value, {
+    name: isPath,
+    current: isBoolean,
+    worktreePath: (entry) => entry === null || isWorkspacePath(entry),
+    isOtherWorktree: isBoolean,
+  });
+}
+
 export function decodeRequest(payload: string): RpcRequest | null {
   let request: unknown;
   try {
@@ -735,6 +847,29 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'telemetry:setActive':
       return fields<Params['telemetry:setActive']>(params, {
         conversationId: (entry) => entry === null || isConversationId(entry),
+      })
+        ? { id, method, params }
+        : null;
+    case 'git:status':
+      if (isRecord(params) && Object.hasOwn(params, 'force')) {
+        return fields<Required<Params['git:status']>>(params, {
+          workspacePath: isWorkspacePath,
+          force: isBoolean,
+        })
+          ? { id, method, params }
+          : null;
+      }
+      return fields<Params['git:listBranches']>(params, { workspacePath: isWorkspacePath })
+        ? { id, method, params }
+        : null;
+    case 'git:listBranches':
+      return fields<Params['git:listBranches']>(params, { workspacePath: isWorkspacePath })
+        ? { id, method, params }
+        : null;
+    case 'git:checkout':
+      return fields<Params['git:checkout']>(params, {
+        workspacePath: isWorkspacePath,
+        branch: isSafeGitBranchName,
       })
         ? { id, method, params }
         : null;
@@ -936,6 +1071,13 @@ const resultChecks = {
   'telemetry:get': isTelemetry,
   'telemetry:setActive': isTelemetry,
   'branch:resolveStep': isBranchResolution,
+  'git:status': (value) => value === null || isGitStatus(value),
+  'git:listBranches': (value) =>
+    fields<RpcResults['git:listBranches']>(value, {
+      branches: (entry) => arrayOf(entry, isGitBranch),
+    }),
+  'git:checkout': (value) =>
+    fields<GitCheckoutResult>(value, { branch: isSafeGitBranchName, status: isGitStatus }),
   'workspace:detectEditors': (value) =>
     arrayOf(value, isWorkspaceEditor) && new Set(value.map(({ id }) => id)).size === value.length,
   'workspace:openFile': (value) =>

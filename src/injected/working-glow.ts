@@ -7,7 +7,7 @@ import {
 } from '../shared/effects.ts';
 import type { ActivitySignal } from './activity-signal.ts';
 import type { RendererModule, RendererState } from './index.ts';
-import { findSidebarConversationRowsByIds } from './selectors.ts';
+import { composerGitAnchorAttribute, findSidebarConversationRowsByIds } from './selectors.ts';
 
 export const composerAttr = 'data-aether-composer-glow';
 export const stateAttr = 'data-aether-glow-state';
@@ -202,7 +202,10 @@ export function createWorkingGlow(doc: Document, activity: ActivitySignal): Rend
       return;
     if (previous?.kind !== next.kind) {
       if (previous) clear(element);
-      if (doc.defaultView?.getComputedStyle?.(element)?.position === 'static') {
+      if (
+        doc.defaultView?.getComputedStyle?.(element)?.position === 'static' ||
+        element.hasAttribute(composerGitAnchorAttribute)
+      ) {
         element.setAttribute(anchorAttr, '');
       }
     }

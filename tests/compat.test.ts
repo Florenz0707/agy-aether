@@ -123,6 +123,8 @@ test('prefers the running macOS bundle version and falls back to CDP Antigravity
 
 test('isolates lifecycle failures, expires old errors, and announces degradation once', (t) => {
   assert.ok(RENDERER_MODULE_IDS.includes('chat-reading-ux'));
+  assert.ok(RENDERER_MODULE_IDS.includes('git-branch-bar'));
+  assert.equal(new Set(RENDERER_MODULE_IDS).size, 19);
   const dom = rendererDom();
   const bridge = createBridge({ crypto });
   const notices = createToastManager(dom.document);

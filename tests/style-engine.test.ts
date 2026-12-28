@@ -86,19 +86,39 @@ const allEnabled = {
   fonts: { ...DEFAULT_CONFIG.fonts, latin: 'Inter' },
   customCssEnabled: true,
 };
-const fullSlots = ['compact', 'user-bubble', 'fonts', 'custom-css'];
+const fullSlots = ['compact', 'user-bubble', 'fonts', 'composer-chrome', 'custom-css'];
 
 test('mounts independent style slots and removes each immediately when disabled', () => {
   const { doc, nodes, slots } = documentStub();
   const style = createStyleEngine(doc);
-  const assets = assetsWithCss('main { color: red; }');
+  const assets = assetsWithCss(
+    '.surface-composer:has(.surface-composer-card) { padding: 2px !important; }',
+  );
   style.mount({ config: allEnabled, assets });
   assert.deepEqual(slots(), fullSlots);
-  const [compact, , fonts, custom] = nodes;
+  const [compact, , fonts, chrome, custom] = nodes;
   assert.match(compact?.textContent ?? '', /agent-response.*user-input-step/);
   assert.match(compact?.textContent ?? '', /data-markdown-root/);
   assert.doesNotMatch(compact?.textContent ?? '', /font-size/);
   assert.match(fonts?.textContent ?? '', /local\("Inter"\)/);
+  assert.deepEqual(
+    chrome?.textContent
+      .trim()
+      .split('\n')
+      .map((line) => line.trim()),
+    [
+      '.surface-composer:has(.surface-composer-card) {',
+      'background: transparent !important;',
+      'border: 0 !important;',
+      'outline: 0 !important;',
+      'box-shadow: none !important;',
+      'padding: 0 !important;',
+      '--tw-ring-shadow: 0 0 #0000 !important;',
+      '--tw-ring-offset-shadow: 0 0 #0000 !important;',
+      '--tw-shadow: 0 0 #0000 !important;',
+      '}',
+    ],
+  );
   assert.equal(custom?.textContent, assets.customCss.content);
 
   for (const [slot, config] of [
@@ -391,7 +411,7 @@ test('config pushes beat initial replies and hot reinjection owns a single set o
   dispatch({ event: 'config:updated', data: config });
   dispatch({ id: configGet.id, ok: true, result: DEFAULT_CONFIG });
   await flush();
-  assert.deepEqual(slots(), ['compact', 'user-bubble']);
+  assert.deepEqual(slots(), ['compact', 'user-bubble', 'composer-chrome']);
   assert.equal(doc.documentElement.getAttribute(bubbleAttribute), '');
 
   const oldRequestCount = requests.length;
