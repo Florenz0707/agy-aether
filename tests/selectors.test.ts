@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   findActiveConversationId,
+  findActiveWorkspacePath,
   findBackdropSurface,
   findComposerTelemetryAnchor,
   findComposerTelemetryPlacement,
@@ -154,6 +155,28 @@ test('resolves host React Fiber props from the composer, mounted root, and body'
     });
     assert.equal(findActiveConversationId(document), uuid, target);
   }
+});
+
+test('finds the active workspace and conversation before traversing deep history fibers', () => {
+  const { document, doc } = rendererDom();
+  const root = doc.createElement('div');
+  root.id = 'root';
+  const provider = {
+    memoizedProps: {
+      value: { cascadeContext: { cascadeId: uuid, workspacePath: '/work/active' } },
+    },
+  };
+  let history: { child?: unknown; memoizedProps?: unknown } = {
+    memoizedProps: { workspacePath: '/work/history', effectiveCascadeId: 'older-chat' },
+  };
+  for (let i = 0; i < 6500; i++) history = { child: history };
+  Object.assign(root, {
+    __reactContainer$test: { stateNode: { current: { child: { ...history, sibling: provider } } } },
+  });
+  doc.body.append(root);
+
+  assert.equal(findActiveWorkspacePath(document), '/work/active');
+  assert.equal(findActiveConversationId(document), uuid);
 });
 
 test('recognizes floating menu and row controls while protecting conversation and project titles', () => {

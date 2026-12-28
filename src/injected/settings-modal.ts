@@ -1117,6 +1117,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       key:
         | 'enabled'
         | 'showTurnFooter'
+        | 'showTurnAnomalyBadges'
         | 'showTurnTiming'
         | 'showQuota5h'
         | 'showQuotaWeekly'
@@ -1134,6 +1135,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       group(
         telemetryToggle('enabled', '启用遥测'),
         telemetryToggle('showTurnFooter', '显示每轮回复指标'),
+        telemetryToggle('showTurnAnomalyBadges', '掉缓存与压缩标记'),
         telemetryToggle('showTurnTiming', '回复顶部工具明细'),
       ),
       group(
@@ -1579,6 +1581,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           [
             ['modelPickerEnhanced', '增强模型选择器（2D 分组卡片 + 思考强度滑块）'],
             ['turnOutline', '左侧常驻轮次目录'],
+            ['composerGitBar', '输入框 Git 分支栏'],
             ['taskbarUnreadBadge', '窗口标题未读数提醒'],
             ['fileContextMenu', '文件右键菜单与导出 Markdown'],
           ] as const

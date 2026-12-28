@@ -77,10 +77,16 @@ test('uses the rounded 2.35.1 composer shell and draws above its card', (t) => {
   f.composer.append(shell);
   shell.append(f.card);
   f.card.append(f.cancel);
+  shell.setAttribute('data-aether-git-anchor', '');
+  Object.assign(f.window, {
+    getComputedStyle: () => ({ position: 'relative' }),
+  });
   f.window.dispatchEvent(new Event('popstate'));
 
   assert.equal(f.activity.getSnapshot().composer, shell);
   assert.equal(shell.getAttribute('data-aether-composer-glow'), 'aurora');
+  shell.removeAttribute('data-aether-git-anchor');
+  assert.equal(shell.getAttribute('data-aether-glow-anchor'), '');
   assert.equal(f.composer.getAttribute('data-aether-composer-glow'), null);
   assert.equal(f.card.getAttribute('data-aether-composer-glow'), null);
   const css = f.sheet()?.textContent ?? '';

@@ -3,7 +3,10 @@ import { lstat, open, opendir, realpath, type FileHandle } from 'node:fs/promise
 import { join } from 'node:path';
 import { isRecord } from '../shared/protocol.ts';
 import {
+  annotateTurnAnomalies,
   isConversationId,
+  type TimedTurnMetrics,
+  type TurnAnomalyDetail,
   type ContextCategory,
   type TelemetrySnapshot,
   type TurnMetrics,
@@ -21,6 +24,7 @@ const LATEST_SCAN_MS = 5_000;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 type Tokens = Pick<TurnMetrics, 'inputTokens' | 'cacheReadTokens' | 'outputTokens'>;
+type Compaction = { step: number; detail: TurnAnomalyDetail };
 type ToolDetails = Omit<TurnToolCall, 'name' | 'status'> & {
   id: string;
   name: string;
@@ -43,9 +47,16 @@ type Turn = Tokens & {
   pendingSubagentCalls: number;
   currentTokens: number;
   toolTokens: number;
+  compaction?: Compaction;
 };
 
-const transcriptTurns = new WeakMap<TelemetrySnapshot, Turn[]>();
+const transcriptDetails = new WeakMap<
+  TelemetrySnapshot,
+  {
+    turns: Turn[];
+    checkpoints: ReadonlySet<number>;
+  }
+>();
 
 const zeroTokens = { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
 
@@ -121,6 +132,15 @@ function modelContext(model: string | null) {
 function estimateText(value: unknown): number {
   if (typeof value === 'string') return Math.ceil(Buffer.byteLength(value) / 4);
   return isRecord(value) ? estimateText(value.text ?? value.content ?? value.user_response) : 0;
+}
+
+function isManualCompaction(input: unknown) {
+  if (typeof input !== 'string') return false;
+  const opening = '<USER_REQUEST>';
+  const start = input.indexOf(opening);
+  const end = start < 0 ? -1 : input.indexOf('</USER_REQUEST>', start + opening.length);
+  const request = end < 0 ? input : input.slice(start + opening.length, end);
+  return /^\/compact(?:\s|$)/i.test(request.trim());
 }
 
 function contextCategories(
@@ -433,7 +453,7 @@ function createTurn(startedAt: number | null, currentTokens = 0): Turn {
   };
 }
 
-function turnMetrics(turn: Turn | undefined): TurnMetrics | null {
+function turnMetrics(turn: Turn | undefined): TimedTurnMetrics | null {
   if (!turn) return null;
   const stepIndex = turn.stepIndex ?? (turn.tools.length ? turn.latestStep : null);
   if (stepIndex === null) return null;
@@ -449,6 +469,14 @@ function turnMetrics(turn: Turn | undefined): TurnMetrics | null {
     model: turn.model,
     ttftMs: turn.ttftMs,
     tools: publicTools(turn.tools),
+    startedAt: turn.startedAt,
+    endedAt: turn.endedAt,
+    ...(turn.compaction && {
+      compacted: true,
+      ...(Object.keys(turn.compaction.detail).length && {
+        anomalyDetail: { ...turn.compaction.detail },
+      }),
+    }),
   };
 }
 
@@ -463,9 +491,14 @@ function aggregate(conversationId: string, workersDir?: string) {
   let turn: Turn | undefined;
   let model: string | null = null;
   let contextUsedTokens = 0;
+  let hasContextUsage = false;
   let contextMaxTokens = modelContext(null);
   let categories = contextCategories(0, 0, 0, 0);
+  const checkpoints = new Set<number>();
   let compactions = 0;
+  let pendingCompaction: Compaction | undefined;
+  let manualCompactionInput = false;
+  let turnInProgress = false;
   let speedTokensPerSec: number | null = null;
   let latestTtftMs: number | null = null;
   let previousPlannerAt: number | null = null;
@@ -507,17 +540,36 @@ function aggregate(conversationId: string, workersDir?: string) {
         return false;
       }
       if (type === 'USER_INPUT') {
+        const input = row.user_input ?? row.content ?? row.text;
+        manualCompactionInput = isManualCompaction(input);
         if (turn && (turn.stepIndex !== null || turn.tools.length)) turns.push(turn);
-        turn = createTurn(
-          at,
-          tokenCount(row.current_tokens) ?? estimateText(row.user_input ?? row.content ?? row.text),
-        );
+        else if (turn?.compaction && !pendingCompaction?.detail.manualCompaction)
+          pendingCompaction = turn.compaction;
+        turn = createTurn(at, tokenCount(row.current_tokens) ?? estimateText(input));
         turn.userStep = step;
+        turnInProgress = true;
         previousPlannerAt = null;
         return true;
       }
       if (type === 'CHECKPOINT') {
+        checkpoints.add(step);
         compactions++;
+        const detail: TurnAnomalyDetail = hasContextUsage
+          ? { prevContextTokens: contextUsedTokens }
+          : {};
+        const compaction = { step, detail };
+        if (turn?.stepIndex === null && manualCompactionInput) {
+          detail.manualCompaction = true;
+          const { inputTokens, cacheReadTokens } = tokenUsage(row);
+          if (!hasContextUsage && (inputTokens !== null || cacheReadTokens !== null))
+            detail.prevContextTokens = (inputTokens ?? 0) + (cacheReadTokens ?? 0);
+          pendingCompaction = compaction;
+        } else if (
+          turn &&
+          (turnInProgress || (at !== null && turn.endedAt !== null && at < turn.endedAt))
+        ) {
+          if (!turn.compaction?.detail.manualCompaction) turn.compaction = compaction;
+        } else if (!pendingCompaction?.detail.manualCompaction) pendingCompaction = compaction;
         return true;
       }
       if (type !== 'PLANNER_RESPONSE' && type !== 'GENERIC' && !Array.isArray(row.tool_calls))
@@ -525,6 +577,14 @@ function aggregate(conversationId: string, workersDir?: string) {
 
       const tools = toolUsage(row);
       turn ??= createTurn(null);
+      if (pendingCompaction && type === 'PLANNER_RESPONSE') {
+        if (
+          pendingCompaction.detail.manualCompaction ||
+          pendingCompaction.step > (turn.compaction?.step ?? -1)
+        )
+          turn.compaction = pendingCompaction;
+        pendingCompaction = undefined;
+      }
       turn.latestStep = Math.max(turn.latestStep ?? step, step);
       turn.toolCalls += tools.toolCalls;
       for (const tool of tools.tools) addTool(turn, tool);
@@ -557,7 +617,10 @@ function aggregate(conversationId: string, workersDir?: string) {
       const usage = tokenUsage(row);
       const hasContext = usage.inputTokens !== null || usage.cacheReadTokens !== null;
       if (hasContext) {
+        hasContextUsage = true;
         contextUsedTokens = (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0);
+        if (turn.compaction && type === 'PLANNER_RESPONSE')
+          turn.compaction.detail.afterContextTokens ??= contextUsedTokens;
         categories = contextCategories(
           contextUsedTokens,
           tokenCount(row.system_tokens) ?? estimateText(row.system_prompt),
@@ -595,6 +658,7 @@ function aggregate(conversationId: string, workersDir?: string) {
       if (usage.outputTokens !== null && generationMs && generationMs > 0)
         speedTokensPerSec = (usage.outputTokens * 1000) / generationMs;
       previousPlannerAt = finishedAt;
+      turnInProgress = tools.toolCalls > 0 || tools.tools.length > 0;
       return true;
     },
     async refreshSubagentUsage() {
@@ -628,7 +692,9 @@ function aggregate(conversationId: string, workersDir?: string) {
     snapshot(): TelemetrySnapshot {
       const recordedTurns =
         turn && (turn.stepIndex !== null || turn.tools.length) ? [...turns, turn] : turns;
-      const metrics = recordedTurns.map(turnMetrics).filter((entry) => entry !== null);
+      const metrics = annotateTurnAnomalies(
+        recordedTurns.map(turnMetrics).filter((entry) => entry !== null),
+      );
       const snapshot: TelemetrySnapshot = {
         ...stats(total),
         conversationId,
@@ -642,13 +708,21 @@ function aggregate(conversationId: string, workersDir?: string) {
         latestTtftMs,
         turns: metrics,
       };
-      transcriptTurns.set(
-        snapshot,
-        recordedTurns.map((entry) => ({
-          ...entry,
-          tools: entry.tools.slice(),
-        })),
-      );
+      transcriptDetails.set(snapshot, {
+        turns: recordedTurns
+          .filter(
+            (entry) =>
+              entry.stepIndex !== null || (entry.tools.length && entry.latestStep !== null),
+          )
+          .map((entry) => ({
+            ...entry,
+            tools: entry.tools.slice(),
+            ...(entry.compaction && {
+              compaction: { ...entry.compaction, detail: { ...entry.compaction.detail } },
+            }),
+          })),
+        checkpoints: new Set(checkpoints),
+      });
       return snapshot;
     },
   };
@@ -1076,6 +1150,7 @@ function mergeDatabaseTurn(target: Turn, source: Turn) {
   accumulate(target, source);
   target.model = source.model ?? target.model;
   target.ttftMs ??= source.ttftMs;
+  if (source.compaction) target.compaction ??= source.compaction;
   if (source.startedAt !== null)
     target.startedAt = Math.min(target.startedAt ?? source.startedAt, source.startedAt);
   if (source.endedAt !== null)
@@ -1123,14 +1198,44 @@ function fuseDatabase(
 ): TelemetrySnapshot | null {
   const { generations, checkpoints } = database;
 
-  const logged = transcript?.turns ?? [];
+  const details = transcript ? transcriptDetails.get(transcript) : undefined;
+  const loggedDetails = details?.turns ?? [];
+  const logged = loggedDetails.map(turnMetrics).filter((entry) => entry !== null);
   const endpoints = logged.map(({ stepIndex }) => stepIndex);
   const { turns: databaseGroups, total: databaseTotal, unlinked } = databaseTurns(database);
   if (!databaseGroups.length && !generations.length && !checkpoints.length) return transcript;
-  const loggedDetails = transcript ? transcriptTurns.get(transcript) : undefined;
   const loggedByUser = new Map<number, number>();
-  for (const [index, { userStep }] of (loggedDetails ?? []).entries()) {
+  for (const [index, { userStep }] of loggedDetails.entries()) {
     if (userStep !== undefined) loggedByUser.set(userStep, index);
+  }
+  const databaseCompactions = new Map<number, TurnAnomalyDetail>();
+  if (checkpoints.length) {
+    const contexts = generations
+      .flatMap((generation) => {
+        const step = generation.stepIndices.reduce((max, index) => Math.max(max, index), -1);
+        const tokens = generation.context?.usedTokens ?? generation.providerInputTokens;
+        return step >= 0 && tokens !== null ? [{ step, tokens }] : [];
+      })
+      .sort((a, b) => a.step - b.step);
+    const generationSteps = contexts.map(({ step }) => step);
+    const databaseEndpoints = databaseGroups.map(
+      ({ turn }) => turn.stepIndex ?? turn.latestStep ?? -1,
+    );
+    for (const step of checkpoints) {
+      const turn = databaseGroups[firstStepAtOrAfter(databaseEndpoints, step)]?.turn;
+      if (!turn) continue;
+      const next = firstStepAtOrAfter(generationSteps, step + 1);
+      const before = contexts[next - 1];
+      const after = contexts[next];
+      const detail = {
+        ...(before && { prevContextTokens: before.tokens }),
+        ...(after &&
+          turn.stepIndex !== null &&
+          after.step <= turn.stepIndex && { afterContextTokens: after.tokens }),
+      };
+      databaseCompactions.set(step, detail);
+      if (!details?.checkpoints.has(step)) turn.compaction = { step, detail };
+    }
   }
   const dbFirst = databaseGroups[0]?.turn.stepIndex;
   const dbLast = databaseGroups.at(-1)?.turn.stepIndex;
@@ -1147,7 +1252,7 @@ function fuseDatabase(
     (dbLast < first ||
       (dbFirst > last && databaseGroups.every(({ userStep }) => userStep === undefined)));
   const aligned = new Map<number, { turn: Turn; userStep: number | undefined; score: number }>();
-  const extra: TurnMetrics[] = [];
+  const extra: TimedTurnMetrics[] = [];
   for (const [ordinal, { turn, userStep }] of databaseGroups.entries()) {
     const metrics = turnMetrics(turn);
     if (!metrics) continue;
@@ -1198,16 +1303,27 @@ function fuseDatabase(
   }
 
   const turns = logged
-    .map((turn, index): TurnMetrics => {
+    .map((turn, index): TimedTurnMetrics => {
       const db = aligned.get(index)?.turn;
       if (!db) return turn;
       const dbStats = stats(db);
-      const tools = fuseTools(db.tools, loggedDetails?.[index]?.tools ?? []);
+      const loggedTurn = loggedDetails[index];
+      const tools = fuseTools(db.tools, loggedTurn?.tools ?? []);
+      const checkpoint = loggedTurn?.compaction?.step;
+      const supplement =
+        checkpoint === undefined || ordinalMatch ? undefined : databaseCompactions.get(checkpoint);
+      const detail = turn.compacted
+        ? { ...supplement, ...turn.anomalyDetail }
+        : db.compaction?.detail;
       return {
         ...turn,
         ...(dbStats.totalTokens ? dbStats : {}),
         model: db.model ?? turn.model ?? null,
         ttftMs: db.ttftMs ?? turn.ttftMs ?? null,
+        startedAt: turn.startedAt ?? db.startedAt,
+        endedAt: turn.endedAt ?? db.endedAt,
+        ...(db.compaction && { compacted: true }),
+        ...(detail && Object.keys(detail).length && { anomalyDetail: detail }),
         durationMs: turn.durationMs ?? elapsed(db.startedAt, db.endedAt) ?? db.explicitDuration,
         tools,
         toolCalls: Math.max(turn.toolCalls, db.tools.length, tools.length),
@@ -1252,7 +1368,7 @@ function fuseDatabase(
       generations.findLast(({ ttftMs }) => ttftMs !== null)?.ttftMs ??
       transcript?.latestTtftMs ??
       null,
-    turns,
+    turns: annotateTurnAnomalies(turns),
   };
 }
 

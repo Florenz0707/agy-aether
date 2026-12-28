@@ -785,6 +785,7 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
     ['Token 速率', 'showSpeed'],
     ['缓存命中率', 'showCacheHit'],
     ['显示每轮回复指标', 'showTurnFooter'],
+    ['掉缓存与压缩标记', 'showTurnAnomalyBadges'],
     ['回复顶部工具明细', 'showTurnTiming'],
   ] as const) {
     const control = f.control(label);
@@ -1058,6 +1059,7 @@ test('syncs the project conversation limit and new workflow switches', async (t)
   const toggles = [
     ['增强模型选择器（2D 分组卡片 + 思考强度滑块）', 'modelPickerEnhanced'],
     ['左侧常驻轮次目录', 'turnOutline'],
+    ['输入框 Git 分支栏', 'composerGitBar'],
     ['窗口标题未读数提醒', 'taskbarUnreadBadge'],
     ['文件右键菜单与导出 Markdown', 'fileContextMenu'],
   ] as const;

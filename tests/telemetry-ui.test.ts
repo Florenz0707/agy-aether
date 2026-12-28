@@ -378,6 +378,7 @@ test('retries an empty activation once on popover open and once on tab return', 
 });
 
 test('renders flat metrics, a sectioned dashboard, and correctly keyed turn footers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   t.after(f.close);
   const second = f.response(7);
@@ -394,10 +395,24 @@ test('renders flat metrics, a sectioned dashboard, and correctly keyed turn foot
     second.querySelector(footer)?.innerText ?? '',
     /984 Token · 4 秒 · 缓存 82\.4% · 子智能体 35 Token/,
   );
+  const metricsFooter = second.querySelector(footer);
+  const metricsLabel = metricsFooter?.querySelector('[data-aether-ui="turn-metrics-label"]');
+  assert.ok(metricsFooter && metricsLabel);
+  assert.equal(metricsFooter.title, '');
+  assert.equal(metricsLabel.title, '');
+  assert.equal(metricsFooter.getAttribute('tabindex'), null);
+  assert.equal(metricsLabel.getAttribute('tabindex'), '0');
+  metricsLabel.rect = { left: 20, top: 400, right: 220, bottom: 416, width: 200, height: 16 };
+  metricsLabel.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  const metricsTip = f.doc.querySelector('[role="tooltip"]');
   assert.match(
-    second.querySelector(footer)?.title ?? '',
+    metricsTip?.innerText ?? '',
     /新输入 150 · 缓存读取 700 · 输出 134 · 合计 984 · TTFT — · 模型/,
   );
+  assert.equal(metricsTip?.getAttribute('data-side'), 'top');
+  metricsLabel.dispatchEvent(new Event('mouseleave'));
+  assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
   assert.equal(nonTurn.querySelector(footer), null);
   assert.equal(first.querySelector('p')?.textContent, 'Native response');
 
@@ -406,7 +421,7 @@ test('renders flat metrics, a sectioned dashboard, and correctly keyed turn foot
   const button = toolbar.querySelector('button');
   const metrics = toolbar.querySelector('.aether-telemetry-metrics');
   assert.ok(button && metrics);
-  assert.deepEqual(toolbar.children, [button, metrics]);
+  assert.deepEqual(toolbar.children, [metrics, button]);
   assert.equal(button.getAttribute('data-size'), 'icon');
   assert.equal(button.getAttribute('data-variant'), 'ghost');
   assert.equal(button.getAttribute('aria-expanded'), 'false');
@@ -615,6 +630,11 @@ test('portals the dashboard above its button and tracks viewport and ancestor sc
   );
   details.rect = { left: 0, top: 0, right: 476, bottom: 275, width: 476, height: 275 };
   f.window.dispatchEvent(new Event('resize'));
+  assert.equal(details.style.left, '652px');
+  assert.equal(details.style.bottom, '148px');
+
+  button.rect = { ...button.rect, left: 1180, right: 1208 };
+  f.window.dispatchEvent(new Event('resize'));
   assert.equal(details.style.left, '716px');
   assert.equal(details.style.bottom, '148px');
 
@@ -622,7 +642,7 @@ test('portals the dashboard above its button and tracks viewport and ancestor sc
   f.window.innerHeight = 720;
   button.rect = { left: 40, top: 600, right: 68, bottom: 628, width: 28, height: 28 };
   f.window.dispatchEvent(new Event('resize'));
-  assert.equal(details.style.left, '40px');
+  assert.equal(details.style.left, '8px');
   assert.equal(details.style.bottom, '128px');
   assert.ok(
     listeners.mock.calls.some(
@@ -1217,7 +1237,9 @@ test('updates footer fields, token units and quota style across all telemetry su
       calls.some((args) => JSON.stringify(args) === '["--aether-quota-critical","#184769"]'),
     );
   }
-  response.querySelector(footer)?.dispatchEvent(new Event('focus'));
+  response
+    .querySelector('[data-aether-ui="turn-metrics-label"]')
+    ?.dispatchEvent(new Event('focus'));
   t.mock.timers.tick(350);
   assert.match(
     f.doc.querySelector('[role="tooltip"]')?.innerText ?? '',
@@ -1459,4 +1481,118 @@ test('renderer reactivation restores shared telemetry from RPC across reload and
       ?.querySelector('.aether-telemetry-metrics')?.innerText ?? '',
     /上下文 0\.5%/,
   );
+});
+
+test('keeps anomaly and metric tooltips exclusive during hover and removes badges on disable', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const first = f.response(3);
+  const second = f.response(7);
+  f.attach();
+  f.mount();
+  const snapshot = telemetry();
+  const [dropped, compacted] = snapshot.turns;
+  assert.ok(dropped && compacted);
+  dropped.cacheHitRate = 0.12;
+  dropped.cacheDropped = true;
+  dropped.anomalyDetail = { prevCacheHitRate: 0.89, gapMs: 78_000 };
+  compacted.compacted = true;
+  compacted.anomalyDetail = { prevContextTokens: 142_000, afterContextTokens: 38_000 };
+  f.push(snapshot);
+
+  const cacheFooter = first.querySelector(footer);
+  const cache = cacheFooter?.lastChild;
+  const compressionFooter = second.querySelector(footer);
+  const compression = compressionFooter?.lastChild;
+  const label = compressionFooter?.querySelector('[data-aether-ui="turn-metrics-label"]');
+  assert.ok(cacheFooter && compressionFooter && label);
+  assert.equal(cache?.getAttribute('data-aether-ui'), 'turn-anomaly-cache-dropped');
+  assert.equal(cache?.innerText, '掉缓存');
+  assert.equal(compression?.getAttribute('data-aether-ui'), 'turn-anomaly-compacted');
+  assert.equal(compression?.innerText, '已压缩');
+  assert.deepEqual(compressionFooter.children, [label, compression]);
+  const tooltips = () => f.doc.querySelectorAll('[role="tooltip"]').map((tip) => tip.innerText);
+
+  cacheFooter.dispatchEvent(new Event('mouseenter'));
+  cache.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.deepEqual(tooltips(), ['短间隔掉缓存：距上轮 1m18s，缓存命中率 89% → 12%']);
+  cache.dispatchEvent(new Event('mouseleave'));
+
+  compressionFooter.dispatchEvent(new Event('mouseenter'));
+  label.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(tooltips().length, 1);
+  assert.match(tooltips()[0] ?? '', /新输入 150 · 缓存读取 700/);
+  label.dispatchEvent(new Event('mouseleave'));
+  assert.deepEqual(tooltips(), []);
+  compression.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.deepEqual(tooltips(), ['本轮触发上下文压缩：142K → 38K Token']);
+  compression.dispatchEvent(new Event('mouseleave'));
+
+  label.dispatchEvent(new Event('focus'));
+  t.mock.timers.tick(350);
+  assert.equal(tooltips().length, 1);
+  compression.dispatchEvent(new Event('mouseenter'));
+  assert.deepEqual(tooltips(), []);
+  t.mock.timers.tick(350);
+  assert.deepEqual(tooltips(), ['本轮触发上下文压缩：142K → 38K Token']);
+  label.dispatchEvent(new Event('blur'));
+
+  const manual = structuredClone(snapshot);
+  const manualTurn = manual.turns[1];
+  assert.ok(manualTurn);
+  manualTurn.anomalyDetail = { ...manualTurn.anomalyDetail, manualCompaction: true };
+  f.push(manual);
+  assert.equal(second.querySelector(footer)?.lastChild, compression);
+  assert.deepEqual(tooltips(), ['手动触发上下文压缩：142K → 38K Token']);
+
+  f.ui.update({
+    ...f.state,
+    telemetry: snapshot,
+    telemetryRevision: 2,
+    config: {
+      ...f.state.config,
+      telemetry: { ...f.state.config.telemetry, showTurnAnomalyBadges: false },
+    },
+  });
+  assert.ok(first.querySelector(footer));
+  assert.ok(second.querySelector(footer));
+  assert.equal(cache.isConnected, false);
+  assert.equal(compression.isConnected, false);
+  assert.equal(cache.getAttribute('aria-describedby'), null);
+  assert.equal(compression.getAttribute('aria-describedby'), null);
+  assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+  cache.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
+
+  const noComparison = structuredClone(snapshot);
+  const last = noComparison.turns[1];
+  assert.ok(last);
+  delete last.anomalyDetail;
+  f.push(noComparison);
+  const badge = second.querySelector('[data-aether-ui="turn-anomaly-compacted"]');
+  assert.ok(badge);
+  badge.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(f.doc.querySelector('[role="tooltip"]')?.innerText, '本轮触发上下文压缩');
+  const manualNoComparison = structuredClone(noComparison);
+  const lastManual = manualNoComparison.turns[1];
+  assert.ok(lastManual);
+  lastManual.anomalyDetail = { manualCompaction: true };
+  f.push(manualNoComparison);
+  assert.equal(f.doc.querySelector('[role="tooltip"]')?.innerText, '手动触发上下文压缩');
+  f.ui.update({
+    ...f.state,
+    telemetry: noComparison,
+    config: {
+      ...f.state.config,
+      telemetry: { ...f.state.config.telemetry, showTurnFooter: false },
+    },
+  });
+  assert.equal(second.querySelector(footer), null);
+  assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
 });

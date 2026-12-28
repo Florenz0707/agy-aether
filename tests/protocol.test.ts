@@ -7,6 +7,8 @@ import {
   DRAFT_MAX_BYTES,
   decodePushEvent,
   isDraftKey,
+  isSafeGitBranchName,
+  type GitStatusSnapshot,
   decodeRequest,
   decodeRpcResponse,
   dispatchExpression,
@@ -90,7 +92,10 @@ test('all declared RPC requests survive JSON transport', () => {
     {
       method: 'config:patch',
       id: 'draft-toggle',
-      params: { workflow: { draftPersistence: false } },
+      params: {
+        workflow: { draftPersistence: false, composerGitBar: false },
+        telemetry: { showTurnAnomalyBadges: false },
+      },
     },
     { method: 'config:reset', id: 1 },
     { method: 'config:patch', id: 'x', params: { fonts: { cjk: '星' }, userBubbleTint: true } },
@@ -111,6 +116,14 @@ test('all declared RPC requests survive JSON transport', () => {
       method: 'branch:resolveStep',
       id: 'turn',
       params: { conversationId: 'conv_1-A', turnNumber: 2 },
+    },
+    { method: 'git:status', id: 'git-status', params: { workspacePath: '/work/repo' } },
+    { method: 'git:status', id: 'git-force', params: { workspacePath: '/work/repo', force: true } },
+    { method: 'git:listBranches', id: 'git-branches', params: { workspacePath: '/work/repo' } },
+    {
+      method: 'git:checkout',
+      id: 'git-switch',
+      params: { workspacePath: '/work/repo', branch: 'feat/next' },
     },
     { method: 'quota:get', id: 12 },
     { method: 'quota:refresh', id: 13 },
@@ -836,4 +849,138 @@ test('validates partial reading config patches and canonical reading snapshots',
   );
   assert.ok(isRpcResult('config:get', DEFAULT_CONFIG));
   assert.equal(isRpcResult('config:get', { ...DEFAULT_CONFIG, reading }), false);
+});
+
+test('validates Git paths, branch names, and RPC results without accepting extra fields', () => {
+  const checkout = (branch: unknown, workspacePath: string) =>
+    decodeRequest(
+      JSON.stringify({ id: 1, method: 'git:checkout', params: { workspacePath, branch } }),
+    );
+  for (const branch of [
+    '',
+    '-f',
+    'a b',
+    'a\tb',
+    'a\nb',
+    'a\u0085b',
+    'a..b',
+    'a~1',
+    'a^',
+    'a:b',
+    'a\\b',
+    'a?b',
+    'a*b',
+    'a[b',
+    'a@{b',
+    'a.',
+    'a.lock',
+    'a/',
+    'a//b',
+    '.hidden',
+    'HEAD',
+    'x'.repeat(256),
+  ]) {
+    assert.equal(isSafeGitBranchName(branch), false, branch);
+    assert.equal(checkout(branch, '/work/repo'), null);
+  }
+  assert.equal(isSafeGitBranchName('feature/本地'), true);
+  assert.equal(isSafeGitBranchName('x'.repeat(255)), true);
+  assert.equal(checkout('main', 'relative'), null);
+  assert.equal(
+    decodeRequest(
+      JSON.stringify({
+        id: 1,
+        method: 'git:status',
+        params: { workspacePath: '/repo', force: 'true' },
+      }),
+    ),
+    null,
+  );
+  const status: GitStatusSnapshot = {
+    repoRoot: '/work/repo',
+    repoName: 'repo',
+    branch: 'main',
+    detached: false,
+    commitShort: 'a1b2c3d',
+    staged: 0,
+    unstaged: 1,
+    untracked: 0,
+    dirtyCount: 1,
+    added: 0,
+    modified: 1,
+    deleted: 0,
+    ahead: 0,
+    behind: 2,
+  };
+  assert.equal(isRpcResult('git:status', status), true);
+  assert.equal(isRpcResult('git:status', null), true);
+  assert.equal(isRpcResult('git:status', { ...status, ahead: -1 }), false);
+  for (const key of ['added', 'modified', 'deleted'] as const) {
+    for (const invalid of [-1, 0.5, '1', undefined])
+      assert.equal(isRpcResult('git:status', { ...status, [key]: invalid }), false, key);
+  }
+  assert.equal(isRpcResult('git:status', { ...status, dirtyCount: 2 }), false);
+  assert.equal(isRpcResult('git:checkout', { branch: 'main', status }), true);
+  assert.equal(
+    isRpcResult('git:checkout', { branch: 'main', status: { ...status, deleted: -1 } }),
+    false,
+  );
+  assert.equal(isRpcResult('git:checkout', { branch: '--force', status }), false);
+  const branch = {
+    name: 'next',
+    current: false,
+    worktreePath: '/work/linked',
+    isOtherWorktree: true,
+  };
+  assert.equal(isRpcResult('git:listBranches', { branches: [branch] }), true);
+  assert.equal(
+    isRpcResult('git:listBranches', { branches: [{ ...branch, worktreePath: 'relative' }] }),
+    false,
+  );
+});
+
+test('telemetry accepts legacy turns and strictly validates optional anomaly fields', () => {
+  const turn = telemetry.turns[0];
+  const snapshot = (fields: Record<string, unknown>) => ({
+    ...telemetry,
+    turns: [{ ...turn, ...fields }],
+  });
+  const withAnomaly = snapshot({
+    compacted: true,
+    cacheDropped: false,
+    anomalyDetail: {
+      prevContextTokens: 142_000,
+      afterContextTokens: 38_000,
+      manualCompaction: true,
+    },
+  });
+  assert.equal(isRpcResult('telemetry:get', telemetry), true);
+  assert.equal(isRpcResult('telemetry:get', withAnomaly), true);
+  assert.equal(
+    isRpcResult('telemetry:get', snapshot({ anomalyDetail: { manualCompaction: false } })),
+    true,
+  );
+  const event = { event: 'telemetry:updated', data: withAnomaly };
+  assert.deepEqual(decodePushEvent(event), event);
+  for (const fields of [
+    { compacted: 1 },
+    { cacheDropped: 'true' },
+    { anomalyDetail: null },
+    { anomalyDetail: { prevCacheHitRate: 1.1 } },
+    { anomalyDetail: { gapMs: -1 } },
+    { anomalyDetail: { prevContextTokens: 0.4 } },
+    { anomalyDetail: { manualCompaction: 'true' } },
+    { anomalyDetail: { unknown: true } },
+  ])
+    assert.equal(isRpcResult('telemetry:get', snapshot(fields)), false);
+  assert.equal(
+    decodeRequest(
+      JSON.stringify({
+        id: 1,
+        method: 'config:patch',
+        params: { workflow: { composerGitBar: 'true' } },
+      }),
+    ),
+    null,
+  );
 });

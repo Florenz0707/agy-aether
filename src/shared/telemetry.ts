@@ -288,6 +288,14 @@ export interface TurnToolCall {
   summary: string | null;
 }
 
+export interface TurnAnomalyDetail {
+  prevCacheHitRate?: number;
+  gapMs?: number;
+  prevContextTokens?: number;
+  afterContextTokens?: number;
+  manualCompaction?: boolean;
+}
+
 export interface TurnMetrics {
   stepIndex: number;
   inputTokens: number;
@@ -301,6 +309,53 @@ export interface TurnMetrics {
   model?: string | null;
   ttftMs?: number | null;
   tools?: TurnToolCall[];
+  compacted?: boolean;
+  cacheDropped?: boolean;
+  anomalyDetail?: TurnAnomalyDetail;
+}
+
+export type TimedTurnMetrics = TurnMetrics & {
+  startedAt: number | null;
+  endedAt: number | null;
+};
+
+export function annotateTurnAnomalies(turns: readonly TimedTurnMetrics[]): TurnMetrics[] {
+  const normalize = (model: string | null | undefined) =>
+    model
+      ?.trim()
+      .toLowerCase()
+      .replace(/^model_/, '')
+      .replace(/[\s_]+/g, '-') || null;
+  let previous: TimedTurnMetrics | undefined;
+  return turns.map(({ startedAt, endedAt, ...turn }) => {
+    const model = normalize(turn.model);
+    const input = turn.inputTokens + turn.cacheReadTokens;
+    const gapMs =
+      startedAt !== null && previous?.endedAt != null ? startedAt - previous.endedAt : null;
+    if (
+      previous &&
+      model &&
+      model === normalize(previous.model) &&
+      gapMs !== null &&
+      gapMs >= 0 &&
+      gapMs < 300_000 &&
+      previous.cacheHitRate >= 0.5 &&
+      previous.inputTokens + previous.cacheReadTokens >= 2000 &&
+      input > 0 &&
+      !turn.compacted &&
+      turn.cacheHitRate < 0.35 &&
+      previous.cacheHitRate - turn.cacheHitRate >= 0.3 - Number.EPSILON
+    ) {
+      turn.cacheDropped = true;
+      turn.anomalyDetail = {
+        ...turn.anomalyDetail,
+        prevCacheHitRate: previous.cacheHitRate,
+        gapMs,
+      };
+    }
+    if (input > 0) previous = { ...turn, startedAt, endedAt };
+    return turn;
+  });
 }
 
 export interface TelemetrySnapshot {

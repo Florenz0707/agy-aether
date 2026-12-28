@@ -179,25 +179,28 @@ runtime: {
     - 在 `TurnMetrics` 中新增可选诊断字段：
       - `compacted?: boolean`（该轮内或紧邻该轮之前发生 `CHECKPOINT` 上下文压缩）；
       - `cacheDropped?: boolean`（同一模型、与上一轮间隔 `< 5 分钟`、上一轮缓存命中率 `≥ 50%` 且上一轮输入 `≥ 2000 Token`、未发生压缩，但本轮缓存命中率骤降 `≥ 30` 个百分点且低于 `35%`）；
-      - `anomalyDetail?: { prevCacheHitRate?: number; gapMs?: number; prevContextTokens?: number; afterContextTokens?: number }`（供悬停 Tooltip 展示精确对比数据）。
+      - `anomalyDetail?: { prevCacheHitRate?: number; gapMs?: number; prevContextTokens?: number; afterContextTokens?: number; manualCompaction?: boolean }`（供悬停 Tooltip 展示对比数据与压缩来源）。显式 `/compact` 的检查点归入随后第一轮助手回复，中间的空轮次保留该标记。
   - **渲染呈现（`src/injected/telemetry-ui.ts`）**：
     - 正常轮次完全零变化；仅在 `compacted` 或 `cacheDropped` 为真且开关开启时，在每轮回复底栏指标末尾追加极轻语义微徽标：
       - `掉缓存`（柔琥珀色胶囊/文字徽标，悬停 Tooltip 如：`短间隔掉缓存：距上轮 1m18s，缓存命中率 89% → 12%`）；
-      - `已压缩`（柔紫色徽标，悬停 Tooltip 如：`本轮触发上下文压缩：142K → 38K Token`）。
+      - `已压缩`（柔紫色徽标，悬停 Tooltip 区分「手动触发上下文压缩」与「本轮触发上下文压缩」，有数据时显示压缩前后的 Token）。
 - **子项 B：输入框 Git 分支栏（`workflow.composerGitBar`）**
   - **Sidecar Git 服务（`src/core/git-service.ts`）**：
     - 全部基于 `execFile('git', [...], { cwd, timeout: 3000 })` 无 shell 注入风险，带并发去重与短缓存（2s）：
-      - `git:status`：探测当前工作区是否为 Git 仓库；返回当前分支名（含 detached HEAD 短 SHA）、`dirtyCount`（已暂存/未暂存/未跟踪分类计数）、`ahead` / `behind` 远端领先落后数；
+      - `git:status` 返回当前分支名（含 detached HEAD 短 SHA）、暂存状态计数、`dirtyCount` 和远端领先落后数（`ahead` / `behind`）。从同一份 porcelain v2 输出统计 `added`、`modified`、`deleted`，每个路径按删除、新增、更改的优先级归类，未跟踪文件计为新增，三类之和等于 `dirtyCount`；
       - `git:listBranches`：列出所有本地分支，并解析 `git worktree list --porcelain` 标记出**已被其他 Worktree 占用的分支及其路径**；
       - `git:checkout`：安全切换本地分支（目标分支被其他 Worktree 占用时直接拒绝并返回清晰提示；若因本地未提交改动导致切换冲突，返回友好错误原因，**严禁 `--force` 丢弃用户改动**）。
   - **渲染端轻量分支胶囊与切换面板（`src/injected/git-branch-bar.ts`）**：
-    - **挂载与避让**：挂载于输入框工具栏/顶栏空位（与桌宠轨道、模型触发器、遥测栏互不重叠），非 Git 目录或工作区未知时完全隐藏；
-    - **常态展示**：极简无边框/淡胶囊，仅显示分支 SVG 图标 + 当前分支名（超长省略号）+ 脏改动微数（如 `dev · +3`）；
+    - **挂载与避让**：绝对定位于输入栏卡片顶边左侧。通过 `data-aether-git-inset` 和 `aether:composer-top-inset-change` 让桌宠和抛球向右避让。检测到待处理的提问、审批或与胶囊区域重叠的宿主浮层时，关闭分支面板并释放轨道，浮层消失后使用已有状态恢复。非 Git 目录、工作区未知或关闭开关时隐藏分支栏并恢复全宽轨道；
+    - **工作区识别**：优先读取宿主的浅层会话 Fiber。在同一路由和会话中，输入框仍在而工作区暂时无法解析时，沿用已确认的路径。普通历史消息的 DOM 变更只在影响已知会话、工作区或流式状态时重新解析工作区；
+    - **常态展示**采用悬浮磨砂胶囊，依次显示分支图标、分支名（超长省略）、下拉箭头、分割线和变更方格。各类每 10 个文件占一格，最多五格。超限时每个非零类别先占一格，剩余格按原始变更数占比用最大余数法分配。干净时显示三个灰色窄方格。悬停提示与无障碍标签依次显示项目名、分支名和工作区状态；
     - **点击弹出紧凑面板（`data-aether-ui="git-branch-popover"`）**：
-      - 顶区：工作区目录名 + 改动摘要（暂存 / 未暂存 / 未跟踪）+ 领先/落后提示 + 手动刷新图标；
+      - 顶区展示工作区目录名、新增/更改/删除计数、暂存数、领先/落后数和手动刷新图标；
       - 中区：本地分支即时搜索框 + 分支列表（当前分支高亮对勾；被其他 Worktree 占用的分支显示「Worktree 占用」标签与路径 Tooltip 并禁用切换防报错）；
       - 切换成功后刷新胶囊状态并弹成功 `Toast`，失败弹错误 `Toast`。
     - **零空闲功耗**：无常驻轮询定时器；仅在会话切换、打开面板、窗口重新聚焦（带 ≥5s 冷却）或完成一轮对话后按需刷新一次。
+
+- **单层输入卡片**：`style-engine.ts` 在插件启用时移除包含内卡的外槽背景、边框、内边距、阴影及焦点环。外槽继续作为流光、桌宠和 Git 胶囊的定位容器。`custom.css` 在此样式槽之后加载，禁用插件或卸载时移除样式槽。
 
 - **新增 / 修改文件**：
   - `src/shared/telemetry.ts`、`src/shared/config.ts`、`src/shared/protocol.ts`
@@ -207,7 +210,8 @@ runtime: {
 - **核心单测矩阵（`tests/`）**：
   - `tests/transcript-parser.test.ts` & `tests/telemetry-ui.test.ts`：覆盖短间隔同模型掉缓存判定、换模型/超时/压缩时不误报掉缓存、`CHECKPOINT` 压缩标记、底栏微徽标与 Tooltip 渲染。
   - `tests/git-service.test.ts`（新增）：在临时 Git 仓库中验证状态解析、多 Worktree 占用识别与拦截、正常分支切换、冲突安全拒绝不丢改动、非 Git 目录优雅返回 `null`。
-  - `tests/git-branch-bar.test.ts`（新增）：胶囊渲染与非 Git 隐藏、搜索过滤分支、Worktree 占用禁用态、聚焦冷却刷新与 `unmount()` 零残留。
+  - `tests/git-branch-bar.test.ts`（新增）：胶囊渲染、干净态三灰格、悬停提示与无障碍标签顺序、非 Git 隐藏、搜索过滤分支、Worktree 占用禁用态、聚焦冷却刷新与 `unmount()` 零残留。
+  - `tests/style-engine.test.ts`：验证双层输入框外槽样式、`custom.css` 层叠顺序与停用清理。
 
 ---
 

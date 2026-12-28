@@ -9,6 +9,7 @@ export const RENDERER_MODULE_IDS = [
   'draft-guard',
   'worker-progress',
   'model-picker',
+  'git-branch-bar',
   'turn-outline',
   'file-context-menu',
   'smooth-caret',
