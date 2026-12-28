@@ -11,6 +11,7 @@ import {
   type ConfigPatch,
   type LauncherStatus,
   type RuntimeStatus,
+  type UpdaterStatus,
 } from '../shared/protocol.ts';
 import {
   DEFAULT_QUOTA_COLORS,
@@ -204,10 +205,16 @@ const dialogCss = `
   box-shadow: 0 2px 6px light-dark(#16223e0a, #0002);
 }
 .aether-settings-details { display: grid; gap: 8px; padding: 12px 14px; }
+.aether-settings-details[hidden] { display: none; }
 .aether-settings-details .aether-settings-details {
   background: color-mix(in srgb, var(--aether-ui-card) 60%, var(--aether-ui-bg));
 }
+[data-aether-ui="update-notes"] { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 9em; overflow: auto; }
+[data-aether-ui="update-release-link"] { justify-self: start; color: var(--aether-ui-accent); }
 .aether-settings-details h3 { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.aether-settings-inline { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.aether-settings-inline > :is(h3, .aether-button) { flex: none; white-space: nowrap; }
+.aether-settings-inline > h3 + .aether-settings-meta { text-align: end; }
 .aether-settings-mascot-format summary { cursor: pointer; font-weight: 650; }
 .aether-settings-mascot-format pre {
   padding: 8px; overflow: auto; border-radius: 6px; background: var(--aether-ui-bg);
@@ -304,12 +311,22 @@ const triggerCss = `
 [data-aether-ui="settings-trigger"].aether-button {
   --crest-fg: var(--foreground, CanvasText);
   --crest-accent: light-dark(#6482f6, #9ab7ff);
-  box-sizing: border-box; display: inline-grid; place-items: center;
+  box-sizing: border-box; display: inline-grid; place-items: center; position: relative;
   width: 30px; height: 28px; min-block-size: 28px;
   padding: 0; border: 1px solid transparent; border-radius: 8px; line-height: 1;
   background: transparent; color: var(--crest-fg); box-shadow: none; cursor: pointer;
   -webkit-app-region: no-drag;
   transition: color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 140ms ease;
+}
+[data-aether-ui="settings-trigger"][data-update-available]::after {
+  content: ''; position: absolute; inset-block-start: 2px; inset-inline-end: 3px;
+  width: 6px; height: 6px; border-radius: 50%; pointer-events: none;
+  background: light-dark(#cc3d50, #f58a96);
+}
+@media (forced-colors: active) {
+  [data-aether-ui="settings-trigger"][data-update-available]::after {
+    forced-color-adjust: none; background: Highlight;
+  }
 }
 [data-aether-ui="settings-trigger"] .aether-button-label { display: flex; }
 [data-aether-ui="settings-trigger"] .aether-spinner[hidden] { display: none; }
@@ -346,6 +363,20 @@ export function createSettingsModal(doc: Document): RendererModule {
   let triggerStyle: HTMLStyleElement | undefined;
   let anchor: { element: Element; priority: number } | undefined;
   let view: ReturnType<typeof openDialog> | undefined;
+  let updaterStatus: UpdaterStatus | undefined;
+  let updaterRevision = 0;
+
+  function updateUpdater(next: UpdaterStatus, showCheckResult = true) {
+    updaterStatus = next;
+    updaterRevision++;
+    const available = next.available !== null && next.phase !== 'restarting';
+    if (trigger && trigger.hasAttribute('data-update-available') !== available) {
+      if (available) trigger.setAttribute('data-update-available', '');
+      else trigger.removeAttribute('data-update-available');
+      trigger.setAttribute('aria-label', available ? 'Aether 设置，有新版本' : 'Aether 设置');
+    }
+    view?.renderUpdater(showCheckResult);
+  }
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') {
     const node = doc.createElement(tag);
@@ -560,7 +591,10 @@ export function createSettingsModal(doc: Document): RendererModule {
       }
       if (page === 'subagents') subagentSettings.load();
       renderMascotPreview();
-      if (page === 'system') renderCompatibility();
+      if (page === 'system') {
+        renderCompatibility();
+        renderUpdater();
+      }
       if (page === 'system' && !systemLoaded) {
         systemLoaded = true;
         void bridge
@@ -1595,42 +1629,175 @@ export function createSettingsModal(doc: Document): RendererModule {
       ),
     );
 
+    const updateCard = element('div', '', 'aether-settings-details');
+    updateCard.setAttribute('data-aether-ui', 'version-updates');
+    const current = element('p', '', 'aether-settings-meta');
+    const updateDetails = element('p', '', 'aether-settings-meta');
+    const updateNotes = element('p', '', 'aether-settings-meta');
+    updateNotes.setAttribute('data-aether-ui', 'update-notes');
+    const releaseLink = element('a', '查看发行页面');
+    releaseLink.setAttribute('data-aether-ui', 'update-release-link');
+    releaseLink.setAttribute('target', '_blank');
+    releaseLink.setAttribute('rel', 'noopener noreferrer');
+    releaseLink.setAttribute('aria-label', '在新窗口查看发行页面');
+    const rollback = element('p', '', 'aether-settings-meta');
+    rollback.setAttribute('role', 'status');
+    const updateMessage = element('p', '', 'aether-settings-meta');
+    updateMessage.setAttribute('role', 'status');
+    const updateError = createFieldError(doc);
+    const updateProgress = createProgressBar(doc, { ariaLabel: '更新下载进度' });
+    let updateMethod: 'check' | 'install' = 'check';
+    let pendingAction: 'check' | 'install' | undefined;
+    let noUpdateTimer: ReturnType<typeof setTimeout> | undefined;
+    let actionError = '';
+    let restartAnnounced = false;
+    const updateButton = action('检查更新', () => void runUpdateAction(updateMethod));
+    const versionRow = element('div', '', 'aether-settings-inline');
+    versionRow.append(current, updateButton.element);
+    updateCard.append(
+      element('h3', '版本与更新'),
+      versionRow,
+      toggle(
+        '自动检查更新',
+        (config) => config.runtime.autoCheckUpdates,
+        (autoCheckUpdates) => ({ runtime: { autoCheckUpdates } }),
+      ),
+      updateDetails,
+      updateNotes,
+      releaseLink,
+      updateProgress.element,
+      updateMessage,
+      updateError.element,
+      rollback,
+    );
+
+    function clearNoUpdateTimer() {
+      clearTimeout(noUpdateTimer);
+      noUpdateTimer = undefined;
+    }
+    signal.addEventListener('abort', clearNoUpdateTimer, { once: true });
+
+    function renderUpdater(showCheckResult = false) {
+      const snapshot = updaterStatus;
+      const release = snapshot?.available;
+      const dev = snapshot?.mode === 'dev';
+      const phase = snapshot?.phase;
+      const progress = snapshot?.progress;
+      const applying =
+        phase === 'downloading' ||
+        phase === 'verifying' ||
+        phase === 'extracting' ||
+        phase === 'installing' ||
+        phase === 'restarting';
+      const checking = phase === 'checking' || pendingAction === 'check';
+      const installing = !dev && (applying || pendingAction === 'install');
+      const canInstall = !dev && phase !== 'idle' && phase !== 'error' && !actionError && release;
+      updateMethod = !checking && (installing || canInstall) ? 'install' : 'check';
+      if (phase !== 'up-to-date' || actionError) clearNoUpdateTimer();
+      else if (showCheckResult && noUpdateTimer === undefined) {
+        noUpdateTimer = setTimeout(() => {
+          noUpdateTimer = undefined;
+          renderUpdater();
+        }, 15_000);
+      }
+      updateButton.setLabel(
+        updateMethod === 'install'
+          ? '立即更新'
+          : !checking && noUpdateTimer !== undefined
+            ? '暂无更新'
+            : '检查更新',
+      );
+      updateButton.setVariant(updateMethod === 'install' ? 'primary' : 'secondary');
+      updateButton.setLoading(checking || installing);
+      current.textContent = `当前版本 ${snapshot?.currentVersion ?? VERSION}`;
+      updateDetails.textContent = release
+        ? `新版本 ${release.tag}${release.publishedAt ? ' · ' + new Date(release.publishedAt).toLocaleDateString('zh-CN') : ''}`
+        : '';
+      updateDetails.hidden = !release;
+      updateNotes.textContent = release?.notes.trim().slice(0, 1200) ?? '';
+      updateNotes.hidden = !updateNotes.textContent;
+      releaseLink.hidden = !dev || !release;
+      if (dev && release) releaseLink.setAttribute('href', release.releaseUrl);
+      else releaseLink.removeAttribute('href');
+      updateProgress.element.hidden = !progress;
+      updateProgress.setValue(progress?.percent ?? 0);
+      if (progress?.percent == null) updateProgress.element.removeAttribute('aria-valuenow');
+      const bytes =
+        progress?.phase === 'downloading'
+          ? ` 已下载 ${progress.downloadedBytes.toLocaleString('zh-CN')} 字节`
+          : '';
+      updateMessage.textContent = progress
+        ? progress.message + bytes
+        : dev
+          ? '开发软链模式仅检查版本，可前往发行页面获取更新。'
+          : '';
+      updateMessage.hidden = !updateMessage.textContent;
+      updateError.setMessage(actionError || snapshot?.error || '');
+      rollback.textContent = snapshot?.rollbackNotice ?? '';
+      rollback.hidden = !rollback.textContent;
+      if (phase === 'restarting' && activePage === 'system' && !restartAnnounced) {
+        restartAnnounced = true;
+        report('更新已安装，后台服务正在重启。', 'success');
+      }
+    }
+
+    async function runUpdateAction(method: 'check' | 'install') {
+      const tag = updaterStatus?.available?.tag;
+      if (pendingAction || (method === 'install' && !tag)) return;
+      clearNoUpdateTimer();
+      pendingAction = method;
+      actionError = '';
+      const revision = updaterRevision;
+      renderUpdater();
+      try {
+        const result =
+          method === 'check'
+            ? await bridge.call('updater:check', { force: true })
+            : await bridge.call('updater:install', tag ? { tag } : {});
+        if (!signal.aborted && revision === updaterRevision) updateUpdater(result);
+      } catch {
+        if (!signal.aborted)
+          actionError =
+            method === 'check' ? '无法检查更新，请稍后重试。' : '无法安装更新，请稍后重试。';
+      } finally {
+        pendingAction = undefined;
+        if (!signal.aborted) renderUpdater();
+      }
+    }
+
     const runtimeText = element('p', '正在读取运行状态', 'aether-settings-meta');
-    const runtime = element('div', '', 'aether-settings-details');
+    const runtime = element('div', '', 'aether-settings-details aether-settings-inline');
     runtime.append(element('h3', '运行状态'), runtimeText);
-    let hostVersion: HostVersionInfo = UNKNOWN_HOST_VERSION;
+    let hostVersion: HostVersionInfo | undefined;
     const compatibility = element('div', '', 'aether-settings-details');
+    compatibility.hidden = true;
     const hostText = element('p', '', 'aether-settings-meta');
-    const healthText = element('p', '', 'aether-settings-meta');
     const healthDetails = element('ul', '', 'aether-settings-meta');
-    compatibility.append(element('h3', '兼容性与模块健康'), hostText, healthText, healthDetails);
+    compatibility.append(element('h3', '兼容性与模块健康'), hostText, healthDetails);
     function renderCompatibility() {
       const labels = {
-        verified: '已验证',
         'unverified-newer': '未验证新版（继续运行）',
         'unsupported-older': '低于建议版本',
         unknown: '未知',
       };
-      const { version, compatibility: status, verifiedRange } = hostVersion;
-      const host = `Antigravity ${version ?? '版本未知'} · ${labels[status]} · 已验证范围 ${verifiedRange.min} – ${verifiedRange.max}`;
+      let host = '';
+      if (hostVersion && hostVersion.compatibility !== 'verified') {
+        const { version, compatibility: status, verifiedRange } = hostVersion;
+        host = `Antigravity ${version ?? '版本未知'} · ${labels[status]} · 已验证范围 ${verifiedRange.min} – ${verifiedRange.max}`;
+      }
       if (hostText.textContent !== host) hostText.textContent = host;
-      const health = context.getModuleHealth();
-      const healthy = health.filter(({ status }) => status === 'healthy').length;
-      const degraded = health.filter(({ status }) => status === 'degraded');
-      const summary =
-        healthy === health.length && healthy > 0
-          ? `全部 ${healthy} 个模块运行正常`
-          : `${healthy} 个正常 · ${degraded.length} 个降级 · ${health.length - healthy - degraded.length} 个停用`;
-      if (healthText.textContent !== summary) healthText.textContent = summary;
-      const details = degraded.map(
-        ({ id, degradedReason }) => `${id} · ${degradedReason ?? '未知模块错误'}`,
-      );
+      hostText.hidden = !host;
+      const details = context
+        .getModuleHealth()
+        .filter(({ status }) => status === 'degraded')
+        .map(({ id, degradedReason }) => `${id} · ${degradedReason ?? '未知模块错误'}`);
       if (
         details.length !== healthDetails.children.length ||
         details.some((detail, index) => healthDetails.children[index]?.textContent !== detail)
       )
         healthDetails.replaceChildren(...details.map((detail) => element('li', detail)));
       healthDetails.hidden = !details.length;
+      compatibility.hidden = !host && !details.length;
     }
     const maintenance = element('div', '', 'aether-settings-details');
     const maintenanceTitle = element('h3');
@@ -1682,7 +1849,7 @@ export function createSettingsModal(doc: Document): RendererModule {
               const clipboard = doc.defaultView?.navigator.clipboard;
               if (!clipboard) throw new Error('剪贴板不可用');
               const summary = collectUiDiagnostics(doc, state.config, inertSiblings, {
-                hostVersion,
+                hostVersion: hostVersion ?? UNKNOWN_HOST_VERSION,
                 moduleHealth: context.getModuleHealth(),
               });
               await clipboard.writeText(JSON.stringify(summary, null, 2));
@@ -1722,7 +1889,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       renderCompatibility();
       const connected = value.connected ? 'CDP 已连接' : 'CDP 未连接';
       const circuit = value.circuitOpen ? '自动重启已熔断' : '自动重启未熔断';
-      runtimeText.textContent = `版本 ${value.version} · ${connected} · ${circuit}`;
+      runtimeText.textContent = `${connected} · ${circuit}`;
       if (value.mode === 'dev') renderMaintenance(value);
     }
 
@@ -1784,6 +1951,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     resetActions.append(reset.element);
     resetGroup.append(element('h3', '默认设置'), resetActions);
     sections.get('system')?.panel.append(
+      updateCard,
       runtime,
       compatibility,
       maintenance,
@@ -2340,6 +2508,7 @@ export function createSettingsModal(doc: Document): RendererModule {
     closeButton.focus();
 
     return {
+      renderUpdater,
       update({ config, assets, quota, mascots, workers }: RendererState) {
         if (activePage === 'system')
           queueMicrotask(() => {
@@ -2365,7 +2534,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       trapTab(event: KeyboardEvent) {
         const controls = Array.from(
           dialog.querySelectorAll<HTMLElement>(
-            'button:not(:disabled), input:not(:disabled), summary',
+            'button:not(:disabled), input:not(:disabled), a[href], summary',
           ),
         ).filter((control) => control.tabIndex !== -1 && !control.closest('[hidden]'));
         const first = controls[0];
@@ -2441,6 +2610,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         else {
           view = openDialog(context);
           view.update(state);
+          view.renderUpdater();
           trigger?.setAttribute('aria-expanded', 'true');
         }
       }
@@ -2473,6 +2643,18 @@ export function createSettingsModal(doc: Document): RendererModule {
         { capture: true, signal },
       );
 
+      const bridge = context.bridge;
+      const unsubscribe = bridge.subscribe((event) => {
+        if (event.event === 'updater:progress') updateUpdater(event.data);
+      });
+      signal.addEventListener('abort', unsubscribe, { once: true });
+      const revision = updaterRevision;
+      void bridge
+        .call('updater:status')
+        .then((status) => {
+          if (!signal.aborted && revision === updaterRevision) updateUpdater(status, false);
+        })
+        .catch(() => {});
       placeTrigger();
       doc.defaultView?.addEventListener('resize', placeTrigger, { signal });
       const Observer = doc.defaultView?.MutationObserver ?? globalThis.MutationObserver;
@@ -2494,6 +2676,7 @@ export function createSettingsModal(doc: Document): RendererModule {
       if (!mountEvents) return;
       mountEvents.abort();
       mountEvents = undefined;
+      updaterStatus = undefined;
       observer?.disconnect();
       observer = undefined;
       view?.close(false);

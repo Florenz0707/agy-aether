@@ -89,6 +89,8 @@ node dist/sidecar/main.mjs
 
 解压后进入 `agy-aether-<tag>/`，运行 `./install.sh` 安装，重启 Antigravity 生效。发行包已包含构建产物。安装和卸载脚本优先使用 Node.js 22.13 或更高版本，macOS 上也可回退使用 Antigravity 自带的运行时。使用 `./uninstall.sh --help` 查看卸载选项。
 
+已安装预构建版时，可在「系统与启动」→「版本与更新」点击「检查更新」或「立即更新」。校验和安装完成后，Antigravity 保持打开，后台服务由宿主重新启动。开发软链模式可检查版本并打开对应发行页面。
+
 开发者可运行 `pnpm run release:pack` 在本地构建两个压缩包和校验文件，默认输出到 `release-dist/`。已构建时可运行 `node scripts/package-release.mjs --out <目录>`。自动定版和标签发布流程见 [版本号与发布规范](docs/versioning.md)。
 
 ---

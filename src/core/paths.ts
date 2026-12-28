@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export function resolvePaths(env = process.env, home = homedir(), platform = process.platform) {
   const support =
@@ -15,6 +15,10 @@ export function resolvePaths(env = process.env, home = homedir(), platform = pro
   return {
     dataDir,
     pluginDir,
+    updateState: join(dataDir, 'update-state.json'),
+    updateStagingDir: join(dataDir, '.update-staging'),
+    pendingUpdate: join(dataDir, '.pending-update.json'),
+    rollbackDir: join(dirname(dirname(pluginDir)), '.aether-rollback'),
     hooks: join(pluginDir, 'hooks.json'),
     portFile: resolve(
       env.AGY_AETHER_DEVTOOLS_PORT_FILE || join(support, 'Antigravity', 'DevToolsActivePort'),

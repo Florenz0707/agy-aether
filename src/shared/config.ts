@@ -145,6 +145,7 @@ export interface AetherConfig {
   };
   runtime: {
     autoRelaunchWithDebugPort: boolean;
+    autoCheckUpdates: boolean;
   };
 }
 
@@ -245,6 +246,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
   },
   runtime: {
     autoRelaunchWithDebugPort: true,
+    autoCheckUpdates: true,
   },
 };
 
@@ -565,6 +567,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       nativeWakeup: asBoolean(subagents.nativeWakeup, DEFAULT_CONFIG.subagents.nativeWakeup),
     },
     runtime: {
+      autoCheckUpdates: asBoolean(
+        runtime.autoCheckUpdates,
+        DEFAULT_CONFIG.runtime.autoCheckUpdates,
+      ),
       autoRelaunchWithDebugPort: asBoolean(
         runtime.autoRelaunchWithDebugPort,
         DEFAULT_CONFIG.runtime.autoRelaunchWithDebugPort,
