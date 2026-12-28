@@ -494,8 +494,10 @@ export function createAetherCrestSvg(
   return crest;
 }
 
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+
 export interface ButtonOptions extends ControlOptions {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  variant?: ButtonVariant;
   size?: 'sm' | 'md' | 'icon';
   type?: 'button' | 'submit';
   label?: string;
@@ -512,7 +514,8 @@ export function createButton(doc: Document, options: ButtonOptions = {}) {
   labelControl(element, options);
   const content = uiElement(doc, 'span', 'aether-button-label', true);
   if (options.icon) content.append(options.icon);
-  if (options.label !== undefined) content.append(doc.createTextNode(options.label));
+  let label = options.label === undefined ? undefined : doc.createTextNode(options.label);
+  if (label) content.append(label);
   const spinner = uiElement(doc, 'span', 'aether-spinner', true);
   spinner.setAttribute('aria-hidden', 'true');
   spinner.hidden = true;
@@ -528,6 +531,16 @@ export function createButton(doc: Document, options: ButtonOptions = {}) {
   });
   return {
     element,
+    setLabel(value: string) {
+      if (!label) {
+        label = doc.createTextNode(value);
+        content.append(label);
+      } else if (label.data !== value) label.data = value;
+    },
+    setVariant(variant: ButtonVariant) {
+      if (element.getAttribute('data-variant') !== variant)
+        element.setAttribute('data-variant', variant);
+    },
     setLoading(loading: boolean) {
       spinner.hidden = !loading;
       if (loading) {

@@ -24,6 +24,8 @@
 | F-03 | macOS 调试端口接管  | 检测到客户端未携带调试端口启动时，宽限 6 秒后在 5 分钟熔断防循环保护下支持自动带参冷重启一次（默认开启），并可选一键生成/移除 `~/Applications/Antigravity (Aether).app` 直启快捷方式。                                                                                                                                                                                           |
 | F-04 | 无痛切换与安装      | 提供 `install:local` 与 `dev`（软链 + `esbuild --watch` + 哈希监听热重注入）脚本，不主动卸载旧插件，用户可在 Antigravity 插件页手动停用 `agy-powertools` 与 `obsidian-prism` 后无缝切换。                                                                                                                                                                                        |
 
+「系统与启动」中的「版本与更新」只显示 GitHub Stable 渠道中比当前版本更新、附有可用归档与 SHA-256 清单的发行。正式安装支持一键更新，开发软链提供发行链接。发现新版本后，设置图标显示静态红点。
+
 ### 2.2 界面、排版、字体与样式
 
 | 编号 | 功能                             | 详细规格                                                                                                                                                                                                                                                                                                                                                               |
@@ -72,6 +74,7 @@
 
 - `config.json`：主配置文件（对应 `src/shared/config.ts` 中 `AetherConfig`）。
 - `project-partitions.json`：侧栏项目分组状态。
+- `update-state.json` 记录最近一次成功检查、可用发行和回滚提示。`.update-staging/` 存放临时下载，`.pending-update.json` 记录待验证的版本切换。
 - `custom.css`：用户自定义样式表（监听变更自动热重载）。
 - `custom-i18n.json`：用户可选自定义汉化覆盖词典（热重载）。
 - `providers.json`：外部子智能体供应商配置（敏感密钥优先存入 macOS Keychain，降级时严格设 `0600` 权限且永不写入日志/导出文件）。
@@ -79,6 +82,7 @@
 关键前端配置契约：
 
 - `locale` 支持简体中文（`zh-CN`）和宿主原文（`native`）。配置文件中的 `en` 按宿主原文读取。
+- `runtime.autoCheckUpdates` 控制启动后自动检查更新，默认开启。旧配置省略此字段时沿用默认值。关闭后仍可手动检查，安装始终由用户触发。
 - `compactSidebar` 控制侧边栏紧凑排版（默认关闭），与 `compactChat` 独立。
 - `effects.sidebarStatusIcons` 控制「光影与动效」中的「美化侧栏状态图标」（默认开启），与侧栏流光独立。
 - `effects.homeGlow` 控制主页微光，`effects.convGlow` 控制对话页和宿主设置页微光。弹窗打开时，微光沿用底层页面的设置并继续避让侧栏。

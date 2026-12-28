@@ -427,6 +427,9 @@ function startRenderer(host: Window) {
       case 'subagents:workersUpdated':
         m2.workers = message.data;
         break;
+      case 'updater:progress':
+        // Settings subscribes directly so download progress only updates its own controls.
+        return;
       case 'runtime:notice':
         notices ??= createToastManager(context.document);
         notices

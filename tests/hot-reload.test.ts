@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, {
   existsSync,
@@ -20,7 +21,13 @@ import { atomicWrite, watchFile } from '../src/core/atomic-fs.ts';
 import { createConfigStore } from '../src/core/config-store.ts';
 import { resolvePaths } from '../src/core/paths.ts';
 import { watchMcpEntry } from '../src/mcp/server.ts';
-import { BINDING, type Downstream, type RpcRequest } from '../src/shared/protocol.ts';
+import {
+  BINDING,
+  isRpcResult,
+  VERSION,
+  type Downstream,
+  type RpcRequest,
+} from '../src/shared/protocol.ts';
 import { startSidecar } from '../src/sidecar/main.ts';
 import { fail, settleWatch, tempDir, until } from './helpers.ts';
 
@@ -506,4 +513,98 @@ test('MCP entry changes shut down an idle server and defer while any tasks are a
   idleListener?.();
   await until(() => busyStops === 1);
   assert.equal(idleListener, undefined);
+});
+
+test('Sidecar sends update feedback before the bundle watcher can restart it', async (t) => {
+  const home = tempDir(t);
+  const paths = resolvePaths({}, home);
+  const assetTag = 'v100.0.0';
+  const assetName = `agy-aether-${assetTag}.tar.gz`;
+  const out = join(home, 'release');
+  const origin = 'https://updates.example.test';
+  execFileSync(process.execPath, ['scripts/package-release.mjs', '--out', out, '--tag', assetTag]);
+  const oldBundle = join(paths.pluginDir, 'dist/injected/bundle.js');
+  const selfFile = join(paths.pluginDir, 'dist/sidecar/main.mjs');
+  atomicWrite(oldBundle, firstBundle.code);
+  atomicWrite(selfFile, 'export {};');
+  atomicWrite(paths.config, '{"runtime":{"autoCheckUpdates":false}}');
+  t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0]) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/releases/latest')) return new Response(null, { status: 404 });
+    if (path.endsWith('/releases')) {
+      return Response.json([
+        {
+          tag_name: assetTag,
+          draft: false,
+          prerelease: false,
+          html_url: `${origin}/release`,
+          assets: [assetName, 'SHA256SUMS.txt'].map((name) => ({
+            name,
+            browser_download_url: `${origin}/download/${name}`,
+          })),
+        },
+      ]);
+    }
+    const name = path.split('/').at(-1);
+    assert.ok(name);
+    return new Response(new Uint8Array(readFileSync(join(out, name))));
+  });
+
+  const socket = new RendererTransport();
+  const exits: number[] = [];
+  const stop = startSidecar(
+    paths,
+    oldBundle,
+    async () => [target],
+    async () => socket,
+    { env: {} },
+    selfFile,
+    { exit: (code) => exits.push(code) },
+  );
+  t.after(stop);
+  const reply = (id: number) =>
+    socket.messages.find(({ message }) => 'id' in message && message.id === id);
+  await until(() => socket.evaluations.some(({ expression }) => expression === firstBundle.code));
+  socket.request({ id: 1, method: 'updater:status' });
+  await until(() => !!reply(1));
+  const status = reply(1)?.message;
+  assert.ok(status && 'ok' in status && status.ok && isRpcResult('updater:status', status.result));
+  assert.equal(status.result.currentVersion, VERSION);
+
+  socket.request({ id: 2, method: 'updater:check', params: { force: true } });
+  await until(() => !!reply(2));
+  const checked = reply(2)?.message;
+  assert.ok(
+    checked && 'ok' in checked && checked.ok && isRpcResult('updater:check', checked.result),
+  );
+  assert.equal(checked.result.available?.tag, assetTag);
+
+  socket.request({ id: 3, method: 'updater:install', params: { tag: assetTag } });
+  await until(() => !!reply(3));
+  const installed = reply(3)?.message;
+  assert.ok(
+    installed &&
+      'ok' in installed &&
+      installed.ok &&
+      isRpcResult('updater:install', installed.result),
+  );
+  assert.equal(installed.result.phase, 'restarting', installed.result.error ?? '');
+  const progress = socket.messages.find(
+    ({ message }) =>
+      'event' in message &&
+      message.event === 'updater:progress' &&
+      message.data.phase === 'restarting',
+  );
+  assert.ok(progress);
+  assert.equal(socket.closed, false);
+  assert.deepEqual(exits, []);
+  await until(() => exits.length > 0);
+  const teardown = socket.evaluations.findIndex(({ expression }) =>
+    expression.includes('runtime:teardown'),
+  );
+  assert.ok(progress.index < teardown && (reply(3)?.index ?? Infinity) < teardown);
+  assert.deepEqual(exits, [0]);
+  assert.equal(existsSync(paths.pendingUpdate), true);
+  assert.equal(existsSync(paths.rollbackDir), true);
+  assert.equal(existsSync(paths.pid), false);
 });

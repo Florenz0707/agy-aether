@@ -59,6 +59,7 @@ src/
 ├── core/            # L1：数据与领域服务（仅依赖 shared + Node 内置模块）
 │   ├── atomic-fs.ts         # 原子写盘、PID 单实例锁、文件监听防抖、路径解析
 │   ├── config-store.ts      # config.json 读写与校验合并
+│   ├── updater.ts           # Stable 发行检测、流式校验、同卷目录切换与启动回滚
 │   ├── partitions-store.ts  # 项目分组原子持久化与文件监听
 │   ├── assets-store.ts      # custom.css / custom-i18n.json / 本机字体枚举
 │   ├── conversation-db.ts   # 基于 node:sqlite + Protobuf 的会话库只读解析
@@ -143,6 +144,10 @@ src/
 - DOM 汉化保护聊天正文和代码块，并识别回复内部由宿主挂载的上下文菜单和子菜单。Electron 原生菜单和 DOM 菜单共用同一份词典及本地覆盖。
 - 可替换的原生菜单方法由渲染端直接代理。宿主冻结桥接对象时，Sidecar 在 Bundle 注入后通过 CDP 查找菜单闭包，以函数身份校验作用域绑定并确认替换结果。每次探测最多 5 秒，退出时清理调试状态和临时原函数引用。启动时若锚点函数尚未出现，同一渲染上下文内每隔 500 毫秒重试，最多 8 次。最终结果写入 `sidecar.log`，替换成功时附绑定名、作用域、替换方式和脱敏函数签名。探测期间注入状态保持 `ACTIVE`。
 - 原生菜单包装器按调用读取渲染端翻译回调，翻译首个菜单数组或菜单包装对象中的标签、副标签和子菜单。切换到英文、关闭汉化或卸载时撤销回调，菜单按原文显示。
+
+### 3.6 应用内更新协议
+
+渲染端通过 `updater:status` 读取当前状态，通过 `updater:check` 请求检查，通过 `updater:install` 提交待安装的发行标签。Sidecar 在进度与阶段变化时广播 `updater:progress`。RPC 返回值和推送使用同一套严格协议校验，设置模块独立刷新更新卡片与标题栏红点。
 
 ---
 

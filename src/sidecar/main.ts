@@ -1,6 +1,6 @@
 import { detectHostVersion } from '../core/host-version.ts';
 import { createHash } from 'node:crypto';
-import { appendFileSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,7 @@ import { detectCodexBackend } from '../mcp/providers/codex.ts';
 import { testDirectApiProvider } from '../mcp/providers/direct-api.ts';
 import { createWakeupRelayServer, probeWakeupCapability } from '../mcp/wakeup.ts';
 import { resolvePaths } from '../core/paths.ts';
+import { createUpdater, UpdateError } from '../core/updater.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
 import { createBranchService } from '../core/branch-service.ts';
@@ -115,8 +116,6 @@ export function startSidecar(
 ) {
   const release = acquirePidLock(paths.pid);
   const log = logger(paths.log);
-  const keychain = createKeychainStore({ secretsFile: paths.secrets });
-  const providers = createProvidersStore({ providersFile: paths.providers, keychain });
   const report = (area: string) => (error: unknown) => {
     const reason = error instanceof Error ? error.name : 'Unknown error';
     log('warn', `${area}: ${reason}`);
@@ -130,6 +129,11 @@ export function startSidecar(
   let relay: Promise<Awaited<ReturnType<typeof createWakeupRelayServer>> | void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let hadPort = false;
+  let activeUpdater: ReturnType<typeof createUpdater> | undefined;
+
+  function push(event: PushEvent) {
+    for (const { cdp } of targets.values()) void cdp.push(event);
+  }
 
   async function detach() {
     const sessions = [...targets.values()];
@@ -146,6 +150,7 @@ export function startSidecar(
     maintenanceTimers.clear();
     for (const close of stops) close();
     try {
+      await activeUpdater?.close();
       await detach();
     } finally {
       await relay?.then((server) => server?.close()).catch(report('Wakeup relay shutdown'));
@@ -175,9 +180,26 @@ export function startSidecar(
   }
 
   try {
+    const updater = (activeUpdater = createUpdater(paths, {
+      onProgress(data) {
+        push({ event: 'updater:progress', data });
+      },
+      onRestart() {
+        if (restarting) return;
+        restarting = true;
+        afterFeedback(restart);
+      },
+    }));
+    if (updater.prepareStartup().rolledBack) {
+      restart();
+      return stop;
+    }
+    const validatingUpdate = existsSync(paths.pendingUpdate);
+    const keychain = createKeychainStore({ secretsFile: paths.secrets });
+    const providers = createProvidersStore({ providersFile: paths.providers, keychain });
     const selfHash = selfFile && readSidecarHash(selfFile);
     function restartIfChanged() {
-      if (restarting) return true;
+      if (restarting || updater.isReplacing()) return true;
       if (!selfFile || readSidecarHash(selfFile) === selfHash) return false;
       restarting = true;
       log('info', 'Sidecar bundle changed, restarting');
@@ -230,9 +252,7 @@ export function startSidecar(
     let previousQuota = quotaFingerprint(quota.get());
     let telemetryEnabled = false;
     let telemetryPolling = false;
-    const mode = lstatSync(paths.pluginDir, { throwIfNoEntry: false })?.isSymbolicLink()
-      ? 'dev'
-      : 'installed';
+    const { mode } = updater.status();
     async function readTelemetry(selection: TranscriptSelection) {
       const id = selection.conversationId ?? (await transcript.latest());
       return id ? transcript.read(id) : null;
@@ -325,6 +345,17 @@ export function startSidecar(
           return launcher.create();
         case 'launcher:remove':
           return launcher.remove();
+        case 'updater:status':
+          return updater.status();
+        case 'updater:check':
+          return updater.check(request.params);
+        case 'updater:install':
+          try {
+            return await updater.install(request.params);
+          } catch (error) {
+            if (!(error instanceof UpdateError)) throw error;
+            return { ...updater.status(), phase: 'error', progress: null, error: error.message };
+          }
         case 'runtime:status':
           return {
             version: VERSION,
@@ -424,9 +455,6 @@ export function startSidecar(
       }
     }
 
-    function push(event: PushEvent) {
-      for (const { cdp } of targets.values()) void cdp.push(event);
-    }
     function apply(value: AetherConfig) {
       const flags = value.telemetry;
       telemetryEnabled =
@@ -514,12 +542,24 @@ export function startSidecar(
     }
 
     let loggedRelaunchSkip = false;
+    let healthyTimer: NodeJS.Timeout | undefined;
+    function confirmStartup() {
+      if (!healthyTimer || stopped) return;
+      clearTimeout(healthyTimer);
+      healthyTimer = undefined;
+      try {
+        updater.confirmHealthyStartup();
+      } catch (error) {
+        report('Update health confirmation')(error);
+      }
+    }
+
     async function poll() {
       try {
         if (!config.get().enabled) return;
         void pollTelemetry().catch(report('Telemetry'));
         const list = await discover(paths.portFile).catch(async () => {
-          if (!stopped && !hadPort) {
+          if (!stopped && !hadPort && !validatingUpdate) {
             const { enabled, runtime } = config.get();
             if (await launcher.maybeRelaunch(enabled && runtime.autoRelaunchWithDebugPort, false)) {
               log('info', 'Requested macOS relaunch');
@@ -567,6 +607,8 @@ export function startSidecar(
           if (session.cdp.state === 'DISCONNECTED') {
             session.selection = { conversationId: null };
             void session.cdp.attach(bundle);
+          } else if (session.cdp.state === 'ACTIVE') {
+            confirmStartup();
           }
         }
       } catch (error) {
@@ -577,9 +619,29 @@ export function startSidecar(
     }
     relay = createWakeupRelayServer(paths).catch(report('Wakeup relay startup'));
     log('info', `Starting agy-aether v${VERSION} (${mode})`);
+    if (validatingUpdate) {
+      // A disabled plugin or a host without CDP can still complete Sidecar initialization.
+      healthyTimer = setTimeout(confirmStartup, 3000);
+      stops.push(() => clearTimeout(healthyTimer));
+    }
+    const updateTimer = setTimeout(() => {
+      const value = config.get();
+      if (value.enabled && value.runtime.autoCheckUpdates && !restarting)
+        void updater.check().catch(report('Update check'));
+    }, 15_000);
+    stops.push(() => clearTimeout(updateTimer));
     void poll();
     return stop;
   } catch (error) {
+    try {
+      if (activeUpdater?.rollbackPendingUpdate()) {
+        report('Startup failed, restored previous version')(error);
+        restart();
+        return stop;
+      }
+    } catch (rollbackError) {
+      report('Update rollback failed')(rollbackError);
+    }
     for (const close of stops) close();
     release();
     throw error;

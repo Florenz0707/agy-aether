@@ -495,3 +495,18 @@ test('defaults the Git bar and anomaly badges for older configs and honors boole
     assert.equal(config.workflow.composerGitBar, expected);
   }
 });
+
+test('autoCheckUpdates defaults on for legacy runtime settings and accepts an explicit opt-out', () => {
+  assert.deepEqual(sanitizeConfig({ runtime: { autoRelaunchWithDebugPort: false } }).runtime, {
+    autoRelaunchWithDebugPort: false,
+    autoCheckUpdates: true,
+  });
+  assert.equal(
+    sanitizeConfig({ runtime: { autoCheckUpdates: false } }).runtime.autoCheckUpdates,
+    false,
+  );
+  assert.equal(
+    sanitizeConfig({ runtime: { autoCheckUpdates: 'false' } }).runtime.autoCheckUpdates,
+    true,
+  );
+});

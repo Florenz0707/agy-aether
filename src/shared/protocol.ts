@@ -1,3 +1,4 @@
+import { isSemVer, isStableReleaseTag } from './semver.ts';
 import { evaluateHostCompatibility, VERIFIED_HOST_RANGE, type HostVersionInfo } from './compat.ts';
 import {
   isApiKey,
@@ -69,6 +70,51 @@ export interface RuntimeStatus {
   circuitOpen: boolean;
   mode: 'dev' | 'installed';
   hostVersion: HostVersionInfo;
+}
+
+const updaterPhases = [
+  'idle',
+  'checking',
+  'available',
+  'up-to-date',
+  'downloading',
+  'verifying',
+  'extracting',
+  'installing',
+  'restarting',
+  'error',
+] as const;
+export type UpdaterPhase = (typeof updaterPhases)[number];
+
+export interface UpdateReleaseInfo {
+  tag: string;
+  version: string;
+  publishedAt: string | null;
+  releaseUrl: string;
+  notes: string;
+  assetName: string;
+  assetUrl: string;
+  checksumUrl: string;
+  assetSize: number | null;
+}
+
+export interface UpdaterProgress {
+  phase: UpdaterPhase;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  message: string;
+}
+
+export interface UpdaterStatus {
+  currentVersion: string;
+  mode: 'dev' | 'installed';
+  phase: UpdaterPhase;
+  lastCheckedAt: number | null;
+  available: UpdateReleaseInfo | null;
+  progress: UpdaterProgress | null;
+  error: string | null;
+  rollbackNotice: string | null;
 }
 
 export interface BranchTurnInfo {
@@ -237,6 +283,9 @@ export interface RpcResults {
   'launcher:create': LauncherStatus;
   'launcher:remove': LauncherStatus;
   'runtime:status': RuntimeStatus;
+  'updater:status': UpdaterStatus;
+  'updater:check': UpdaterStatus;
+  'updater:install': UpdaterStatus;
   'runtime:reloadRenderer': { reloaded: number; bundleHash: string };
   'runtime:restartSidecar': { restarting: boolean };
   'telemetry:get': TelemetrySnapshot | null;
@@ -273,6 +322,8 @@ type Params = {
   'assets:open': AssetAction;
   'telemetry:setActive': { conversationId: string | null };
   'branch:resolveStep': { conversationId: string; turnNumber?: number };
+  'updater:check': { force?: boolean };
+  'updater:install': { tag?: string };
   'git:status': { workspacePath: string; force?: boolean };
   'git:listBranches': { workspacePath: string };
   'git:checkout': { workspacePath: string; branch: string };
@@ -308,6 +359,7 @@ export type PushEvent =
       event: 'runtime:notice';
       data: { tone: 'info' | 'warning' | 'error' | 'success'; message: string };
     }
+  | { event: 'updater:progress'; data: UpdaterStatus }
   | { event: 'runtime:teardown' };
 export type Downstream = RpcResponse | PushEvent;
 
@@ -430,6 +482,60 @@ const nonnegative = (value: unknown): value is number =>
 const count = (value: unknown): value is number =>
   nonnegative(value) && Number.isSafeInteger(value);
 const positiveCount = (value: unknown): value is number => count(value) && value > 0;
+
+export function isHttpsUrl(value: unknown): value is string {
+  if (!isString(value)) return false;
+  const url = URL.parse(value);
+  return url?.protocol === 'https:' && url.username === '' && url.password === '';
+}
+
+export function isUpdateReleaseInfo(value: unknown): value is UpdateReleaseInfo {
+  return (
+    fields<UpdateReleaseInfo>(value, {
+      tag: isStableReleaseTag,
+      version: isSemVer,
+      publishedAt: (entry) =>
+        entry === null || (isString(entry) && Number.isFinite(Date.parse(entry))),
+      releaseUrl: isHttpsUrl,
+      notes: isString,
+      assetName: isString,
+      assetUrl: isHttpsUrl,
+      checksumUrl: isHttpsUrl,
+      assetSize: (entry) => entry === null || count(entry),
+    }) &&
+    value.tag === `v${value.version}` &&
+    (value.assetName === `agy-aether-${value.tag}.tar.gz` ||
+      value.assetName === `agy-aether-${value.tag}.zip`)
+  );
+}
+
+function isUpdaterPhase(value: unknown) {
+  return updaterPhases.some((phase) => phase === value);
+}
+
+function isUpdaterStatus(value: unknown): value is UpdaterStatus {
+  return (
+    fields<UpdaterStatus>(value, {
+      currentVersion: isSemVer,
+      mode: (entry) => entry === 'dev' || entry === 'installed',
+      phase: isUpdaterPhase,
+      lastCheckedAt: (entry) => entry === null || count(entry),
+      available: (entry) => entry === null || isUpdateReleaseInfo(entry),
+      progress: (entry) =>
+        entry === null ||
+        fields<UpdaterProgress>(entry, {
+          phase: isUpdaterPhase,
+          downloadedBytes: count,
+          totalBytes: (bytes) => bytes === null || count(bytes),
+          percent: (percent) => percent === null || (nonnegative(percent) && percent <= 100),
+          message: isString,
+        }),
+      error: (entry) => entry === null || isString(entry),
+      rollbackNotice: (entry) => entry === null || isString(entry),
+    }) &&
+    (value.progress === null || value.progress.phase === value.phase)
+  );
+}
 
 type WorkerSummaryRequired = Pick<
   WorkerSummary,
@@ -914,6 +1020,22 @@ export function decodeRequest(payload: string): RpcRequest | null {
       )
         return { id, method, params };
       return null;
+    case 'updater:check':
+      if (!isRecord(params)) return null;
+      return fields<Params['updater:check']>(
+        params,
+        Object.hasOwn(params, 'force') ? { force: isBoolean } : {},
+      )
+        ? { id, method, params }
+        : null;
+    case 'updater:install':
+      if (!isRecord(params)) return null;
+      return fields<Params['updater:install']>(
+        params,
+        Object.hasOwn(params, 'tag') ? { tag: isStableReleaseTag } : {},
+      )
+        ? { id, method, params }
+        : null;
     case 'subagents:listProviders':
     case 'subagents:listWorkers':
     case 'subagents:detectBackends':
@@ -926,6 +1048,7 @@ export function decodeRequest(payload: string): RpcRequest | null {
     case 'launcher:status':
     case 'launcher:create':
     case 'launcher:remove':
+    case 'updater:status':
     case 'runtime:status':
     case 'runtime:reloadRenderer':
     case 'runtime:restartSidecar':
@@ -1052,6 +1175,9 @@ const resultChecks = {
   'launcher:status': isLauncher,
   'launcher:create': isLauncher,
   'launcher:remove': isLauncher,
+  'updater:status': isUpdaterStatus,
+  'updater:check': isUpdaterStatus,
+  'updater:install': isUpdaterStatus,
   'runtime:status': (value) =>
     fields<RuntimeStatus>(value, {
       version: isString,
@@ -1133,6 +1259,7 @@ const eventChecks = {
   'quota:updated': isQuotaSnapshot,
   'partitions:updated': isProjectPartitionsState,
   'subagents:workersUpdated': isWorkerList,
+  'updater:progress': isUpdaterStatus,
   'runtime:notice': (value) =>
     fields<Extract<PushEvent, { event: 'runtime:notice' }>['data']>(value, {
       tone: (entry) =>

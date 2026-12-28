@@ -15,6 +15,7 @@ import {
   isRpcResult,
   type PushEvent,
   type RpcRequest,
+  type UpdaterStatus,
 } from '../src/shared/protocol.ts';
 import {
   EMPTY_PARTITIONS,
@@ -78,6 +79,11 @@ const telemetry: TelemetrySnapshot = {
 test('all declared RPC requests survive JSON transport', () => {
   const calls: RpcRequest[] = [
     { method: 'config:get', id: 0 },
+    { method: 'updater:status', id: 'update-status' },
+    { method: 'updater:check', id: 'update-auto', params: {} },
+    { method: 'updater:check', id: 'update-check', params: { force: true } },
+    { method: 'updater:install', id: 'update-current', params: {} },
+    { method: 'updater:install', id: 'update-install', params: { tag: 'v1.2.0' } },
     { method: 'drafts:get', id: 'draft-get', params: { key: 'composer:abc' } },
     { method: 'drafts:list', id: 'draft-list', params: { prefix: 'edit:abc:' } },
     { method: 'drafts:list', id: 'draft-list-all', params: {} },
@@ -983,4 +989,65 @@ test('telemetry accepts legacy turns and strictly validates optional anomaly fie
     ),
     null,
   );
+});
+
+test('validates updater requests, results and progress pushes at the bridge boundary', () => {
+  for (const [method, params] of [
+    ['updater:status', {}],
+    ['updater:check', null],
+    ['updater:check', { force: 'true' }],
+    ['updater:check', { force: true, extra: true }],
+    ['updater:install', { tag: 'v1.2.0-rc.1' }],
+    ['updater:install', { tag: 'v01.2.0' }],
+    ['updater:install', { tag: 'v1.2.0\n' }],
+    ['updater:install', { tag: 'v1.2.0', path: '/tmp/file' }],
+  ]) {
+    assert.equal(decodeRequest(JSON.stringify({ id: 1, method, params })), null);
+  }
+
+  const status: UpdaterStatus = {
+    currentVersion: '1.1.0',
+    mode: 'installed',
+    phase: 'downloading',
+    lastCheckedAt: 1,
+    available: {
+      tag: 'v1.2.0',
+      version: '1.2.0',
+      publishedAt: null,
+      releaseUrl: 'https://example.test/release',
+      notes: '更新',
+      assetName: 'agy-aether-v1.2.0.tar.gz',
+      assetUrl: 'https://example.test/package',
+      checksumUrl: 'https://example.test/checksum',
+      assetSize: 20,
+    },
+    progress: {
+      phase: 'downloading',
+      downloadedBytes: 5,
+      totalBytes: 20,
+      percent: 25,
+      message: '下载',
+    },
+    error: null,
+    rollbackNotice: null,
+  };
+  const event = (data: unknown) => ({ event: 'updater:progress', data });
+  for (const method of ['updater:status', 'updater:check', 'updater:install'] as const) {
+    assert.equal(isRpcResult(method, status), true);
+  }
+  assert.deepEqual(decodePushEvent(event(status)), event(status));
+  for (const invalid of [
+    { ...status, phase: 'finished' },
+    { ...status, mode: 'unknown' },
+    { ...status, extra: true },
+    { ...status, progress: { ...status.progress, downloadedBytes: -1 } },
+    { ...status, progress: { ...status.progress, percent: 101 } },
+    { ...status, progress: { ...status.progress, phase: 'extracting' } },
+    { ...status, available: { ...status.available, releaseUrl: 'javascript:invalid' } },
+    { ...status, available: { ...status.available, assetName: '../package.zip' } },
+    { ...status, available: { ...status.available, version: '2.0.0' } },
+  ]) {
+    assert.equal(isRpcResult('updater:status', invalid), false);
+    assert.equal(decodePushEvent(event(invalid)), null);
+  }
 });
