@@ -22,6 +22,25 @@ export const chat = {
   systemToolbar: "[data-testid='cascade-system-message-toolbar']",
 };
 
+export const readingProtected = '.xterm, .monaco-editor, [data-aether-ui]';
+export const readingResponse = `${chat.response}, ${chat.markdown}, [data-testid='planner-response-text'], .post-body, .post-md`;
+export const readingCodeContainer = "pre, [data-testid*='code-block' i], .code-block, .shiki";
+export const readingDiffContainer =
+  "[data-testid*='diff' i], .diff-view, .diff-table, [data-diff-view]";
+export const readingDiffAdded =
+  ".diff-added, .diff-line-add, .addition, [data-line-type='add' i], [data-line-type='added' i], [data-line-type='addition' i], [data-diff-line='add' i], [data-diff-line='added' i], [data-diff-line='addition' i]";
+export const readingDiffRemoved =
+  ".diff-removed, .diff-line-del, .deletion, [data-line-type='del' i], [data-line-type='delete' i], [data-line-type='removed' i], [data-line-type='deletion' i], [data-diff-line='del' i], [data-diff-line='removed' i], [data-diff-line='deletion' i]";
+export const readingDiffContext =
+  ".diff-context, .diff-line-context, .context-line, [data-line-type='context' i], [data-line-type='unchanged' i], [data-line-type='normal' i], [data-diff-line='context' i], [data-diff-line='unchanged' i]";
+export const readingDiffRow = `tr, [role='row'], [data-diff-line], [data-line-type], [data-testid*='diff-line' i], .diff-line, .diff-row, ${readingDiffAdded}, ${readingDiffRemoved}, ${readingDiffContext}`;
+export const readingDiffHeader =
+  "thead, [role='columnheader'], [data-hunk-header], .diff-header, .diff-hunk-header, .hunk-header, [data-testid*='header' i], [data-line-type='hunk' i], [data-line-type='header' i], [data-diff-line='hunk' i], [data-diff-line='header' i]";
+export const readingDiffLineNumber =
+  ".line-number, .line-num, .diff-line-num, .diff-line-number, [data-line-number], [data-testid*='line-number' i]";
+export const readingEditingBubble = '[data-aether-editing-bubble]';
+export const readingInlineEditor = "[data-aether-ui='edit-inline']";
+
 export const responseControlSelector = 'button, [role="button"]';
 export const responseToolbarSelector = [
   '[role="toolbar"]',

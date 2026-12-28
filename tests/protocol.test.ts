@@ -804,3 +804,36 @@ test('strictly validates draft keys, UTF-8 sizes, RPC fields and config workflow
   assert.ok(isRpcResult('drafts:clear', { cleared: 0 }));
   assert.equal(isRpcResult('drafts:clear', { cleared: 1.2 }), false);
 });
+
+test('validates partial reading config patches and canonical reading snapshots', () => {
+  const request = (reading: unknown) =>
+    decodeRequest(JSON.stringify({ id: 1, method: 'config:patch', params: { reading } }));
+  const reading = {
+    codeBlockCollapse: false,
+    codeBlockCollapseLines: 32.2,
+    inlineDiffDenoise: false,
+    userMessageExpand: true,
+    userMessagePreviewLines: 18,
+  };
+  assert.deepEqual(request(reading), { id: 1, method: 'config:patch', params: { reading } });
+  assert.ok(request({ userMessageExpand: false }));
+  for (const invalid of [
+    [],
+    null,
+    { extra: true },
+    { codeBlockCollapse: 1 },
+    { inlineDiffDenoise: 'true' },
+    { userMessageExpand: null },
+    { codeBlockCollapseLines: '35' },
+    { userMessagePreviewLines: null },
+  ])
+    assert.equal(request(invalid), null);
+  assert.equal(
+    decodeRequest(
+      '{"id":1,"method":"config:patch","params":{"reading":{"userMessagePreviewLines":1e999}}}',
+    ),
+    null,
+  );
+  assert.ok(isRpcResult('config:get', DEFAULT_CONFIG));
+  assert.equal(isRpcResult('config:get', { ...DEFAULT_CONFIG, reading }), false);
+});

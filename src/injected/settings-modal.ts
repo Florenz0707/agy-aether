@@ -212,7 +212,9 @@ const dialogCss = `
 .aether-settings-mascot-format pre {
   padding: 8px; overflow: auto; border-radius: 6px; background: var(--aether-ui-bg);
 }
-.aether-settings-caret-heading { padding: 10px 14px 0; font-size: 13px; font-weight: 650; }
+.aether-settings-caret-heading, .aether-settings-group-heading {
+  padding: 10px 14px 0; font-size: 13px; font-weight: 650;
+}
 .aether-settings-row {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 8px 14px; min-width: 0; padding: 10px 14px;
@@ -1059,6 +1061,42 @@ export function createSettingsModal(doc: Document): RendererModule {
           (userBubbleStrength) => previews.update({ userBubbleStrength }),
         ),
         previews.bubble,
+      ),
+      group(
+        element('h3', '对话阅读体验', 'aether-settings-group-heading'),
+        toggle(
+          '长代码块吸顶折叠',
+          (config) => config.reading.codeBlockCollapse,
+          (codeBlockCollapse) => ({ reading: { codeBlockCollapse } }),
+        ),
+        range(
+          '代码块折叠阈值',
+          (config) => config.reading.codeBlockCollapseLines,
+          (codeBlockCollapseLines) => ({ reading: { codeBlockCollapseLines } }),
+          15,
+          80,
+          1,
+          (value) => `${value} 行`,
+        ),
+        toggle(
+          '行内 Diff 视觉降噪',
+          (config) => config.reading.inlineDiffDenoise,
+          (inlineDiffDenoise) => ({ reading: { inlineDiffDenoise } }),
+        ),
+        toggle(
+          '多行用户消息展开',
+          (config) => config.reading.userMessageExpand,
+          (userMessageExpand) => ({ reading: { userMessageExpand } }),
+        ),
+        range(
+          '用户消息预览行数',
+          (config) => config.reading.userMessagePreviewLines,
+          (userMessagePreviewLines) => ({ reading: { userMessagePreviewLines } }),
+          6,
+          24,
+          1,
+          (value) => `${value} 行`,
+        ),
       ),
     );
 

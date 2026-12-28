@@ -8,6 +8,7 @@ import { createToastManager } from '../src/injected/ui-kit.ts';
 import {
   evaluateHostCompatibility,
   parseHostVersion,
+  RENDERER_MODULE_IDS,
   sanitizeModuleError,
   UNKNOWN_HOST_VERSION,
   VERIFIED_HOST_RANGE,
@@ -121,6 +122,7 @@ test('prefers the running macOS bundle version and falls back to CDP Antigravity
 });
 
 test('isolates lifecycle failures, expires old errors, and announces degradation once', (t) => {
+  assert.ok(RENDERER_MODULE_IDS.includes('chat-reading-ux'));
   const dom = rendererDom();
   const bridge = createBridge({ crypto });
   const notices = createToastManager(dom.document);
@@ -141,7 +143,7 @@ test('isolates lifecycle failures, expires old errors, and announces degradation
   const calls = { update: 0, sibling: 0, cleanup: 0, warning: 0, retry: 0 };
   const modules = new Map<RendererModuleId, RendererModule>([
     [
-      'style',
+      'chat-reading-ux',
       {
         mount() {
           dom.doc.body.append(residue);

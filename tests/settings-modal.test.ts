@@ -2464,3 +2464,49 @@ test('toggles draft persistence and clears saved drafts only after confirmation'
   assert.equal(f.root().querySelector('.aether-popconfirm'), null);
   assert.equal(f.root().querySelector('.aether-settings-status')?.textContent, '已清理 3 条草稿。');
 });
+
+test('renders and saves reading toggles and integer sliders in fonts and layout', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  const trigger = f.trigger();
+  assert.ok(trigger);
+  trigger.click();
+  f.click('字体与排版');
+  assert.ok(
+    f
+      .root()
+      .querySelectorAll('.aether-settings-group-heading')
+      .some((heading) => heading.innerText === '对话阅读体验'),
+  );
+  const config = structuredClone(state.config);
+  for (const [name, key] of [
+    ['长代码块吸顶折叠', 'codeBlockCollapse'],
+    ['行内 Diff 视觉降噪', 'inlineDiffDenoise'],
+    ['多行用户消息展开', 'userMessageExpand'],
+  ] as const) {
+    const control = f.control(name);
+    assert.equal(checked(control), true);
+    control.click();
+    f.assertRequest('config:patch', { reading: { [key]: false } });
+    config.reading[key] = false;
+    f.reply(structuredClone(config));
+    await flush();
+    assert.equal(checked(control), false);
+  }
+  for (const [name, key, min, max, initial, next] of [
+    ['代码块折叠阈值', 'codeBlockCollapseLines', '15', '80', '25', 34],
+    ['用户消息预览行数', 'userMessagePreviewLines', '6', '24', '12', 17],
+  ] as const) {
+    const slider = f.control(name);
+    assert.deepEqual([slider.min, slider.max, slider.step, slider.value], [min, max, '1', initial]);
+    slider.value = String(next);
+    slider.dispatchEvent(new Event('input'));
+    assert.equal(slider.getAttribute('aria-valuetext'), `${next} 行`);
+    slider.change();
+    f.assertRequest('config:patch', { reading: { [key]: next } });
+    config.reading[key] = next;
+    f.reply(structuredClone(config));
+    await flush();
+  }
+});

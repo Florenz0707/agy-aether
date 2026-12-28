@@ -19,6 +19,7 @@ import { createAmbientBackdrop } from './ambient-backdrop.ts';
 import { createMascotRig } from './mascot-rig.ts';
 import { createWorkingGlow } from './working-glow.ts';
 import { createBridge } from './bridge.ts';
+import { createChatReadingUx } from './chat-reading-ux.ts';
 import { createFileContextMenu } from './file-context-menu.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
@@ -101,6 +102,7 @@ function startRenderer(host: Window) {
     telemetry: () => createTelemetryUi(context.document, { managedActivation: true }),
     partitions: () => createPartitionsUi(context.document),
     'session-actions': () => sessionActions,
+    'chat-reading-ux': () => createChatReadingUx(context.document),
     'draft-guard': () => createDraftGuard(context.document),
     'worker-progress': () => createWorkerProgressUi(context.document),
     'model-picker': () => createModelPicker(context.document),
