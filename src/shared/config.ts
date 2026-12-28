@@ -60,6 +60,13 @@ export interface AetherConfig {
     code: string;
     codeLigatures: boolean;
   };
+  reading: {
+    codeBlockCollapse: boolean;
+    codeBlockCollapseLines: number;
+    inlineDiffDenoise: boolean;
+    userMessageExpand: boolean;
+    userMessagePreviewLines: number;
+  };
   effects: {
     homeGlow: boolean;
     convGlow: boolean;
@@ -156,6 +163,13 @@ export const DEFAULT_CONFIG: AetherConfig = {
     cjk: '',
     code: '',
     codeLigatures: true,
+  },
+  reading: {
+    codeBlockCollapse: true,
+    codeBlockCollapseLines: 25,
+    inlineDiffDenoise: true,
+    userMessageExpand: true,
+    userMessagePreviewLines: 12,
   },
   effects: {
     homeGlow: true,
@@ -287,6 +301,8 @@ function objectFields(value: unknown): Record<string, unknown> {
 
 export function sanitizeConfig(raw: unknown): AetherConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const reading = objectFields(obj.reading);
+  const readingDefaults = DEFAULT_CONFIG.reading;
   const fonts =
     obj.fonts && typeof obj.fonts === 'object' ? (obj.fonts as Record<string, unknown>) : {};
   const effects =
@@ -348,6 +364,22 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       cjk: asString(fonts.cjk, DEFAULT_CONFIG.fonts.cjk),
       code: asString(fonts.code, DEFAULT_CONFIG.fonts.code),
       codeLigatures: asBoolean(fonts.codeLigatures, DEFAULT_CONFIG.fonts.codeLigatures),
+    },
+    reading: {
+      codeBlockCollapse: asBoolean(reading.codeBlockCollapse, readingDefaults.codeBlockCollapse),
+      codeBlockCollapseLines: Math.round(
+        clampNumber(reading.codeBlockCollapseLines, 15, 80, readingDefaults.codeBlockCollapseLines),
+      ),
+      inlineDiffDenoise: asBoolean(reading.inlineDiffDenoise, readingDefaults.inlineDiffDenoise),
+      userMessageExpand: asBoolean(reading.userMessageExpand, readingDefaults.userMessageExpand),
+      userMessagePreviewLines: Math.round(
+        clampNumber(
+          reading.userMessagePreviewLines,
+          6,
+          24,
+          readingDefaults.userMessagePreviewLines,
+        ),
+      ),
     },
     effects: {
       homeGlow: asBoolean(effects.homeGlow, DEFAULT_CONFIG.effects.homeGlow),

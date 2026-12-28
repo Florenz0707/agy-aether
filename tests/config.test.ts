@@ -427,3 +427,54 @@ test('draft persistence defaults on for old or invalid config and preserves fals
     false,
   );
 });
+
+test('reading settings default for older configs and normalize toggle and line values', () => {
+  const defaults = {
+    codeBlockCollapse: true,
+    codeBlockCollapseLines: 25,
+    inlineDiffDenoise: true,
+    userMessageExpand: true,
+    userMessagePreviewLines: 12,
+  };
+  assert.deepEqual(DEFAULT_CONFIG.reading, defaults);
+  assert.deepEqual(sanitizeConfig({ fonts: {} }).reading, defaults);
+  for (const reading of [
+    null,
+    {
+      codeBlockCollapse: 1,
+      inlineDiffDenoise: 'false',
+      userMessageExpand: null,
+      codeBlockCollapseLines: NaN,
+      userMessagePreviewLines: Infinity,
+    },
+  ])
+    assert.deepEqual(sanitizeConfig({ reading }).reading, defaults);
+  assert.deepEqual(
+    sanitizeConfig({
+      reading: {
+        codeBlockCollapse: false,
+        inlineDiffDenoise: false,
+        userMessageExpand: false,
+        codeBlockCollapseLines: 24.8,
+        userMessagePreviewLines: 13.7,
+      },
+    }).reading,
+    {
+      codeBlockCollapse: false,
+      inlineDiffDenoise: false,
+      userMessageExpand: false,
+      codeBlockCollapseLines: 25,
+      userMessagePreviewLines: 14,
+    },
+  );
+  for (const [input, code, message] of [
+    [-1, 15, 6],
+    [99, 80, 24],
+  ]) {
+    const { reading } = sanitizeConfig({
+      reading: { codeBlockCollapseLines: input, userMessagePreviewLines: input },
+    });
+    assert.equal(reading.codeBlockCollapseLines, code);
+    assert.equal(reading.userMessagePreviewLines, message);
+  }
+});

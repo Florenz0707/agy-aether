@@ -10,6 +10,11 @@
 
 ### 新增
 
+- **对话阅读体验升级（M7.3）**：
+  - 新增 `reading` 配置分组（`codeBlockCollapse`、`codeBlockCollapseLines` 默认 25、`inlineDiffDenoise`、`userMessageExpand`、`userMessagePreviewLines` 默认 12）与受单模块沙箱监管的渲染模块 `chat-reading-ux`（`src/injected/chat-reading-ux.ts`），并在设置弹窗「字体与排版」新增独立「对话阅读体验」卡片分组；
+  - **长代码块吸顶折叠**：覆盖独立 Markdown 与规划回复容器内的代码块（四重行数统计兼容逐行高亮 DOM，复制保留换行，严格排除 `.xterm`、`.monaco-editor` 与行内 Diff），超阈值默认收敛至约 12 行并附 11.5px 柔和灰「展开全部（共 N 行）」幽灵按钮；展开后顶部挂载磨砂操作栏（语言标签、行数、`收起`、`复制`），滚动进入代码块中段时自动切为 `fixed` 吸顶并原位占位突破宿主 `overflow: hidden` 裁切，收起时仅当第一行已离开可视区才平滑滚回画面顶部；
+  - **行内 Diff 视觉降噪与长未改上下文折叠**：明暗自适应低饱和淡绿/淡红增删行底色 + 左侧 `2px` 语义色条 + 行号与未改行弱化，自动折叠连续超过 8 行的未改动上下文（首尾各留 2 行，中间单行按钮原地展开），支持流式与表格布局；
+  - **多行用户消息展开**：解除宿主生硬 ~5 行截断，放宽默认预览至 12 行（可调 6–24 行），超出时提供 11.5px 柔和灰「展开全部（共 N 行） / 收起」幽灵按钮；展开超长消息且底部原位「收起」滚出画面时按需显示磨砂悬浮「收起」按钮（无展开项 0 监听 0 功耗）；收起后仅当第一行已离开可视区才平滑将第一行置于画面顶部；进入 `[data-aether-editing-bubble]` 原位编辑态时自动隐藏并解除高度限制、退出后恢复，卸载与关闭零残留。
 - **草稿跨刷新 / 重启防丢（M7.2）**：
   - 新增 Sidecar 原子草稿存储 `src/core/drafts-store.ts`（持久化至 `drafts.json`，严格 `0600` 权限 + `O_NOFOLLOW`，自动执行 50 条 LRU 容量上限、7 天过期清理与单条 256 KiB 上限保护，损坏文件自动隔离重建且草稿原文绝不进日志）与 `drafts:get` / `drafts:list` / `drafts:save` / `drafts:delete` / `drafts:clear` RPC；
   - 新增渲染端 `draft-guard` 模块（`src/injected/draft-guard.ts`）与语义化输入框读写工具 `src/injected/composer.ts`（支持 Lexical 有序列表 `1. `、无序/任务列表与引用块语义保真序列化；空输入框跳过清空、非空清空优先 `selectAll` + `delete`，多行回填直接优先单次 `ClipboardEvent('paste')` 避免重复拼接与样式失常，不支持时回退逐行 `insertText` + `insertLineBreak`）：自动采集主输入框内容（400ms 节流、IME 组合态暂缓、`beforeunload`/`pagehide` 立即 flush、发送/清空即时删盘），刷新或重启回到会话且目标输入框为空时静默回填（非空绝不覆写，屏蔽 Lexical 异步回声防误清提示），并弹出带一键「清空」动作按钮的轻量 `Toast`（同步为 `ui-kit.ts` `ToastOptions` 增加可选 `action` 幽灵按钮）；

@@ -665,7 +665,7 @@ function matchesPatch(value: unknown, sanitized: Record<string, unknown>, hex = 
       if (key === 'configVersion' || !Object.hasOwn(sanitized, key)) return false;
       const field = sanitized[key];
       if (isRecord(field)) return matchesPatch(entry, field, key === 'quotaColors');
-      if (typeof field === 'number') return Number.isFinite(entry);
+      if (typeof field === 'number') return typeof entry === 'number' && Number.isFinite(entry);
       if (typeof entry === 'string') {
         if (hex) return entry.trim() === '' || normalizeHexColor(entry) !== '';
         if (key === 'userBubbleColor') return /^#[\da-f]{6}$/i.test(entry);
