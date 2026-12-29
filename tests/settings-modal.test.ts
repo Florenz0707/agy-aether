@@ -1,3 +1,4 @@
+import { UNKNOWN_HOST_VERSION, type ModuleHealthEntry } from '../src/shared/compat.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createActivitySignal } from '../src/injected/activity-signal.ts';
@@ -18,6 +19,7 @@ import {
   decodeRequest,
   type RpcRequest,
   type RpcResults,
+  type UpdaterStatus,
   VERSION,
 } from '../src/shared/protocol.ts';
 import type { WorkerSummary } from '../src/shared/subagents.ts';
@@ -48,6 +50,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     },
   });
   const modal = createSettingsModal(dom.document);
+  const moduleHealth: ModuleHealthEntry[] = [];
   const context = {
     document: dom.document,
     bridge,
@@ -62,6 +65,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
       assetReads++;
       return Promise.resolve();
     },
+    getModuleHealth: () => moduleHealth,
     refreshQuota(force?: boolean) {
       forcedQuota.push(force);
       return bridge.call('quota:refresh');
@@ -156,6 +160,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     fontReads: () => fontReads,
     assetReads: () => assetReads,
     forcedQuota,
+    moduleHealth,
     mount: () => modal.mount(state, context),
     close() {
       modal.unmount();
@@ -164,6 +169,9 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     reply(result: RpcResults[keyof RpcResults], request = requests.at(-1)) {
       assert.ok(request);
       bridge.handleDownstream({ id: request.id, ok: true, result });
+    },
+    pushUpdate(status: UpdaterStatus) {
+      bridge.handleDownstream({ event: 'updater:progress', data: status });
     },
     fail(request = requests.at(-1)) {
       assert.ok(request);
@@ -781,6 +789,7 @@ test('saves every telemetry toggle and displays manual refresh, push, and offlin
     ['Token 速率', 'showSpeed'],
     ['缓存命中率', 'showCacheHit'],
     ['显示每轮回复指标', 'showTurnFooter'],
+    ['掉缓存与压缩标记', 'showTurnAnomalyBadges'],
     ['回复顶部工具明细', 'showTurnTiming'],
   ] as const) {
     const control = f.control(label);
@@ -1054,6 +1063,7 @@ test('syncs the project conversation limit and new workflow switches', async (t)
   const toggles = [
     ['增强模型选择器（2D 分组卡片 + 思考强度滑块）', 'modelPickerEnhanced'],
     ['左侧常驻轮次目录', 'turnOutline'],
+    ['输入框 Git 分支栏', 'composerGitBar'],
     ['窗口标题未读数提醒', 'taskbarUnreadBadge'],
     ['文件右键菜单与导出 Markdown', 'fileContextMenu'],
   ] as const;
@@ -1112,7 +1122,8 @@ test('loads runtime and launcher status and wires launcher management and reset'
   f.mount();
   f.trigger()?.click();
   f.click('系统与启动');
-  const [runtimeRequest, launcherRequest] = f.requests;
+  const runtimeRequest = f.requests.find(({ method }) => method === 'runtime:status');
+  const launcherRequest = f.requests.find(({ method }) => method === 'launcher:status');
   assert.equal(runtimeRequest?.method, 'runtime:status');
   assert.equal(launcherRequest?.method, 'launcher:status');
   const launcher = {
@@ -1126,13 +1137,15 @@ test('loads runtime and launcher status and wires launcher management and reset'
       mode: 'dev',
       connected: true,
       circuitOpen: true,
+      hostVersion: UNKNOWN_HOST_VERSION,
       bundleHash: 'a12b34c56d78e9f0',
     },
     runtimeRequest,
   );
   f.reply(launcher, launcherRequest);
   await flush();
-  assert.match(f.root().innerText, /版本 0\.1\.0 · CDP 已连接 · 自动重启已熔断/);
+  assert.match(f.root().innerText, /CDP 已连接 · 自动重启已熔断/);
+  assert.match(f.root().innerText, /Antigravity 版本未知 · 未知/);
   assert.deepEqual(maintenanceButtons(f, '热重载与维护'), [
     '重新加载前端注入',
     '重启 Sidecar 服务',
@@ -1158,7 +1171,10 @@ test('loads runtime and launcher status and wires launcher management and reset'
   const auto = f.control('自动携带调试端口重启');
   auto.click();
   f.assertRequest('config:patch', { runtime: { autoRelaunchWithDebugPort: false } });
-  f.reply({ ...state.config, runtime: { autoRelaunchWithDebugPort: false } });
+  f.reply({
+    ...state.config,
+    runtime: { ...state.config.runtime, autoRelaunchWithDebugPort: false },
+  });
   await flush();
   assert.equal(loading(remove), null);
   const beforeReset = f.requests.length;
@@ -1211,6 +1227,7 @@ test('loads runtime and launcher status and wires launcher management and reset'
       mode: 'installed',
       connected: false,
       circuitOpen: false,
+      hostVersion: UNKNOWN_HOST_VERSION,
       bundleHash: 'abcdef12',
     },
     f.requests.at(-2),
@@ -1238,10 +1255,17 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   f.assertRequest('config:reset');
   f.modal.unmount();
   f.reply(
-    { version: '99', mode: 'dev', connected: true, circuitOpen: true, bundleHash: 'abcdef12' },
-    f.requests[0],
+    {
+      version: '99',
+      mode: 'dev',
+      connected: true,
+      circuitOpen: true,
+      hostVersion: UNKNOWN_HOST_VERSION,
+      bundleHash: 'abcdef12',
+    },
+    f.requests.find(({ method }) => method === 'runtime:status'),
   );
-  f.fail(f.requests[1]);
+  f.fail(f.requests.find(({ method }) => method === 'launcher:status'));
   f.reply(DEFAULT_CONFIG, reset);
   await flush();
   assert.equal(f.host(), null);
@@ -1249,7 +1273,7 @@ test('late status replies cannot repopulate a closed modal', async (t) => {
   assert.equal(oldView.querySelector('.aether-toast-stack'), null);
   assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
   confirm.click();
-  assert.equal(f.requests.length, 3);
+  assert.equal(f.requests.length, 4);
   assert.doesNotMatch(oldView.innerText, /版本 99|无法读取启动器状态/);
 });
 
@@ -1261,7 +1285,14 @@ test('maintenance actions use loading buttons with Toast feedback and inline err
   f.click('系统与启动');
 
   f.reply(
-    { version: '0.1.0', mode: 'dev', connected: true, circuitOpen: false, bundleHash: 'abcdef12' },
+    {
+      version: '0.1.0',
+      mode: 'dev',
+      connected: true,
+      circuitOpen: false,
+      hostVersion: UNKNOWN_HOST_VERSION,
+      bundleHash: 'abcdef12',
+    },
     f.requests.find((request) => request.method === 'runtime:status'),
   );
   await flush();
@@ -1315,6 +1346,9 @@ test('settings shares the document toast above its scrim and restores background
   f.mutation({ type: 'childList', target: f.doc.body, addedNodes: [lateHostOverlay] });
   f.deliver();
   assert.equal(lateHostOverlay.hasAttribute('inert'), true);
+  assert.equal(app.getAttribute('data-aether-modal-inert'), '');
+  assert.equal(lateHostOverlay.getAttribute('data-aether-modal-inert'), '');
+  assert.equal(alreadyInert.hasAttribute('data-aether-modal-inert'), false);
   assert.equal(
     f.root().querySelector('.aether-settings-scrim')?.querySelector('dialog')?.getAttribute('open'),
     '',
@@ -1339,12 +1373,13 @@ test('settings shares the document toast above its scrim and restores background
   f.click('关闭设置');
   assert.equal(app.hasAttribute('inert'), false);
   assert.equal(lateHostOverlay.hasAttribute('inert'), false);
+  assert.equal(f.doc.querySelectorAll('[data-aether-modal-inert]').length, 0);
   assert.equal(alreadyInert.getAttribute('inert'), 'prior');
   assert.equal(f.doc.activeElement, trigger);
   assert.deepEqual(stack.children, [sessionToast]);
 });
 
-test('opening settings preserves the ambient glow and its diagnostic while the chat becomes inert', (t) => {
+test('opening settings preserves the effect surface and composer while the chat becomes inert', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   t.after(f.close);
@@ -1353,6 +1388,9 @@ test('opening settings preserves the ambient glow and its diagnostic while the c
   app.id = 'root';
   const conversation = f.doc.createElement('main');
   conversation.setAttribute('data-testid', 'conversation-view');
+  const composer = f.doc.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-box');
+  conversation.append(composer);
   app.append(conversation);
   f.doc.body.append(app);
   const activity = createActivitySignal(f.document);
@@ -1370,16 +1408,21 @@ test('opening settings preserves the ambient glow and its diagnostic while the c
   f.trigger()?.click();
   assert.ok(f.host());
   assert.ok(app.hasAttribute('inert'));
+  assert.equal(app.getAttribute('data-aether-modal-inert'), '');
   assert.equal(glow.hasAttribute('inert'), false);
   assert.equal(ripple.hasAttribute('inert'), false);
 
   f.mutation({ type: 'attributes', target: app, attributeName: 'inert' });
   f.deliver();
   t.mock.timers.tick(32);
-  assert.equal(activity.getSnapshot().surface, null);
+  assert.equal(activity.getSnapshot().surface, conversation);
+  assert.equal(activity.getSnapshot().composer, composer);
   assert.equal(f.doc.querySelector('[data-aether-ui="ambient-glow"]'), glow);
-  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-ripple"]'), null);
+  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-ripple"]'), ripple);
   assert.equal(collectUiDiagnostics(f.document, state.config).ambientGlow.mounted, true);
+  f.click('关闭设置');
+  assert.equal(app.hasAttribute('inert'), false);
+  assert.equal(f.doc.querySelector('[data-aether-modal-inert]'), null);
 });
 
 test('external subagent settings manage active workers with and without a conversation', async (t) => {
@@ -2246,6 +2289,72 @@ test('animates mascot previews only on the active settings page', (t) => {
   assert.equal(f.host(), null);
 });
 
+test('shows runtime status on one row and hides compatibility until there is an issue', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.moduleHealth.push(
+    { id: 'settings', status: 'healthy', errorCount: 0 },
+    { id: 'mascot-rig', status: 'disabled', errorCount: 0 },
+  );
+  f.mount();
+  f.trigger()?.click();
+  f.click('系统与启动');
+  const panel = f.root().querySelector('#aether-settings-system');
+  const cards = panel?.querySelectorAll('.aether-settings-details');
+  const runtime = cards?.find((card) => card.firstElementChild?.textContent === '运行状态');
+  const compatibility = cards?.find(
+    (card) => card.firstElementChild?.textContent === '兼容性与模块健康',
+  );
+  assert.ok(runtime);
+  assert.equal(runtime.matches('.aether-settings-inline'), true);
+  assert.equal(runtime.firstElementChild?.tagName, 'H3');
+  assert.ok(compatibility);
+  assert.equal(compatibility.hidden, true);
+  assert.equal(compatibility.querySelector('p')?.textContent, '');
+  assert.match(
+    f.preview('settings-dialog-style').textContent,
+    /\.aether-settings-details\[hidden\]\s*\{\s*display:\s*none/,
+  );
+
+  f.reply(
+    {
+      version: '0.1.0',
+      mode: 'installed',
+      connected: true,
+      circuitOpen: false,
+      hostVersion: {
+        ...UNKNOWN_HOST_VERSION,
+        version: '2.43.0',
+        source: 'cdp',
+        compatibility: 'verified',
+      },
+      bundleHash: 'abcdef12',
+    },
+    f.requests.find(({ method }) => method === 'runtime:status'),
+  );
+  await flush();
+  assert.deepEqual(
+    runtime.children.map((child) => child.textContent),
+    ['运行状态', 'CDP 已连接 · 自动重启未熔断'],
+  );
+  assert.equal(compatibility.hidden, true);
+  assert.equal(compatibility.querySelector('p')?.textContent, '');
+
+  f.moduleHealth.push({ id: 'partitions', status: 'degraded', errorCount: 3 });
+  f.modal.update(state);
+  await flush();
+  assert.equal(compatibility.hidden, false);
+  assert.equal(compatibility.querySelector('p')?.hidden, true);
+  assert.deepEqual(
+    compatibility.querySelectorAll('li').map((item) => item.textContent),
+    ['partitions · 未知模块错误'],
+  );
+  f.moduleHealth.pop();
+  f.modal.update(state);
+  await flush();
+  assert.equal(compatibility.hidden, true);
+});
+
 test('copies a structural UI snapshot and reports clipboard results inline', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -2263,6 +2372,22 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   Object.assign(f.window.navigator, {
     clipboard: { writeText: async (value: string) => void copies.push(value) },
   });
+  const hostVersion = {
+    ...UNKNOWN_HOST_VERSION,
+    version: '2.44.0',
+    source: 'cdp',
+    compatibility: 'unverified-newer',
+  } as const;
+  f.moduleHealth.push(
+    { id: 'settings', status: 'healthy', errorCount: 0 },
+    {
+      id: 'partitions',
+      status: 'degraded',
+      errorCount: 3,
+      degradedReason: '宿主节点不可用',
+      degradedAt: 1000,
+    },
+  );
   f.mount();
   f.trigger()?.click();
   f.click('系统与启动');
@@ -2272,11 +2397,18 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
       mode: 'installed',
       connected: true,
       circuitOpen: false,
+      hostVersion,
       bundleHash: 'abcdef12',
     },
     f.requests.find((request) => request.method === 'runtime:status'),
   );
   await flush();
+  assert.match(f.root().innerText, /兼容性与模块健康/);
+  assert.match(
+    f.root().innerText,
+    /Antigravity 2\.44\.0 · 未验证新版（继续运行） · 已验证范围 2\.35\.0 – 2\.43\.x/,
+  );
+  assert.match(f.root().innerText, /partitions · 宿主节点不可用/);
   const copy = f.click('复制诊断摘要');
   assert.equal(copy.getAttribute('data-aether-ui'), 'runtime-maintenance');
   assert.equal(loading(copy), 'true');
@@ -2287,10 +2419,14 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   assert.doesNotMatch(payload, /private|file\.ts|custom\.css/);
   const summary = JSON.parse(payload) as {
     flags: { convGlow: boolean; fileContextMenu: boolean };
+    hostVersion: unknown;
+    moduleHealth: unknown;
     effectSurface: unknown;
     ambientGlow: unknown;
     recentContextEvents: unknown[];
   };
+  assert.deepEqual(summary.hostVersion, hostVersion);
+  assert.deepEqual(summary.moduleHealth, f.moduleHealth);
   assert.equal(summary.flags.convGlow, true);
   assert.equal(summary.flags.fileContextMenu, state.config.workflow.fileContextMenu);
   assert.deepEqual(summary.effectSurface, {
@@ -2311,6 +2447,16 @@ test('copies a structural UI snapshot and reports clipboard results inline', asy
   const status = f.root().querySelector('.aether-settings-status');
   assert.equal(status?.textContent, '已复制诊断摘要（不含聊天内容与路径）。');
   assert.equal(status?.getAttribute('data-tone'), 'success');
+
+  f.moduleHealth.pop();
+  f.modal.update(state);
+  await flush();
+  const hostWarning = f
+    .root()
+    .querySelectorAll('p')
+    .find((p) => /未验证新版/.test(p.textContent));
+  assert.equal(hostWarning?.parentNode?.hidden, false);
+  assert.equal(hostWarning?.parentNode?.querySelectorAll('li').length, 0);
 
   Object.assign(f.window.navigator, {
     clipboard: {
@@ -2386,4 +2532,290 @@ test('offers a smooth caret card with an editable preview and validates optional
   assert.equal(swatch.style.background, 'var(--aether-ui-accent)');
   assert.equal(input.getAttribute('aria-invalid'), null);
   f.reply(state.config);
+});
+
+test('toggles draft persistence and clears saved drafts only after confirmation', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.trigger()?.click();
+  f.click('工作流与分组');
+  const toggle = f.control('草稿跨刷新 / 重启防丢', '[role="switch"]');
+  const limit = f.control('项目默认展示会话数', '[role="combobox"]');
+  const row = toggle.closest('.aether-settings-row');
+  const clear = toggle.parentElement?.querySelector('button[data-variant="secondary"]');
+  assert.ok(row && clear);
+  assert.equal(clear.innerText, '清空已保存草稿');
+  assert.equal(clear.getAttribute('data-size'), 'sm');
+  assert.equal(clear.nextSibling, toggle);
+  assert.equal(row.nextSibling, limit.closest('.aether-settings-row'));
+  assert.equal(checked(toggle), true);
+  toggle.click();
+  f.assertRequest('config:patch', { workflow: { draftPersistence: false } });
+  f.reply({ ...state.config, workflow: { ...state.config.workflow, draftPersistence: false } });
+  await flush();
+  assert.equal(checked(toggle), false);
+  clear.click();
+  const confirmation = f.root().querySelector('.aether-popconfirm');
+  assert.ok(confirmation);
+  assert.match(confirmation.innerText, /清空已保存草稿？/);
+  assert.ok(!f.requests.some(({ method }) => method === 'drafts:clear'));
+  f.click('取消');
+  assert.ok(!f.requests.some(({ method }) => method === 'drafts:clear'));
+  clear.click();
+  const confirm = f.click('确认清空');
+  f.assertRequest('drafts:clear');
+  assert.equal(loading(confirm), 'true');
+  f.reply({ cleared: 3 });
+  await flush();
+  assert.equal(f.root().querySelector('.aether-popconfirm'), null);
+  assert.equal(f.root().querySelector('.aether-settings-status')?.textContent, '已清理 3 条草稿。');
+});
+
+test('renders and saves reading toggles and integer sliders in fonts and layout', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  const trigger = f.trigger();
+  assert.ok(trigger);
+  trigger.click();
+  f.click('字体与排版');
+  assert.ok(
+    f
+      .root()
+      .querySelectorAll('.aether-settings-group-heading')
+      .some((heading) => heading.innerText === '对话阅读体验'),
+  );
+  const config = structuredClone(state.config);
+  for (const [name, key] of [
+    ['长代码块吸顶折叠', 'codeBlockCollapse'],
+    ['行内 Diff 视觉降噪', 'inlineDiffDenoise'],
+    ['多行用户消息展开', 'userMessageExpand'],
+  ] as const) {
+    const control = f.control(name);
+    assert.equal(checked(control), true);
+    control.click();
+    f.assertRequest('config:patch', { reading: { [key]: false } });
+    config.reading[key] = false;
+    f.reply(structuredClone(config));
+    await flush();
+    assert.equal(checked(control), false);
+  }
+  for (const [name, key, min, max, initial, next] of [
+    ['代码块折叠阈值', 'codeBlockCollapseLines', '15', '80', '25', 34],
+    ['用户消息预览行数', 'userMessagePreviewLines', '6', '24', '12', 17],
+  ] as const) {
+    const slider = f.control(name);
+    assert.deepEqual([slider.min, slider.max, slider.step, slider.value], [min, max, '1', initial]);
+    slider.value = String(next);
+    slider.dispatchEvent(new Event('input'));
+    assert.equal(slider.getAttribute('aria-valuetext'), `${next} 行`);
+    slider.change();
+    f.assertRequest('config:patch', { reading: { [key]: next } });
+    config.reading[key] = next;
+    f.reply(structuredClone(config));
+    await flush();
+  }
+});
+
+const updateAvailable: UpdaterStatus = {
+  currentVersion: VERSION,
+  mode: 'installed',
+  phase: 'available',
+  lastCheckedAt: Date.UTC(2026, 11, 28),
+  available: {
+    tag: 'v1.2.0',
+    version: '1.2.0',
+    publishedAt: '2026-12-27T00:00:00Z',
+    releaseUrl: 'https://github.example/release',
+    notes: '<b>发行说明</b>',
+    assetName: 'agy-aether-v1.2.0.tar.gz',
+    assetUrl: 'https://github.example/package',
+    checksumUrl: 'https://github.example/checksums',
+    assetSize: 200,
+  },
+  progress: null,
+  error: null,
+  rollbackNotice: null,
+};
+
+test('version card handles checks, safe release notes, install progress and restart feedback', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.assertRequest('updater:status');
+  f.reply({ ...updateAvailable, available: null, phase: 'idle' });
+  await flush();
+  assert.equal(f.trigger()?.hasAttribute('data-update-available'), false);
+  f.trigger()?.click();
+  f.click('系统与启动');
+  const card = f.preview('version-updates');
+  const versionRow = card.querySelector('.aether-settings-inline');
+  assert.deepEqual(
+    versionRow?.children.map((child) => child.innerText),
+    [`当前版本 ${VERSION}`, '检查更新'],
+  );
+
+  const toggle = f.control('自动检查更新');
+  assert.equal(checked(toggle), true);
+  toggle.click();
+  f.assertRequest('config:patch', { runtime: { autoCheckUpdates: false } });
+  f.reply({ ...DEFAULT_CONFIG, runtime: { ...DEFAULT_CONFIG.runtime, autoCheckUpdates: false } });
+  await flush();
+
+  const check = f.click('检查更新');
+  assert.equal(check.parentNode, versionRow);
+  assert.equal(check.getAttribute('data-variant'), 'secondary');
+  assert.equal(loading(check), 'true');
+  assert.doesNotMatch(card.innerText, /正在检查更新/);
+  f.assertRequest('updater:check', { force: true });
+  f.reply({
+    ...updateAvailable,
+    phase: 'error',
+    error: '检查更新失败，请确认网络连接后重试。',
+  });
+  await flush();
+  assert.match(card.querySelector('.aether-field-error')?.textContent ?? '', /网络连接/);
+  assert.equal(f.doc.querySelector('.aether-toast-stack'), null);
+
+  f.click('检查更新');
+  f.reply(updateAvailable);
+  await flush();
+  assert.equal(f.trigger()?.hasAttribute('data-update-available'), true);
+  assert.match(card.innerText, /新版本 v1\.2\.0/);
+  assert.equal(f.preview('update-notes').textContent, '<b>发行说明</b>');
+  assert.equal(f.preview('update-notes').querySelector('b'), null);
+
+  const install = f.click('立即更新');
+  assert.equal(install, check);
+  assert.equal(install.getAttribute('data-variant'), 'primary');
+  assert.equal(loading(install), 'true');
+  f.assertRequest('updater:install', { tag: 'v1.2.0' });
+  f.pushUpdate({
+    ...updateAvailable,
+    phase: 'downloading',
+    progress: {
+      phase: 'downloading',
+      downloadedBytes: 100,
+      totalBytes: 200,
+      percent: 50,
+      message: '正在下载更新包…',
+    },
+  });
+  assert.equal(card.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'), '50');
+  assert.match(card.innerText, /已下载 100 字节/);
+  for (const phase of ['verifying', 'extracting', 'installing'] as const) {
+    f.pushUpdate({ ...updateAvailable, phase });
+    assert.equal(install.innerText, '立即更新');
+    assert.equal(loading(install), 'true');
+  }
+  const restarting: UpdaterStatus = {
+    ...updateAvailable,
+    phase: 'restarting',
+    progress: {
+      phase: 'restarting',
+      downloadedBytes: 200,
+      totalBytes: 200,
+      percent: 100,
+      message: '更新已安装，后台服务正在重启…',
+    },
+  };
+  f.pushUpdate(restarting);
+  f.reply(restarting);
+  await flush();
+  assert.equal(install.innerText, '立即更新');
+  assert.equal(loading(install), 'true');
+  assert.match(card.innerText, /正在重启/);
+  assert.equal(f.trigger()?.hasAttribute('data-update-available'), false);
+  f.assertNotice('更新已安装，后台服务正在重启。', 'success');
+  f.modal.unmount();
+  f.pushUpdate(updateAvailable);
+  assert.equal(f.trigger(), null);
+  assert.equal(f.doc.querySelector('[data-aether-ui="settings-trigger-style"]'), null);
+});
+
+test('shows no update on the same button for 15 seconds and cancels stale feedback', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  const upToDate: UpdaterStatus = { ...updateAvailable, available: null, phase: 'up-to-date' };
+  f.mount();
+  f.reply(upToDate);
+  await flush();
+  f.trigger()?.click();
+  f.click('系统与启动');
+  const card = f.preview('version-updates');
+  const button = f.click('检查更新');
+  f.assertRequest('updater:check', { force: true });
+  f.reply(upToDate);
+  await flush();
+  assert.equal(button.innerText, '暂无更新');
+  assert.equal(loading(button), null);
+  assert.doesNotMatch(card.innerText, /已是最新版本/);
+  t.mock.timers.tick(14_999);
+  assert.equal(button.innerText, '暂无更新');
+  t.mock.timers.tick(1);
+  assert.equal(button.innerText, '检查更新');
+
+  f.pushUpdate(upToDate);
+  t.mock.timers.tick(5_000);
+  const before = f.requests.length;
+  f.click('暂无更新');
+  assert.equal(f.requests.length, before + 1);
+  f.assertRequest('updater:check', { force: true });
+  assert.equal(button.innerText, '检查更新');
+  assert.equal(loading(button), 'true');
+  f.reply(upToDate);
+  await flush();
+  t.mock.timers.tick(10_000);
+  assert.equal(button.innerText, '暂无更新');
+
+  f.pushUpdate({ ...upToDate, phase: 'idle' });
+  assert.equal(button.innerText, '检查更新');
+  f.pushUpdate(upToDate);
+  t.mock.timers.tick(5_000);
+  assert.equal(button.innerText, '暂无更新');
+  f.click('关闭设置');
+  t.mock.timers.tick(15_000);
+  assert.equal(button.innerText, '暂无更新');
+});
+
+test('dev version card offers a safe Release link and shows rollback without offering install', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.close);
+  f.mount();
+  f.pushUpdate({ ...updateAvailable, mode: 'dev', rollbackNotice: '版本启动失败，已自动恢复。' });
+  // A late initial status reply must not overwrite a newer progress push.
+  f.reply({ ...updateAvailable, available: null, phase: 'up-to-date' });
+  await flush();
+  assert.equal(f.trigger()?.hasAttribute('data-update-available'), true);
+  f.trigger()?.click();
+  f.click('系统与启动');
+  const card = f.preview('version-updates');
+  const link = f.preview('update-release-link');
+  assert.equal(link.getAttribute('href'), updateAvailable.available?.releaseUrl);
+  assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+  assert.equal(
+    card.querySelectorAll('button').some(({ innerText }) => innerText === '立即更新'),
+    false,
+  );
+  const button = f.click('检查更新');
+  f.assertRequest('updater:check', { force: true });
+  const upToDate: UpdaterStatus = {
+    ...updateAvailable,
+    mode: 'dev',
+    available: null,
+    phase: 'up-to-date',
+  };
+  assert.match(card.innerText, /开发软链模式.*已自动恢复/s);
+  f.reply(upToDate);
+  await flush();
+  assert.equal(button.innerText, '暂无更新');
+  assert.equal(f.trigger()?.hasAttribute('data-update-available'), false);
+  assert.equal(link.getAttribute('href'), null);
+  t.mock.timers.tick(14_999);
+  assert.equal(button.innerText, '暂无更新');
+  t.mock.timers.tick(1);
+  assert.equal(button.innerText, '检查更新');
 });

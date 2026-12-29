@@ -86,19 +86,39 @@ const allEnabled = {
   fonts: { ...DEFAULT_CONFIG.fonts, latin: 'Inter' },
   customCssEnabled: true,
 };
-const fullSlots = ['compact', 'user-bubble', 'fonts', 'custom-css'];
+const fullSlots = ['compact', 'user-bubble', 'fonts', 'composer-chrome', 'custom-css'];
 
 test('mounts independent style slots and removes each immediately when disabled', () => {
   const { doc, nodes, slots } = documentStub();
   const style = createStyleEngine(doc);
-  const assets = assetsWithCss('main { color: red; }');
+  const assets = assetsWithCss(
+    '.surface-composer:has(.surface-composer-card) { padding: 2px !important; }',
+  );
   style.mount({ config: allEnabled, assets });
   assert.deepEqual(slots(), fullSlots);
-  const [compact, , fonts, custom] = nodes;
+  const [compact, , fonts, chrome, custom] = nodes;
   assert.match(compact?.textContent ?? '', /agent-response.*user-input-step/);
   assert.match(compact?.textContent ?? '', /data-markdown-root/);
   assert.doesNotMatch(compact?.textContent ?? '', /font-size/);
   assert.match(fonts?.textContent ?? '', /local\("Inter"\)/);
+  assert.deepEqual(
+    chrome?.textContent
+      .trim()
+      .split('\n')
+      .map((line) => line.trim()),
+    [
+      '.surface-composer:has(.surface-composer-card) {',
+      'background: transparent !important;',
+      'border: 0 !important;',
+      'outline: 0 !important;',
+      'box-shadow: none !important;',
+      'padding: 0 !important;',
+      '--tw-ring-shadow: 0 0 #0000 !important;',
+      '--tw-ring-offset-shadow: 0 0 #0000 !important;',
+      '--tw-shadow: 0 0 #0000 !important;',
+      '}',
+    ],
+  );
   assert.equal(custom?.textContent, assets.customCss.content);
 
   for (const [slot, config] of [
@@ -343,13 +363,28 @@ test('bundle applies bootstrap and pushes, refetches re-enabled assets, and tear
   await flush();
   assert.deepEqual(slots(), fullSlots);
   assert.equal(nodes().at(-1)?.textContent, 'main { color: blue; }');
-  const [, , , active, workers, partitions, quota] = requests;
+  const [, , , active, updater, workers, partitions, quota] = requests;
   assert.equal(active?.method, 'telemetry:setActive');
   assert.deepEqual(active.params, { conversationId: null });
+  assert.equal(updater?.method, 'updater:status');
   assert.equal(workers?.method, 'subagents:listWorkers');
   assert.equal(quota?.method, 'quota:refresh');
   assert.equal(partitions?.method, 'partitions:get');
   dispatch({ id: active.id, ok: true, result: null });
+  dispatch({
+    id: updater.id,
+    ok: true,
+    result: {
+      currentVersion: VERSION,
+      mode: 'installed',
+      phase: 'idle',
+      lastCheckedAt: null,
+      available: null,
+      progress: null,
+      error: null,
+      rollbackNotice: null,
+    },
+  });
   dispatch({ id: workers.id, ok: true, result: [] });
   dispatch({ id: quota.id, ok: true, result: EMPTY_QUOTA });
   dispatch({ id: partitions.id, ok: true, result: EMPTY_PARTITIONS });
@@ -391,7 +426,7 @@ test('config pushes beat initial replies and hot reinjection owns a single set o
   dispatch({ event: 'config:updated', data: config });
   dispatch({ id: configGet.id, ok: true, result: DEFAULT_CONFIG });
   await flush();
-  assert.deepEqual(slots(), ['compact', 'user-bubble']);
+  assert.deepEqual(slots(), ['compact', 'user-bubble', 'composer-chrome']);
   assert.equal(doc.documentElement.getAttribute(bubbleAttribute), '');
 
   const oldRequestCount = requests.length;

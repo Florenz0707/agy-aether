@@ -1,3 +1,9 @@
+import {
+  RENDERER_MODULE_IDS,
+  type ModuleHealthEntry,
+  type RendererModuleId,
+} from '../shared/compat.ts';
+import { createRendererSupervisor } from './renderer-supervisor.ts';
 import type { MascotPacksSnapshot } from '../shared/mascot-pack.ts';
 import type { AetherConfig } from '../shared/config.ts';
 import { VERSION, type Assets, type ForkSessionResult } from '../shared/protocol.ts';
@@ -13,12 +19,15 @@ import { createAmbientBackdrop } from './ambient-backdrop.ts';
 import { createMascotRig } from './mascot-rig.ts';
 import { createWorkingGlow } from './working-glow.ts';
 import { createBridge } from './bridge.ts';
+import { createChatReadingUx } from './chat-reading-ux.ts';
 import { createFileContextMenu } from './file-context-menu.ts';
+import { createGitBranchBar } from './git-branch-bar.ts';
 import { createFontEnumerator } from './font-enumerator.ts';
 import { readHostQuota } from './host-quota.ts';
 import { createI18nEngine } from './i18n-engine.ts';
 import { createModelPicker } from './model-picker.ts';
 import { createPartitionsUi } from './partitions-ui.ts';
+import { createDraftGuard } from './draft-guard.ts';
 import { createSessionActions } from './session-actions.ts';
 import { findActiveConversationId } from './selectors.ts';
 import { createSettingsModal } from './settings-modal.ts';
@@ -51,6 +60,7 @@ export interface RendererContext {
   listFonts: ReturnType<typeof createFontEnumerator>;
   refreshAssets(): Promise<void>;
   refreshQuota(force?: boolean): Promise<QuotaSnapshot>;
+  getModuleHealth(): readonly ModuleHealthEntry[];
 }
 
 export interface RendererModule {
@@ -82,29 +92,40 @@ function startRenderer(host: Window) {
     listFonts: createFontEnumerator(host, bridge),
     refreshAssets,
     refreshQuota,
+    getModuleHealth: () =>
+      supervisor?.getModuleHealth() ?? disabledHealth.map((entry) => ({ ...entry })),
   };
   const sessionActions = createSessionActions(context.document);
-  const modules: RendererModule[] = [
-    createStyleEngine(context.document),
-    createI18nEngine(context.document),
-    createSettingsModal(context.document),
-    createTelemetryUi(context.document, { managedActivation: true }),
-    createPartitionsUi(context.document),
-    sessionActions,
-  ];
-  if (context.document) {
-    modules.push(
-      createWorkerProgressUi(context.document),
-      createModelPicker(context.document),
-      createTurnOutline(context.document),
-      createFileContextMenu(context.document),
-      createSmoothCaret(context.document),
-    );
-  }
-
+  const modules: Record<RendererModuleId, (activity: ActivitySignal) => RendererModule> = {
+    style: () => createStyleEngine(context.document),
+    i18n: () => createI18nEngine(context.document),
+    settings: () => createSettingsModal(context.document),
+    telemetry: () => createTelemetryUi(context.document, { managedActivation: true }),
+    partitions: () => createPartitionsUi(context.document),
+    'session-actions': () => sessionActions,
+    'chat-reading-ux': () => createChatReadingUx(context.document),
+    'draft-guard': () => createDraftGuard(context.document),
+    'worker-progress': () => createWorkerProgressUi(context.document),
+    'model-picker': () => createModelPicker(context.document),
+    'git-branch-bar': () => createGitBranchBar(context.document),
+    'turn-outline': () => createTurnOutline(context.document, context.bridge),
+    'file-context-menu': () => createFileContextMenu(context.document),
+    'smooth-caret': () => createSmoothCaret(context.document),
+    'ambient-backdrop': (activity) => createAmbientBackdrop(context.document, activity),
+    'working-glow': (activity) => createWorkingGlow(context.document, activity),
+    'sidebar-status-icons': (activity) => createSidebarStatusIcons(context.document, activity),
+    'mascot-rig': (activity) => createMascotRig(context.document, activity),
+    'sidebar-enhancements': (activity) => createSidebarEnhancements(context.document, activity),
+  };
+  const disabledHealth = RENDERER_MODULE_IDS.map((id): ModuleHealthEntry => ({
+    id,
+    status: 'disabled',
+    errorCount: 0,
+  }));
+  let supervisor: ReturnType<typeof createRendererSupervisor> | undefined;
+  let degradationNotified = false;
   let activity: ActivitySignal | undefined;
   let telemetrySelection: { conversationId: string | null; pending: boolean } | undefined;
-  let effectsModules: RendererModule[] = [];
   let config: AetherConfig | undefined;
   let assets: Partial<Assets> = {};
   const m2: Pick<
@@ -117,7 +138,6 @@ function startRenderer(host: Window) {
     { force: boolean; promise: Promise<QuotaSnapshot>; controller: AbortController } | undefined;
   let partitionsRequested = false;
   let workersRequested = false;
-  let mounted = false;
   let disposed = false;
   let notices: ReturnType<typeof createToastManager> | undefined;
 
@@ -125,13 +145,15 @@ function startRenderer(host: Window) {
     resetTelemetry();
     stopQuotaPolling();
     quotaRequest?.controller.abort();
-    if (!mounted) return;
-    mounted = false;
-    for (const module of effectsModules.slice().reverse()) module.unmount();
-    effectsModules = [];
+    supervisor?.disable();
+    supervisor = undefined;
     activity?.dispose();
     activity = undefined;
-    for (const module of modules.slice().reverse()) module.unmount();
+    if (notices) {
+      notices.destroy();
+      context.document.querySelector('style[data-aether-ui="ui-kit-style"]')?.remove();
+      notices = undefined;
+    }
   }
 
   function render() {
@@ -141,28 +163,30 @@ function startRenderer(host: Window) {
       return;
     }
     if (!activity) {
-      activity = createActivitySignal(context.document);
-      activity.subscribe(() => {
+      const signal = createActivitySignal(context.document);
+      activity = signal;
+      supervisor = createRendererSupervisor(
+        new Map(RENDERER_MODULE_IDS.map((id) => [id, modules[id](signal)])),
+        () => {
+          if (degradationNotified) return;
+          degradationNotified = true;
+          notices ??= createToastManager(context.document);
+          notices.show({
+            message: '部分界面增强模块已自动降级，可在设置中查看状态',
+            tone: 'warning',
+          });
+        },
+      );
+      signal.subscribe(() => {
         if (syncTelemetry()) render();
       });
-      effectsModules = [
-        createAmbientBackdrop(context.document, activity),
-        createWorkingGlow(context.document, activity),
-        createSidebarStatusIcons(context.document, activity),
-        createMascotRig(context.document, activity),
-        createSidebarEnhancements(context.document, activity),
-      ];
     }
     syncTelemetry();
     const state = { config, assets, ...m2 };
     if (state.telemetryRevision !== undefined) {
       activity.notifyTelemetry(state.telemetry ?? null, state.telemetryRevision);
     }
-    for (const module of [...modules, ...effectsModules]) {
-      if (mounted) module.update(state);
-      else module.mount(state, context);
-    }
-    mounted = true;
+    supervisor?.render(state, context);
 
     const { telemetry } = config;
     if (!workersRequested) {
@@ -349,9 +373,7 @@ function startRenderer(host: Window) {
       if (disposed) return;
       disposed = true;
       bridge.dispose();
-      notices?.destroy();
       unmount();
-      if (notices) context.document.querySelector('style[data-aether-ui="ui-kit-style"]')?.remove();
       if (host.__aether === runtime) delete host.__aether;
     },
   };
@@ -405,6 +427,9 @@ function startRenderer(host: Window) {
       case 'subagents:workersUpdated':
         m2.workers = message.data;
         break;
+      case 'updater:progress':
+        // Settings subscribes directly so download progress only updates its own controls.
+        return;
       case 'runtime:notice':
         notices ??= createToastManager(context.document);
         notices

@@ -60,6 +60,13 @@ export interface AetherConfig {
     code: string;
     codeLigatures: boolean;
   };
+  reading: {
+    codeBlockCollapse: boolean;
+    codeBlockCollapseLines: number;
+    inlineDiffDenoise: boolean;
+    userMessageExpand: boolean;
+    userMessagePreviewLines: number;
+  };
   effects: {
     homeGlow: boolean;
     convGlow: boolean;
@@ -99,6 +106,7 @@ export interface AetherConfig {
     showCacheHit: boolean;
     showContext: boolean;
     showTurnFooter: boolean;
+    showTurnAnomalyBadges: boolean;
     showTurnTiming: boolean;
     turnFooterFields: {
       tokens: boolean;
@@ -117,6 +125,8 @@ export interface AetherConfig {
     projectPartitions: boolean;
     branchSession: boolean;
     messageEdit: boolean;
+    draftPersistence: boolean;
+    composerGitBar: boolean;
     sidebarProjectLimit: number;
     turnOutline: boolean;
     taskbarUnreadBadge: boolean;
@@ -135,6 +145,7 @@ export interface AetherConfig {
   };
   runtime: {
     autoRelaunchWithDebugPort: boolean;
+    autoCheckUpdates: boolean;
   };
 }
 
@@ -155,6 +166,13 @@ export const DEFAULT_CONFIG: AetherConfig = {
     cjk: '',
     code: '',
     codeLigatures: true,
+  },
+  reading: {
+    codeBlockCollapse: true,
+    codeBlockCollapseLines: 25,
+    inlineDiffDenoise: true,
+    userMessageExpand: true,
+    userMessagePreviewLines: 12,
   },
   effects: {
     homeGlow: true,
@@ -195,6 +213,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
     showCacheHit: true,
     showContext: true,
     showTurnFooter: true,
+    showTurnAnomalyBadges: true,
     showTurnTiming: true,
     turnFooterFields: { tokens: true, cacheHit: true, duration: true, model: true, subagent: true },
     tokenUnit: 'compact',
@@ -207,6 +226,8 @@ export const DEFAULT_CONFIG: AetherConfig = {
     projectPartitions: true,
     branchSession: true,
     messageEdit: true,
+    draftPersistence: true,
+    composerGitBar: true,
     sidebarProjectLimit: 0,
     turnOutline: true,
     taskbarUnreadBadge: true,
@@ -225,6 +246,7 @@ export const DEFAULT_CONFIG: AetherConfig = {
   },
   runtime: {
     autoRelaunchWithDebugPort: true,
+    autoCheckUpdates: true,
   },
 };
 
@@ -285,6 +307,8 @@ function objectFields(value: unknown): Record<string, unknown> {
 
 export function sanitizeConfig(raw: unknown): AetherConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const reading = objectFields(obj.reading);
+  const readingDefaults = DEFAULT_CONFIG.reading;
   const fonts =
     obj.fonts && typeof obj.fonts === 'object' ? (obj.fonts as Record<string, unknown>) : {};
   const effects =
@@ -346,6 +370,22 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       cjk: asString(fonts.cjk, DEFAULT_CONFIG.fonts.cjk),
       code: asString(fonts.code, DEFAULT_CONFIG.fonts.code),
       codeLigatures: asBoolean(fonts.codeLigatures, DEFAULT_CONFIG.fonts.codeLigatures),
+    },
+    reading: {
+      codeBlockCollapse: asBoolean(reading.codeBlockCollapse, readingDefaults.codeBlockCollapse),
+      codeBlockCollapseLines: Math.round(
+        clampNumber(reading.codeBlockCollapseLines, 15, 80, readingDefaults.codeBlockCollapseLines),
+      ),
+      inlineDiffDenoise: asBoolean(reading.inlineDiffDenoise, readingDefaults.inlineDiffDenoise),
+      userMessageExpand: asBoolean(reading.userMessageExpand, readingDefaults.userMessageExpand),
+      userMessagePreviewLines: Math.round(
+        clampNumber(
+          reading.userMessagePreviewLines,
+          6,
+          24,
+          readingDefaults.userMessagePreviewLines,
+        ),
+      ),
     },
     effects: {
       homeGlow: asBoolean(effects.homeGlow, DEFAULT_CONFIG.effects.homeGlow),
@@ -443,6 +483,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       showCacheHit: telemetryFlag('showCacheHit', 'showSpeedAndCache'),
       showContext: telemetryFlag('showContext', 'showContextRing'),
       showTurnFooter: asBoolean(telemetry.showTurnFooter, defaults.showTurnFooter),
+      showTurnAnomalyBadges: asBoolean(
+        telemetry.showTurnAnomalyBadges,
+        defaults.showTurnAnomalyBadges,
+      ),
       showTurnTiming: asBoolean(telemetry.showTurnTiming, defaults.showTurnTiming),
       turnFooterFields: {
         tokens: asBoolean(footer.tokens, defaults.turnFooterFields.tokens),
@@ -472,6 +516,11 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       ),
       branchSession: asBoolean(workflow.branchSession, DEFAULT_CONFIG.workflow.branchSession),
       messageEdit: asBoolean(workflow.messageEdit, DEFAULT_CONFIG.workflow.messageEdit),
+      draftPersistence: asBoolean(
+        workflow.draftPersistence,
+        DEFAULT_CONFIG.workflow.draftPersistence,
+      ),
+      composerGitBar: asBoolean(workflow.composerGitBar, DEFAULT_CONFIG.workflow.composerGitBar),
       sidebarProjectLimit: Math.round(
         clampNumber(
           workflow.sidebarProjectLimit,
@@ -518,6 +567,10 @@ export function sanitizeConfig(raw: unknown): AetherConfig {
       nativeWakeup: asBoolean(subagents.nativeWakeup, DEFAULT_CONFIG.subagents.nativeWakeup),
     },
     runtime: {
+      autoCheckUpdates: asBoolean(
+        runtime.autoCheckUpdates,
+        DEFAULT_CONFIG.runtime.autoCheckUpdates,
+      ),
       autoRelaunchWithDebugPort: asBoolean(
         runtime.autoRelaunchWithDebugPort,
         DEFAULT_CONFIG.runtime.autoRelaunchWithDebugPort,

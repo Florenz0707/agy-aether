@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createBridge } from '../src/injected/bridge.ts';
+import { composerValue } from '../src/injected/composer.ts';
 import type { RendererState } from '../src/injected/index.ts';
 import {
+  extractComposerMentions,
+  findActiveWorkspacePath,
   findUserStepAnchors,
   forkConversationUrl,
   getUserStepIndex,
@@ -10,7 +13,14 @@ import {
 import { createSessionActions } from '../src/injected/session-actions.ts';
 import { createTelemetryUi } from '../src/injected/telemetry-ui.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
-import { BINDING, decodeRequest, type RpcRequest } from '../src/shared/protocol.ts';
+import {
+  BINDING,
+  decodeRequest,
+  type DraftEntry,
+  type MentionSuggestInput,
+  type MentionSuggestion,
+  type RpcRequest,
+} from '../src/shared/protocol.ts';
 import { EMPTY_QUOTA } from '../src/shared/telemetry.ts';
 import { until } from './helpers.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
@@ -21,13 +31,24 @@ const payload = {
   text: 'Original message',
   items: [
     { chunk: { case: 'text', value: 'Original message' } },
-    { type: 'file', uri: 'file:///test.txt' },
+    { type: 'file', blobId: 'opaque-file' },
   ],
   media: [{ mimeType: 'image/png', data: 'image' }],
   commentOverrides: [{ id: 'comment' }],
 };
 
-function fixture(t: TestContext, { toolbar: hasToolbar = true, platform = 'MacIntel' } = {}) {
+function fixture(
+  t: TestContext,
+  {
+    toolbar: hasToolbar = true,
+    platform = 'MacIntel',
+    draftPersistence = false,
+    stored = new Map<string, DraftEntry>(),
+    suggest = (
+      _input: MentionSuggestInput,
+    ): MentionSuggestion[] | Promise<MentionSuggestion[]> => [],
+  } = {},
+) {
   const dom = rendererDom({ platform });
   const { doc, document, window } = dom;
   window.history.replaceState(null, '', `/c/${source}?tab=chat`);
@@ -111,6 +132,32 @@ function fixture(t: TestContext, { toolbar: hasToolbar = true, platform = 'MacIn
       const request = decodeRequest(json);
       assert.ok(request);
       requests.push(request);
+      function reply(result: unknown) {
+        bridge.handleDownstream({ id: request?.id, ok: true, result });
+      }
+      switch (request.method) {
+        case 'mentions:suggest':
+          void Promise.resolve(suggest(request.params)).then((items) => reply({ items }));
+          break;
+        case 'drafts:list': {
+          const { prefix = '' } = request.params;
+          reply(
+            [...stored.values()]
+              .filter(({ key }) => key.startsWith(prefix))
+              .sort((a, b) => b.updatedAt - a.updatedAt),
+          );
+          break;
+        }
+        case 'drafts:save': {
+          const entry = { ...request.params, updatedAt: requests.length };
+          stored.set(entry.key, entry);
+          reply(entry);
+          break;
+        }
+        case 'drafts:delete':
+          reply({ deleted: stored.delete(request.params.key) });
+          break;
+      }
     },
   });
   const session = createSessionActions(document);
@@ -118,18 +165,20 @@ function fixture(t: TestContext, { toolbar: hasToolbar = true, platform = 'MacIn
     return {
       config: {
         ...DEFAULT_CONFIG,
-        workflow: { ...DEFAULT_CONFIG.workflow, branchSession, messageEdit },
+        workflow: { ...DEFAULT_CONFIG.workflow, branchSession, messageEdit, draftPersistence },
       },
       assets: {},
     };
   }
-  session.mount(state(), {
+  const context = {
     document,
     bridge,
     listFonts: async () => [],
     refreshAssets: async () => {},
+    getModuleHealth: () => [],
     refreshQuota: async () => EMPTY_QUOTA,
-  });
+  };
+  session.mount(state(), context);
   t.after(() => {
     session.unmount();
     bridge.dispose();
@@ -163,6 +212,8 @@ function fixture(t: TestContext, { toolbar: hasToolbar = true, platform = 'MacIn
   return {
     ...dom,
     session,
+    context,
+    stored,
     bridge,
     state,
     element,
@@ -366,6 +417,7 @@ test('shares one UI kit stylesheet with telemetry through either module lifecycl
     bridge: f.bridge,
     listFonts: async () => [],
     refreshAssets: async () => {},
+    getModuleHealth: () => [],
     refreshQuota: async () => EMPTY_QUOTA,
   });
   t.after(telemetry.unmount);
@@ -848,7 +900,7 @@ test('shows the resend loading state and restores the form when revert fails', a
   const error = f.ui('edit-inline')?.querySelector('.aether-field-error');
   assert.ok(error);
   await until(() => !error.hidden);
-  assert.match(error.innerText, /revert unavailable/);
+  assert.match(error.innerText, /无法撤回原消息/);
   assert.equal(f.toast() ?? null, null);
   assert.deepEqual(
     f.calls.map(({ name }) => name),
@@ -917,7 +969,7 @@ test('retains failed resend with attachments, restores above the composer, and r
     banner.querySelector('.aether-edit-draft-label')?.innerText,
     '已保留未发送的编辑草稿',
   );
-  assert.match(banner.querySelector('.aether-field-error')?.innerText ?? '', /delivery failed/);
+  assert.match(banner.querySelector('.aether-field-error')?.innerText ?? '', /消息重发失败/);
   assert.equal(f.toast() ?? null, null);
   assert.equal(f.click('edit-draft-banner', '恢复编辑').getAttribute('data-variant'), 'primary');
   assert.equal(f.area().value, 'Recovered text');
@@ -1099,4 +1151,954 @@ test('removes the fallback for a native branch control and restores it when the 
   f.deliver();
   t.mock.timers.tick(25);
   assert.equal(f.ui('branch-action')?.parentElement, f.toolbar);
+});
+
+function setOriginalMessage(
+  f: ReturnType<typeof fixture>,
+  original: { items: unknown[]; text: string; media?: unknown[] },
+) {
+  Object.assign(f.content, { __reactFiber$test: { memoizedProps: { message: original } } });
+  f.content.textContent = original.text;
+}
+
+test('shows placeholders and retains surviving Skill and Mention items when resending', async (t) => {
+  const f = fixture(t);
+  const skill = { chunk: { case: 'skill', value: { name: 'review', id: 'skill-id' } } };
+  const workflow = { type: 'slash_command', slashCommand: { commandName: 'deploy' } };
+  const mention = { type: 'mention', value: { name: 'alice' } };
+  const attachment = payload.items[1];
+  setOriginalMessage(f, {
+    text: 'Original @alice',
+    items: [
+      { chunk: { case: 'text', value: 'Original @alice' } },
+      skill,
+      mention,
+      workflow,
+      attachment,
+    ],
+  });
+  f.click('edit-action');
+  assert.equal(f.area().value, '/review /deploy Original @alice');
+  f.area().value = '/review Updated @alice';
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.deepEqual(f.calls[1]?.args, [
+    {
+      type: 1,
+      cascadeId: source,
+      items: [{ chunk: { case: 'text', value: 'Updated' } }, skill, mention, attachment],
+      media: [],
+      resend: 'edit',
+      commentOverrides: undefined,
+    },
+  ]);
+});
+
+test('resends retained Antigravity item wrappers and removes deleted file and skill placeholders', async (t) => {
+  const f = fixture(t);
+  function structured(kind: string, value: object) {
+    return { chunk: { case: 'item', value: { item: { case: kind, value } } } };
+  }
+  const file = structured('file', { relativePath: 'src/foo.ts', absolutePath: '/repo/src/foo.ts' });
+  const context = structured('codeContextItem', { uri: 'file:///repo/AGENTS.md' });
+  const skill = structured('skill', { name: 'review' });
+  const workflow = structured('workflow', { name: 'deploy' });
+  setOriginalMessage(f, { items: ['Original', file, context, skill, workflow], text: 'Original' });
+  f.click('edit-action');
+  assert.equal(f.area().value, '@src/foo.ts @AGENTS.md /review /deploy Original');
+  f.area().value = '@src/foo.ts /review Updated';
+  f.click('edit-inline', '发送');
+  await until(() => f.ui('edit-inline') === null);
+  assert.deepEqual(f.calls[1]?.args, [
+    {
+      type: 1,
+      cascadeId: source,
+      items: ['Updated', file, skill],
+      media: [],
+      resend: 'edit',
+      commentOverrides: undefined,
+    },
+  ]);
+});
+
+test('uses the host parser for a new slash command and file and sends original attachments', async (t) => {
+  const f = fixture(t);
+  const skill = { chunk: { case: 'slashCommand', value: { name: 'review', invocationId: 'id' } } };
+  const file = {
+    chunk: { case: 'item', value: { item: { case: 'file', value: { path: 'AGENTS.md' } } } },
+  };
+  Object.assign(f.props, {
+    slashCommandService: {
+      parseCommandItems(text: string) {
+        f.log('parse', text);
+        return { items: [skill, file] };
+      },
+    },
+  });
+  f.click('edit-action');
+  f.area().value = 'Please /review this @AGENTS.md /Users/a/b';
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['parse', 'revert', 'send'],
+  );
+  assert.deepEqual(f.calls[2]?.args, [
+    {
+      type: 1,
+      cascadeId: source,
+      items: [
+        { chunk: { case: 'text', value: 'Please this /Users/a/b' } },
+        payload.items[1],
+        skill,
+        file,
+      ],
+      media: payload.media,
+      resend: 'edit',
+      commentOverrides: payload.commentOverrides,
+    },
+  ]);
+});
+
+test('uses a registered host Skill constructor when the parser fails', async (t) => {
+  const f = fixture(t);
+  const skill = { skill: { name: 'review', prompt: 'Host registration' } };
+  const registry = new Map([['review', { createItem: () => skill }]]);
+  Object.assign(f.props, {
+    skillRegistry: registry,
+    parseSlashCommands() {
+      throw new Error('Host parser unavailable');
+    },
+  });
+  f.click('edit-action');
+  f.area().value = '/review';
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.deepEqual(f.calls[1]?.args, [
+    {
+      type: 1,
+      cascadeId: source,
+      items: [payload.items[1], skill],
+      media: payload.media,
+      resend: 'edit',
+      commentOverrides: payload.commentOverrides,
+    },
+  ]);
+});
+
+for (const tag of ['textarea', 'div']) {
+  test(`writes and submits a new command through a native ${tag} composer after revert resolves`, async (t) => {
+    const f = fixture(t);
+    setOriginalMessage(f, { items: ['Original'], text: 'Original' });
+    const input = f.element(tag, 'message-input');
+    if (tag === 'div') input.setAttribute('contenteditable', 'true');
+    const value = () => (tag === 'textarea' ? input.value : input.textContent);
+    const send = f.element('button', 'send-button');
+    send.disabled = true;
+    input.addEventListener('input', () => {
+      f.log('input', value());
+      send.disabled = false;
+    });
+    send.addEventListener('click', () => {
+      f.log('submit', value());
+      input.value = '';
+      input.textContent = '';
+    });
+    let completeRevert: () => void = () => assert.fail('revert was not called');
+    f.stepHandler.revertToIndex = (...args) => {
+      f.log('revert', ...args);
+      return new Promise<void>((resolve) => {
+        completeRevert = () => {
+          f.user.remove();
+          f.composer.append(input, send);
+          resolve();
+        };
+      });
+    };
+    f.click('edit-action');
+    f.area().value = '/review new text';
+    f.click('edit-inline', '发送');
+    await until(() => f.calls.length === 1);
+    assert.deepEqual(
+      f.calls.map(({ name }) => name),
+      ['revert'],
+    );
+    completeRevert();
+    await until(
+      () => f.calls.some(({ name }) => name === 'submit') || f.ui('edit-draft-banner') !== null,
+    );
+    assert.equal(f.ui('edit-draft-banner')?.innerText, undefined);
+    assert.deepEqual(f.calls.slice(1), [
+      { name: 'input', args: ['/review new text'] },
+      { name: 'submit', args: ['/review new text'] },
+    ]);
+    assert.equal(f.ui('edit-draft-banner'), null);
+  });
+}
+
+function editInput(
+  field: ReturnType<ReturnType<typeof fixture>['area']>,
+  text: string,
+  start = text.length,
+  end = start,
+) {
+  Object.assign(field, {
+    value: text,
+    selectionStart: start,
+    selectionEnd: end,
+    setSelectionRange(selectionStart: number, selectionEnd: number) {
+      Object.assign(field, { selectionStart, selectionEnd });
+    },
+  });
+  field.dispatchEvent(new Event('input'));
+}
+
+test('finds the active workspace from the project URI, selected row, or conversation Fiber', (t) => {
+  const f = fixture(t);
+  const row = f.element('div', 'active-conversation');
+  f.doc.body.append(row);
+  row.setAttribute('aria-selected', 'true');
+  row.setAttribute('data-workspace-uri', 'file:///selected/Some%20Project');
+  Object.assign(f.view, {
+    __reactFiber$test: {
+      memoizedProps: {
+        cascadeContext: { overview: { repository: { rootUri: 'file:///from-fiber' } } },
+      },
+    },
+  });
+  f.window.history.replaceState(
+    null,
+    '',
+    '/c/source-123?project=file%3A%2F%2F%2Fproject%2Fa%2520b',
+  );
+  assert.equal(findActiveWorkspacePath(f.document), '/project/a b');
+  f.window.history.replaceState(null, '', '/c/source-123?project=file%3A%2F%2Fremote%2Fproject');
+  assert.equal(findActiveWorkspacePath(f.document), '/selected/Some Project');
+  row.remove();
+  assert.equal(findActiveWorkspacePath(f.document), '/from-fiber');
+});
+
+test('opens suggestions immediately for space and slash or at-sign, and handles keys, mouse and Escape in place', async (t) => {
+  const f = fixture(t, {
+    draftPersistence: true,
+    suggest: ({ kind }) =>
+      kind === 'slash'
+        ? [
+            { kind, label: '/review', value: 'review' },
+            { kind, label: '/ship', value: 'ship' },
+          ]
+        : [
+            {
+              kind,
+              label: 'composer.ts',
+              value: 'src/injected/composer.ts',
+              detail: 'src/injected',
+            },
+          ],
+  });
+  f.window.history.replaceState(null, '', '/c/source-123?project=%2Fwork%2Frepo');
+  Object.assign(f.props, { slashCommands: [{ name: 'review' }, { name: 'host' }] });
+  f.click('edit-action');
+  const area = f.area();
+  let scrolls = 0;
+  const menu = () => f.ui('edit-mention-menu');
+  const options = () => menu()?.querySelectorAll('[role="option"]') ?? [];
+  editInput(area, 'Edit /');
+  assert.ok(menu()?.innerText.includes('正在加载'));
+  assert.deepEqual(f.requests.findLast(({ method }) => method === 'mentions:suggest')?.params, {
+    kind: 'slash',
+    query: '',
+    workspacePath: '/work/repo',
+    conversationId: source,
+  });
+  await until(() => options().length === 3);
+  assert.deepEqual(
+    options().map((row) => row.innerText),
+    ['/review', '/ship', '/host'],
+  );
+  Object.assign(options()[1]!, {
+    scrollIntoView: () => {
+      scrolls++;
+    },
+  });
+  assert.equal(f.key('ArrowDown').defaultPrevented, true);
+  assert.equal(options()[1]?.getAttribute('aria-selected'), 'true');
+  assert.equal(scrolls, 1);
+  f.key('ArrowUp');
+  assert.equal(options()[0]?.getAttribute('aria-selected'), 'true');
+  f.key('ArrowDown');
+  assert.equal(f.key('Enter', { metaKey: true }).defaultPrevented, true);
+  assert.equal(area.value, 'Edit /ship ');
+  assert.equal(Reflect.get(area, 'selectionStart'), area.value.length);
+  assert.equal(menu(), null);
+  assert.equal(f.calls.length, 0);
+
+  editInput(area, 'Edit /ship @TAIL', 'Edit /ship @'.length, 'Edit /ship @TAIL'.length);
+  assert.deepEqual(f.requests.findLast(({ method }) => method === 'mentions:suggest')?.params, {
+    kind: 'mention',
+    query: '',
+    workspacePath: '/work/repo',
+    conversationId: source,
+  });
+  await until(() => options().length === 1);
+  assert.equal(f.key('Tab').defaultPrevented, true);
+  assert.equal(area.value, 'Edit /ship @src/injected/composer.ts ');
+
+  editInput(area, '查看@src/');
+  const beforeDebounce = f.requests.length;
+  area.dispatchEvent(new Event('keyup'));
+  assert.equal(f.requests.length, beforeDebounce);
+  await until(() => options().length === 1);
+  assert.equal(f.requests.at(-1)?.method, 'mentions:suggest');
+  const click = options()[0];
+  assert.ok(click);
+  assert.equal(click.dispatchEvent(new Event('mousedown', { cancelable: true })), false);
+  click.click();
+  assert.equal(area.value, '查看@src/injected/composer.ts ');
+  assert.equal(f.doc.activeElement, area);
+  assert.equal(menu(), null);
+
+  for (const text of ['mail@example.com', 'https://example.com/@foo', '/absolute/path']) {
+    editInput(area, text);
+    assert.equal(menu(), null);
+  }
+  editInput(area, '（/');
+  assert.equal(f.key('Escape').defaultPrevented, true);
+  area.dispatchEvent(new Event('keyup'));
+  assert.equal(menu(), null);
+  assert.equal(f.area(), area);
+  f.key('Escape');
+  assert.equal(f.ui('edit-inline'), null);
+});
+
+test('discards out-of-order suggestions and removes the portal on blur and unmount', async (t) => {
+  const completions = new Map<string, (items: MentionSuggestion[]) => void>();
+  const f = fixture(t, {
+    suggest: ({ kind }) => new Promise((resolve) => completions.set(kind, resolve)),
+  });
+  f.click('edit-action');
+  const area = f.area();
+  editInput(area, '/');
+  editInput(area, '@');
+  completions.get('mention')?.([{ kind: 'mention', value: 'README.md', label: 'README.md' }]);
+  const menu = () => f.ui('edit-mention-menu');
+  await until(() => !!menu()?.querySelector('[role="option"]'));
+  completions.get('slash')?.([{ kind: 'slash', value: 'stale', label: '/stale' }]);
+  await Promise.resolve();
+  assert.doesNotMatch(menu()?.innerText ?? '', /stale/);
+  area.dispatchEvent(new Event('blur'));
+  await until(() => menu() === null);
+  editInput(area, ' /');
+  assert.ok(menu());
+  f.session.unmount();
+  assert.equal(menu(), null);
+  assert.equal(area.getAttribute('aria-autocomplete'), null);
+});
+
+test('resends a multiline edit with original and new pills through a Lexical portal', async (t) => {
+  const f = fixture(t, {
+    suggest: ({ kind }) =>
+      kind === 'slash'
+        ? [{ kind, value: 'skill', label: '/skill' }]
+        : [{ kind, value: 'src/injected/composer.ts', label: 'composer.ts' }],
+  });
+  setOriginalMessage(f, {
+    items: ['Original', { file: { workspacePath: 'AGENTS.md' } }],
+    text: 'Original @AGENTS.md',
+  });
+  const input = f.element('div', 'message-input');
+  input.setAttribute('data-lexical-editor', 'true');
+  const paragraph = f.doc.createElement('p');
+  const placeholder = f.doc.createElement('br');
+  paragraph.append(placeholder);
+  input.append(paragraph);
+  f.composer.append(input, f.element('button', 'add-attachment'));
+  const portal = f.doc.createElement('div');
+  portal.setAttribute('data-radix-popper-content-wrapper', '');
+  f.doc.body.append(portal);
+  const menu = f.doc.createElement('ul');
+  menu.id = 'typeahead-menu';
+  portal.append(menu);
+  const unrelated = f.doc.createElement('div');
+  unrelated.setAttribute('data-floating-ui-portal', '');
+  const stale = f.doc.createElement('button');
+  stale.textContent = 'skill';
+  stale.addEventListener('click', () => assert.fail('clicked an existing unrelated option'));
+  unrelated.append(stale);
+  f.doc.body.append(unrelated);
+
+  class Keyboard extends Event {
+    readonly key: string;
+    constructor(type: string, options: KeyboardEventInit) {
+      super(type, options);
+      this.key = options.key ?? '';
+    }
+  }
+
+  class Mouse extends Event {
+    readonly buttons: number;
+    constructor(type: string, options: MouseEventInit) {
+      super(type, options);
+      this.buttons = options.buttons ?? 0;
+    }
+  }
+  class Clipboard extends Event {
+    readonly clipboardData: ClipboardEventInit['clipboardData'];
+    constructor(type: string, options: ClipboardEventInit) {
+      super(type, options);
+      this.clipboardData = options.clipboardData;
+    }
+  }
+  class ClipboardData extends Map<string, string> {
+    setData(type: string, value: string) {
+      this.set(type, value);
+    }
+    getData(type: string) {
+      return this.get(type);
+    }
+  }
+  Object.assign(f.window, {
+    KeyboardEvent: Keyboard,
+    MouseEvent: Mouse,
+    PointerEvent: Mouse,
+    ClipboardEvent: Clipboard,
+    DataTransfer: ClipboardData,
+  });
+
+  const value = () => composerValue(input as unknown as HTMLElement);
+  const selected: string[] = [];
+  const pressed: string[] = [];
+  const queries: string[] = [];
+  const triggers: string[] = [];
+  const pastes: string[] = [];
+  const sent: string[][] = [];
+  let cursor = 0;
+  let selectionLength = 0;
+  let typed = '';
+  let armed = '';
+  let confirm: (() => void) | undefined;
+  type Element = typeof input;
+  function selectedText() {
+    return paragraph.children
+      .slice(0, cursor)
+      .filter((node) => node.nodeType === 3)
+      .map((node) => node.data)
+      .join('')
+      .slice(-selectionLength);
+  }
+  const selection = {
+    collapse(node: Element, offset: number) {
+      cursor = node === paragraph ? offset : paragraph.children.indexOf(node) + 1;
+      selectionLength = 0;
+    },
+    selectAllChildren() {
+      assert.fail('append selected the existing pills');
+    },
+    modify() {
+      selectionLength++;
+    },
+    toString() {
+      if (selectionLength === 1 && paragraph.children[cursor]?.innerText === 'Skill pill')
+        return '';
+      return selectedText();
+    },
+  };
+  function deleteSelection() {
+    let remaining = selectionLength;
+    for (const node of paragraph.children.slice(0, cursor).reverse()) {
+      if (!remaining) break;
+      assert.equal(node.nodeType, 3);
+      const count = Math.min(node.data.length, remaining);
+      node.data = node.data.slice(0, node.data.length - count);
+      if (!node.data) node.remove();
+      remaining -= count;
+    }
+  }
+  Object.assign(f.doc, {
+    getSelection: () => selection,
+    execCommand(operation: string, _showUi: boolean, text: string) {
+      assert.equal(f.doc.activeElement, input);
+      if (operation === 'delete') deleteSelection();
+      else {
+        assert.equal(operation, 'insertText');
+        assert.doesNotMatch(text, /\n/);
+        assert.doesNotMatch(text, /^ [/@]$/);
+        if (text === '/' || text === '@') assert.equal(armed, text);
+        placeholder.remove();
+        paragraph.append(f.doc.createTextNode(text));
+      }
+      return true;
+    },
+  });
+  input.addEventListener('paste', (event) => {
+    const content = (event as Clipboard).clipboardData?.getData('text/plain');
+    assert.ok(content && content.includes('\n'));
+    event.preventDefault();
+    pastes.push(content);
+    placeholder.remove();
+    paragraph.append(f.doc.createTextNode(content));
+  });
+  function closeMenu() {
+    confirm = undefined;
+    menu.replaceChildren();
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  }
+  function option(label: string | string[], pillLabel: string, keyboard = false, tag = 'li') {
+    const node = f.doc.createElement(tag);
+    if (typeof label === 'string') node.textContent = label;
+    else
+      for (const text of label) {
+        const span = f.doc.createElement('span');
+        span.textContent = text;
+        node.append(span);
+      }
+    if (tag === 'div') Object.assign(node, { __reactProps$test: { onPointerDown() {} } });
+    const choose = () => {
+      assert.ok(value().endsWith(typed));
+      cursor = paragraph.children.length;
+      selectionLength = typed.length;
+      deleteSelection();
+      const pill = f.element('span', 'lexical-pill');
+      pill.setAttribute('contenteditable', 'false');
+      pill.append(f.doc.createTextNode(pillLabel));
+      paragraph.append(pill, f.doc.createTextNode(' '));
+      selected.push(pillLabel);
+      closeMenu();
+    };
+    for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
+      node.addEventListener(type, (event) => {
+        if (type === 'mousedown') assert.equal((event as Mouse).buttons, 1);
+        pressed.push(type);
+        if (!keyboard && type === 'pointerdown') choose();
+      });
+    }
+    if (keyboard) {
+      node.id = 'active-file';
+      input.setAttribute('aria-activedescendant', node.id);
+      confirm = choose;
+    }
+    return node;
+  }
+  input.addEventListener('keyup', (event) => {
+    const { key } = event as Keyboard;
+    const raw = value();
+    if (key === '/' || key === '@') {
+      assert.equal(armed, key);
+      armed = '';
+      assert.match(raw, /(?:^|\s)[/@]$/);
+      return;
+    }
+    typed = raw.match(/(?:^|\s)([/@]\S+)$/)?.[1] ?? '';
+    queries.push(typed);
+    if (typed === '/skill') {
+      const own = option('/skill', 'wrong', false, 'div');
+      own.setAttribute('data-aether-ui', '');
+      menu.append(
+        own,
+        option('/skill-extra', 'wrong', false, 'div'),
+        option(['SKILL', '技能说明'], 'Skill pill', false, 'div'),
+      );
+    } else if (typed === '@AGENTS.md') {
+      menu.append(option('/repo/AGENTS.md', 'AGENTS.md pill'));
+    } else if (typed === '@composer.ts') {
+      menu.append(
+        option('composer.ts\nsrc/other', 'wrong'),
+        option(['composer.ts', 'src/injected'], 'composer.ts pill', true),
+      );
+    }
+    if (menu.children.length) input.setAttribute('aria-expanded', 'true');
+  });
+  input.addEventListener('keydown', (event) => {
+    const { key } = event as Keyboard;
+    if (key === '/' || key === '@') {
+      assert.match(value(), /(?:^|\s)$/);
+      triggers.push(key);
+      armed = key;
+      return;
+    }
+    if (key !== 'Enter') return;
+    if (menu.children.length) {
+      assert.ok(confirm);
+      pressed.push('Enter');
+      confirm();
+      return;
+    }
+    sent.push([
+      value(),
+      ...input.querySelectorAll('[data-testid="lexical-pill"]').map((pill) => pill.innerText),
+    ]);
+    input.replaceChildren();
+  });
+  f.stepHandler.revertToIndex = (...args) => {
+    f.log('revert', ...args);
+    f.user.remove();
+  };
+  f.click('edit-action');
+  editInput(f.area(), '复核/');
+  await until(() => !!f.ui('edit-mention-menu')?.querySelector('[role="option"]'));
+  assert.equal(f.key('Enter').defaultPrevented, true);
+  assert.equal(f.area().value, '复核/skill ');
+  editInput(f.area(), '复核/skill\n@AGENTS.md 帮我查看@');
+  await until(() => !!f.ui('edit-mention-menu')?.querySelector('[role="option"]'));
+  f.ui('edit-mention-menu')?.querySelector('[role="option"]')?.click();
+  assert.equal(f.area().value, '复核/skill\n@AGENTS.md 帮我查看@src/injected/composer.ts ');
+  f.area().value = f.area().value.trimEnd() + '\n2. 收尾';
+  f.click('edit-inline', '发送');
+  await until(() => sent.length > 0 || f.ui('edit-draft-banner') !== null);
+  assert.equal(f.ui('edit-draft-banner'), null);
+  assert.deepEqual(queries, ['/skill', '@AGENTS.md', '@src/injected/composer.ts', '@composer.ts']);
+  assert.deepEqual(triggers, ['/', '@', '@', '@']);
+  assert.deepEqual(pastes, ['\n', '\n2. 收尾']);
+  assert.deepEqual(selected, ['Skill pill', 'AGENTS.md pill', 'composer.ts pill']);
+  assert.deepEqual(pressed, [
+    ...Array.from({ length: 3 }, () => ['pointerdown', 'mousedown', 'mouseup', 'click']).flat(),
+    'Enter',
+  ]);
+  assert.deepEqual(sent, [
+    ['复核 Skill pill\nAGENTS.md pill 帮我查看composer.ts pill\n2. 收尾', ...selected],
+  ]);
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['revert'],
+  );
+});
+
+test('paths, URLs and email addresses still take the direct resend path', async (t) => {
+  const f = fixture(t);
+  const parser = t.mock.fn(() => []);
+  Object.assign(f.props, { parseSlashCommands: parser });
+  const text = '/Users/a/b foo/bar https://a/b ./other /Users/report.md a@b.com';
+  f.click('edit-action');
+  f.area().value = text;
+  f.click('edit-inline', '发送');
+  await until(() => f.calls.some(({ name }) => name === 'send'));
+  assert.equal(parser.mock.callCount(), 0);
+  assert.deepEqual(extractComposerMentions(text), []);
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['revert', 'send'],
+  );
+});
+
+test('extracts ordered composer tokens with offsets and punctuation boundaries', () => {
+  const text = '🧪 /校对. @AGENTS.md,\n@src/foo.ts /my-skill!';
+  const expected = [
+    ['slash', '/校对'],
+    ['mention', '@AGENTS.md'],
+    ['mention', '@src/foo.ts'],
+    ['slash', '/my-skill'],
+  ];
+  const tokens = extractComposerMentions(text);
+  assert.deepEqual(
+    tokens.map(({ kind, raw }) => [kind, raw]),
+    expected,
+  );
+  for (const { raw, query, start, end } of tokens) {
+    assert.equal(text.slice(start, end), raw);
+    assert.equal(query, raw.slice(1));
+  }
+});
+
+test('keeps the recovery banner when the host composer already contains a draft', async (t) => {
+  const f = fixture(t);
+  setOriginalMessage(f, { items: ['Original'], text: 'Original' });
+  const input = f.element('textarea', 'message-input');
+  input.value = 'Unrelated draft';
+  f.composer.append(input, f.element('button', 'send-button'));
+  f.stepHandler.revertToIndex = (...args) => {
+    f.log('revert', ...args);
+    f.user.remove();
+  };
+  f.click('edit-action');
+  f.area().value = '/review unsent';
+  f.click('edit-inline', '发送');
+  await until(() => f.ui('edit-draft-banner') !== null);
+  assert.match(f.ui('edit-draft-banner')?.innerText ?? '', /宿主输入框已有草稿/);
+  assert.equal(input.value, 'Unrelated draft');
+  assert.deepEqual(
+    f.calls.map(({ name }) => name),
+    ['revert'],
+  );
+  f.click('edit-draft-banner', '恢复编辑');
+  assert.equal(f.area().value, '/review unsent');
+});
+
+const editDraftKey = `edit:${source}:2`;
+
+test('throttles edit changes, handles IME and clears saved or pending content on empty, cancel and successful send', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t, { draftPersistence: true });
+  await Promise.resolve();
+  f.click('edit-action');
+  function type(text: string) {
+    f.area().value = text;
+    f.area().dispatchEvent(new Event('input'));
+  }
+  type('updated draft');
+  t.mock.timers.tick(399);
+  assert.equal(f.stored.size, 0);
+  t.mock.timers.tick(1);
+  assert.equal(f.stored.get(editDraftKey)?.text, 'updated draft');
+
+  f.area().dispatchEvent(new Event('compositionstart'));
+  type('组');
+  t.mock.timers.tick(400);
+  assert.equal(f.stored.get(editDraftKey)?.text, 'updated draft');
+  f.area().value = '组合文本';
+  f.area().dispatchEvent(new Event('compositionend'));
+  assert.equal(f.stored.get(editDraftKey)?.text, '组合文本');
+
+  type(' ');
+  assert.equal(f.stored.size, 0);
+  type('before cancel');
+  f.click('edit-inline', '取消');
+  t.mock.timers.tick(400);
+  assert.equal(f.stored.size, 0);
+
+  f.click('edit-action');
+  type('before refresh');
+  f.window.dispatchEvent(new Event('beforeunload'));
+  assert.equal(f.stored.get(editDraftKey)?.text, 'before refresh');
+  type('outgoing');
+  f.click('edit-inline', '发送');
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  t.mock.timers.tick(400);
+  assert.equal(f.stored.size, 0);
+  assert.equal(f.ui('edit-inline'), null);
+  assert.equal(f.calls.at(-1)?.name, 'send');
+});
+
+for (const arrival of ['present', 'late', 'manual', 'streaming']) {
+  test(`restores an unwithdrawn edit in place when its source is ${arrival} and removes it on cancel`, async (t) => {
+    const stored = new Map([
+      [editDraftKey, { key: editDraftKey, text: 'restored text', updatedAt: 2, reverted: false }],
+    ]);
+    const f = fixture(t, { draftPersistence: true, stored });
+    const scrollIntoView = t.mock.fn((_options: ScrollIntoViewOptions) => {
+      assert.equal(f.ui('edit-inline')?.parentElement, f.bubble);
+      assert.equal(f.area().style.height, '64px');
+    });
+    const createElement = f.doc.createElement.bind(f.doc);
+    Object.assign(f.doc, {
+      createElement(tag: string) {
+        const element = createElement(tag);
+        if (tag === 'div') Object.assign(element, { scrollIntoView });
+        if (tag === 'textarea') Object.assign(element, { scrollHeight: 64 });
+        return element;
+      },
+    });
+    if (arrival === 'late' || arrival === 'manual') f.user.remove();
+    if (arrival === 'streaming') f.response.setAttribute('data-streaming', 'true');
+    await Promise.resolve();
+    if (arrival !== 'present') {
+      assert.equal(f.ui('edit-inline'), null);
+      assert.equal(f.ui('edit-draft-banner'), null);
+    }
+    if (arrival === 'late') {
+      f.view.prepend(f.user);
+    }
+    if (arrival === 'manual') {
+      f.doc.dispatchEvent(new Event('wheel'));
+      await until(() => f.ui('edit-draft-banner') !== null);
+      f.click('edit-draft-banner', '恢复编辑');
+      assert.equal(f.ui('edit-inline'), null);
+      assert.equal(f.ui('edit-draft-banner'), null);
+      f.view.prepend(f.user);
+    }
+    if (arrival === 'streaming') {
+      assert.equal(f.ui('edit-inline'), null);
+      f.response.removeAttribute('data-streaming');
+      f.mutation({ type: 'attributes', target: f.response, attributeName: 'data-streaming' });
+      f.deliver();
+    }
+    await until(() => f.ui('edit-inline') !== null);
+    assert.equal(f.area().value, 'restored text');
+    assert.equal(f.content.hidden, true);
+    assert.equal(f.ui('edit-inline')?.parentElement, f.bubble);
+    assert.equal(f.ui('edit-draft-banner'), null);
+    assert.deepEqual(
+      scrollIntoView.mock.calls.map(({ arguments: args }) => args),
+      [[{ behavior: 'instant', block: 'center' }]],
+    );
+    assert.match(f.toast()?.innerText ?? '', /已定位并恢复上次原位编辑草稿/);
+    f.click('edit-inline', '取消');
+    assert.equal(stored.has(editDraftKey), false);
+    f.session.unmount();
+    f.session.mount(f.state(), f.context);
+    await Promise.resolve();
+    assert.equal(f.ui('edit-inline'), null);
+    assert.equal(f.ui('edit-draft-banner'), null);
+    assert.equal(f.content.hidden, false);
+    assert.equal(scrollIntoView.mock.callCount(), 1);
+  });
+}
+
+for (const outcome of ['found', 'interrupted', 'missing']) {
+  test(`searches a virtual conversation for an edit draft when the source is ${outcome}`, async (t) => {
+    const stored = new Map([
+      [editDraftKey, { key: editDraftKey, text: 'virtual draft', updatedAt: 1 }],
+    ]);
+    const f = fixture(t, { draftPersistence: true, stored });
+    const container = f.element('div', 'virtual-steps');
+    const newest = f.element('div', 'user-input-step');
+    newest.setAttribute('data-step-index', '12');
+    f.user.remove();
+    container.append(f.response, newest);
+    f.view.prepend(container);
+    const found = outcome === 'found';
+    const interrupted = outcome === 'interrupted';
+    let laidOut = !found;
+    let scrollTop = 2000;
+    let hostReset = false;
+    const positions: number[] = [];
+    Object.assign(container.style, { overflowY: found ? 'hidden' : 'auto' });
+    if (found) {
+      Object.assign(f.view, {
+        __reactFiber$test: {
+          memoizedState: { memoizedState: { options: { getScrollElement: () => container } } },
+        },
+      });
+    }
+    Object.defineProperties(container, {
+      clientHeight: { get: () => (laidOut ? 500 : 0) },
+      clientTop: { value: 0 },
+      scrollHeight: { value: 2500 },
+      scrollTop: {
+        get: () => scrollTop,
+        set(value: number) {
+          scrollTop = value;
+          positions.push(value);
+          if (interrupted && positions.length === 1) f.doc.dispatchEvent(new Event('wheel'));
+          if (found && value <= 750 && !f.user.isConnected) container.prepend(f.user);
+          if (found && value === 510 && !hostReset) {
+            assert.equal(f.ui('edit-inline')?.parentElement, f.bubble);
+            assert.equal(f.area().style.height, '120px');
+            hostReset = true;
+            queueMicrotask(() => Reflect.set(container, 'scrollTop', 2000));
+          }
+        },
+      },
+    });
+    const viewport = { ...container.rect, top: 60, bottom: 560, height: 500 };
+    const editorRect = () => ({
+      ...viewport,
+      top: 60 + 700 - scrollTop,
+      bottom: 60 + 820 - scrollTop,
+      height: 120,
+    });
+    Object.assign(container, { getBoundingClientRect: () => viewport });
+    Object.assign(f.user, { getBoundingClientRect: editorRect });
+    const createElement = f.doc.createElement.bind(f.doc);
+    Object.assign(f.doc, {
+      createElement(tag: string) {
+        const element = createElement(tag);
+        if (tag === 'div') Object.assign(element, { getBoundingClientRect: editorRect });
+        if (tag === 'textarea') Object.assign(element, { scrollHeight: 120 });
+        return element;
+      },
+    });
+    await Promise.resolve();
+    assert.equal(f.ui('edit-draft-banner'), null);
+    assert.equal(f.ui('edit-inline'), null);
+    assert.equal(f.user.isConnected, false);
+    if (found) {
+      assert.deepEqual(positions, []);
+      laidOut = true;
+      await until(() => hostReset && scrollTop === 510);
+      assert.deepEqual(positions, [1575, 1150, 725, 510, 2000, 510]);
+      assert.equal(f.area().value, 'virtual draft');
+      assert.equal(f.content.hidden, true);
+      assert.equal(f.ui('edit-draft-banner'), null);
+      assert.match(f.toast()?.innerText ?? '', /已定位并恢复上次原位编辑草稿/);
+    } else {
+      await until(() => f.ui('edit-draft-banner') !== null);
+      assert.equal(f.ui('edit-inline'), null);
+      assert.equal(f.user.isConnected, false);
+      assert.deepEqual(positions, interrupted ? [1575] : [1575, 1150, 725, 300, 0, 0]);
+    }
+  });
+}
+
+test('keeps the newest edit and clears older reverted drafts only in the same conversation', async (t) => {
+  const stale = `edit:${source}:1`;
+  const other = `edit:${forkId}:1`;
+  const stored = new Map([
+    [stale, { key: stale, text: 'previous unsent edit', updatedAt: 1, reverted: true }],
+    [other, { key: other, text: 'another conversation', updatedAt: 2, reverted: true }],
+  ]);
+  const f = fixture(t, { draftPersistence: true, stored });
+  await until(() => f.ui('edit-draft-banner') !== null);
+  f.click('edit-action');
+  assert.equal(stored.has(stale), true);
+  f.area().value = 'new edit';
+  f.area().dispatchEvent(new Event('input'));
+  f.window.dispatchEvent(new Event('beforeunload'));
+  await until(() => !stored.has(stale));
+  assert.equal(stored.get(editDraftKey)?.text, 'new edit');
+  assert.equal(stored.has(other), true);
+  f.session.unmount();
+  f.session.mount(f.state(), f.context);
+  await until(() => f.ui('edit-inline') !== null);
+  assert.equal(f.area().value, 'new edit');
+  assert.equal(f.ui('edit-inline')?.parentElement, f.bubble);
+});
+
+for (const reverted of [undefined, true]) {
+  test(`keeps the recovery banner for a ${reverted ? 'known withdrawal with a reused step index' : 'legacy draft with no source'}`, async (t) => {
+    const stored = new Map([
+      [`edit:${source}:1`, { key: `edit:${source}:1`, text: 'older draft', updatedAt: 1 }],
+      [
+        editDraftKey,
+        {
+          key: editDraftKey,
+          text: 'restored text',
+          updatedAt: 2,
+          ...(reverted ? { reverted } : {}),
+        },
+      ],
+    ]);
+    const f = fixture(t, { draftPersistence: true, stored });
+    if (!reverted) f.user.remove();
+    await until(() => !!f.ui('edit-draft-banner'));
+    assert.equal(f.ui('edit-inline'), null);
+    assert.equal(
+      f.ui('edit-draft-banner')?.querySelector('p')?.innerText,
+      '已保留未发送的编辑草稿',
+    );
+    f.click('edit-draft-banner', '恢复编辑');
+    if (!reverted) {
+      assert.equal(f.ui('edit-draft-banner'), null);
+      assert.equal(f.ui('edit-inline'), null);
+      await until(() => f.ui('edit-inline') !== null);
+    }
+    assert.equal(f.area().value, 'restored text');
+    assert.equal(f.content.hidden, false);
+    assert.equal(f.ui('edit-inline')?.parentElement, f.view);
+    f.click('edit-inline', '发送');
+    await until(() => f.ui('edit-inline') === null);
+    assert.equal(stored.has(editDraftKey), false);
+    assert.deepEqual(
+      f.calls.map(({ name }) => name),
+      ['send'],
+    );
+  });
+}
+
+test('persists failed resends immediately and discards without exposing host error text', async (t) => {
+  const f = fixture(t, { draftPersistence: true });
+  await Promise.resolve();
+  f.props.sendMessage = () => {
+    throw new Error('host echoed private draft text');
+  };
+  f.click('edit-action');
+  f.area().value = 'private draft text';
+  f.click('edit-inline', '发送');
+  await until(() => !!f.ui('edit-draft-banner'));
+  assert.equal(f.stored.get(editDraftKey)?.text, 'private draft text');
+  assert.equal(f.stored.get(editDraftKey)?.reverted, true);
+  assert.doesNotMatch(f.ui('edit-draft-banner')?.innerText ?? '', /private draft text/);
+  f.click('edit-draft-banner', '丢弃');
+  assert.equal(f.stored.size, 0);
+  assert.equal(f.ui('edit-draft-banner'), null);
 });

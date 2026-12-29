@@ -231,7 +231,7 @@ test('off, single and dual modes mount to the composer shell and dock inside nar
   assert.equal(style(f.canvas()).height, '32px');
   assert.equal(style(f.canvas()).imageRendering, 'pixelated');
   const css = f.doc.querySelector('[data-aether-ui="mascot-rig-style"]')?.textContent ?? '';
-  assert.match(css, /bottom: 100%;[^}]*pointer-events: none/s);
+  assert.match(css, /bottom: 100%;[^}]*z-index: 3;[^}]*pointer-events: none/s);
   const spriteButton = '[data-aether-ui="mascot-rig"] button.aether-button' + spriteSelector;
   const surfaceRule = css.slice(css.indexOf(spriteButton + ',')).split('}')[0] ?? '';
   assert.ok(surfaceRule.startsWith(spriteButton + ','));
@@ -241,10 +241,7 @@ test('off, single and dual modes mount to the composer shell and dock inside nar
   assert.match(surfaceRule, /background: transparent !important;/);
   assert.match(surfaceRule, /border-color: transparent !important;/);
   assert.match(surfaceRule, /box-shadow: none !important;/);
-  assert.match(
-    css,
-    /html\[data-aether-telemetry-open\] \[data-aether-ui="mascot-rig"\] \{ z-index: 0 !important; \}/,
-  );
+  assert.doesNotMatch(css, /data-aether-telemetry-open/);
 
   f.update({ mode: 'dual', primary: 'crab', secondary: 'dragon' });
   assert.equal(f.sprites().length, 2);
@@ -271,6 +268,67 @@ test('off, single and dual modes mount to the composer shell and dock inside nar
   );
   t.mock.timers.tick(5_000);
   assert.equal(old.canvasContext.clears, draws);
+});
+
+test('Git inset keeps single and dual pets, drag and ball inside the usable track', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  t.mock.method(Math, 'random', () => 0.15);
+  const f = fixture({ mode: 'single', primary: 'cat', secondary: 'dragon' });
+  t.after(f.close);
+  const width = 400;
+  f.resize(width);
+  const setInset = (inset: number | null) => {
+    if (inset === null) f.composer.removeAttribute('data-aether-git-inset');
+    else f.composer.setAttribute('data-aether-git-inset', String(inset));
+    f.doc.dispatchEvent(new Event('aether:composer-top-inset-change'));
+  };
+  const x = (slot = 0) => (Number.parseFloat(style(f.button(slot)).left) * width) / 100;
+  const assertPetsFit = (inset: number) => {
+    let previousRight = inset;
+    for (const slot of [0, 1].slice(0, f.sprites().length)) {
+      const halfWidth = Number.parseFloat(style(f.canvas(slot)).width) / 2;
+      assert.ok(x(slot) - halfWidth >= previousRight - 1e-9);
+      previousRight = x(slot) + halfWidth;
+      assert.ok(previousRight <= width);
+    }
+  };
+  assert.equal(x(), width / 2);
+  setInset(160);
+  assert.equal(x(), 280);
+  assertPetsFit(160);
+  assert.equal(f.frames.size, 0);
+
+  f.update({ mode: 'dual' });
+  const left = mockCapture(f.button());
+  pointer(left, 'pointerdown', 220);
+  pointer(left, 'pointermove', -1000);
+  assertPetsFit(160);
+  pointer(left, 'pointerup', -1000);
+  assert.equal(f.frames.size, 0);
+
+  left.dispatchEvent(new Event('dblclick'));
+  const ball = () => f.doc.querySelector('[data-aether-ui="mascot-ball"]');
+  assert.ok(ball());
+  const initialX = Number.parseFloat(ball()?.style.left ?? '');
+  setInset(175);
+  assert.ok(Number.parseFloat(ball()?.style.left ?? '') > initialX);
+  for (let ms = 16; ms < 2400 && ball(); ms += 16) {
+    const ballX = Number.parseFloat(ball()?.style.left ?? '');
+    assert.ok(ballX - 3 >= 175 && ballX + 3 <= width);
+    assertPetsFit(175);
+    f.flushFrame(ms);
+  }
+  assert.equal(ball(), null);
+  assert.equal(f.frames.size, 0);
+
+  setInset(390);
+  assert.equal(f.stage()?.hidden, true);
+  assert.equal(f.frames.size, 0);
+  setInset(null);
+  assert.equal(f.stage()?.hidden, false);
+  assert.ok(x() < 160);
+  assertPetsFit(0);
+  assert.equal(f.frames.size, 0);
 });
 
 test('activity phases use their own cadence and the real signal sleeps after 45s of idle', (t) => {

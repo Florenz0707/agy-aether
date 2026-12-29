@@ -73,11 +73,13 @@
   - [docs/workflow.md](docs/workflow.md) — 核心业务流程、数据流与边界降级
   - [docs/roadmap.md](docs/roadmap.md) — 里程碑执行计划与验收标准
   - [docs/versioning.md](docs/versioning.md) — SemVer 2.0.0 与 Conventional Commits 自动定版及发版清单
-  - [docs/m1-plan.md](docs/m1-plan.md) — M1 详细执行计划与子切片验收矩阵
-  - [docs/m3-plan.md](docs/m3-plan.md) — M3 详细执行计划与子切片验收矩阵
-  - [docs/m4-plan.md](docs/m4-plan.md) — M4 详细执行计划与子切片验收矩阵
-  - [docs/m5-plan.md](docs/m5-plan.md) — M5 详细执行计划与子切片验收矩阵（热重载、遥测与自定义、聊天增强、模型选择器、平滑光标、桌宠 2.0）
-  - [docs/m6-plan.md](docs/m6-plan.md) — M6 详细执行计划与子切片验收矩阵（右键与光标修复、子智能体进度与隔离、紧凑双排仪表盘、设置与 Release 收口）
+  - [docs/compatibility.md](docs/compatibility.md) — Antigravity 宿主兼容矩阵、单模块熔断与核心 DOM 契约
+  - [docs/plan/m1-plan.md](docs/plan/m1-plan.md) — M1 详细执行计划与子切片验收矩阵
+  - [docs/plan/m3-plan.md](docs/plan/m3-plan.md) — M3 详细执行计划与子切片验收矩阵
+  - [docs/plan/m4-plan.md](docs/plan/m4-plan.md) — M4 详细执行计划与子切片验收矩阵
+  - [docs/plan/m5-plan.md](docs/plan/m5-plan.md) — M5 详细执行计划与子切片验收矩阵（热重载、遥测与自定义、聊天增强、模型选择器、平滑光标、桌宠 2.0）
+  - [docs/plan/m6-plan.md](docs/plan/m6-plan.md) — M6 详细执行计划与子切片验收矩阵（右键与光标修复、子智能体进度与隔离、紧凑双排仪表盘、设置与 Release 收口）
+  - [docs/plan/m7-plan.md](docs/plan/m7-plan.md) — M7 详细执行计划与子切片验收矩阵（重发 Skill 修复、宿主容错、草稿防丢、对话阅读升级、掉缓存/压缩标记、Git 分支栏与应用内更新）
 
 ### 4.2 `CHANGE.md` 与版本号自动确定规范
 

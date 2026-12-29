@@ -136,6 +136,8 @@ test('transcript aggregates context, tool usage, sessions and individual turns',
       model: 'MODEL_CLAUDE_4_5_SONNET',
       ttftMs: 500,
       tools: [],
+      compacted: true,
+      anomalyDetail: { prevContextTokens: 192, afterContextTokens: 200 },
     },
   ]);
   assert.equal(await reader.read(session), snapshot);
@@ -1301,4 +1303,268 @@ test('fuses sparse JSONL without joining different database user turns and inclu
       [12, ['third']],
     ],
   );
+});
+
+test('only flags a short-interval cache drop for comparable turns with enough input', async (t) => {
+  const cases = [
+    { name: 'same normalized model', expected: true },
+    { name: 'new model', model: 'another-model' },
+    { name: 'missing model', model: null },
+    { name: 'overlapping turns', start: 101 },
+    { name: 'five minutes exactly', start: 402 },
+    { name: 'over five minutes', start: 403 },
+    { name: 'prior rate under 50%', previousInput: 1600, previousCache: 1500 },
+    { name: 'prior input under 2000', previousInput: 999, previousCache: 1000 },
+    { name: 'drop under 30 points', currentInput: 700, currentCache: 300 },
+    {
+      name: '35% current rate',
+      previousInput: 1000,
+      previousCache: 3000,
+      currentInput: 650,
+      currentCache: 350,
+    },
+    { name: 'missing current usage', currentInput: null, currentCache: null },
+    { name: 'a checkpoint explains the drop', checkpoint: true },
+    {
+      name: 'all inclusive thresholds',
+      previousInput: 1000,
+      previousCache: 1000,
+      currentInput: 800,
+      currentCache: 200,
+      expected: true,
+    },
+  ];
+  for (const scenario of cases) {
+    await t.test(scenario.name, async (t) => {
+      const root = tempDir(t);
+      const path = transcript(root, session);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(
+        path,
+        [
+          { type: 'USER_INPUT', step_index: 0, created_at: 100 },
+          planner(1, {
+            model: 'MODEL_GEMINI_3_1_PRO',
+            input_tokens: scenario.previousInput ?? 1500,
+            cache_read_tokens: scenario.previousCache ?? 1500,
+            created_at: 101,
+            completed_at: 102,
+          }),
+          ...(scenario.checkpoint ? [{ type: 'CHECKPOINT', step_index: 2, created_at: 120 }] : []),
+          { type: 'USER_INPUT', step_index: 3, created_at: scenario.start ?? 180 },
+          planner(4, {
+            model: scenario.model === undefined ? ' Gemini-3-1-Pro ' : scenario.model,
+            input_tokens: scenario.currentInput === undefined ? 880 : scenario.currentInput,
+            cache_read_tokens: scenario.currentCache === undefined ? 120 : scenario.currentCache,
+            completed_at: 410,
+          }),
+        ]
+          .map(line)
+          .join(''),
+      );
+      const snapshot = await createTranscriptParser(root).read(session);
+      const previous = snapshot?.turns[0];
+      const current = snapshot?.turns[1];
+      assert.ok(previous && current);
+      assert.equal(previous.cacheDropped, undefined);
+      assert.equal(current.cacheDropped, scenario.expected ? true : undefined);
+      if (scenario.expected)
+        assert.deepEqual(current.anomalyDetail, {
+          prevCacheHitRate: previous.cacheHitRate,
+          gapMs: 78_000,
+        });
+      else if (!scenario.checkpoint) assert.equal(current.anomalyDetail, undefined);
+    });
+  }
+});
+
+test('binds checkpoints before the first request, between turns and during tool activity', async (t) => {
+  const root = tempDir(t);
+  const path = transcript(root, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    [
+      { type: 'CHECKPOINT', step_index: 0, created_at: 99 },
+      { type: 'USER_INPUT', step_index: 1, created_at: 100 },
+      planner(2, { input_tokens: 40_000, cache_read_tokens: 0, completed_at: 101 }),
+      { type: 'CHECKPOINT', step_index: 3, created_at: 102 },
+      { type: 'USER_INPUT', step_index: 4, created_at: 103 },
+      planner(5, { input_tokens: 142_000, cache_read_tokens: 0, completed_at: 104 }),
+      { type: 'USER_INPUT', step_index: 6, created_at: 105 },
+      planner(7, {
+        input_tokens: 0,
+        cache_read_tokens: 142_000,
+        created_at: 106,
+        tool_calls: [{ name: 'read' }],
+      }),
+      { type: 'CHECKPOINT', step_index: 8, created_at: 107 },
+      planner(9, { input_tokens: 38_000, cache_read_tokens: 0, completed_at: 108 }),
+      planner(10, { input_tokens: 39_000, cache_read_tokens: 0, completed_at: 109 }),
+      { type: 'USER_INPUT', step_index: 11, created_at: 110 },
+      planner(12, { completed_at: 111, model: 'different-model' }),
+      { type: 'CHECKPOINT', step_index: 13, created_at: 112 },
+    ]
+      .map(line)
+      .join(''),
+  );
+  const snapshot = await createTranscriptParser(root).read(session);
+  assert.equal(snapshot?.compactions, 4);
+  assert.deepEqual(
+    snapshot.turns.map(({ compacted, anomalyDetail }) => ({ compacted, anomalyDetail })),
+    [
+      { compacted: true, anomalyDetail: { afterContextTokens: 40_000 } },
+      {
+        compacted: true,
+        anomalyDetail: { prevContextTokens: 40_000, afterContextTokens: 142_000 },
+      },
+      {
+        compacted: true,
+        anomalyDetail: { prevContextTokens: 142_000, afterContextTokens: 38_000 },
+      },
+      { compacted: undefined, anomalyDetail: undefined },
+    ],
+  );
+});
+
+test('carries compaction across unanswered inputs to the first planner reply', async (t) => {
+  for (const [name, input, manual, fallback] of [
+    [
+      'wrapped command',
+      { content: '<USER_REQUEST>\n/compact focus on changes</USER_REQUEST>' },
+      true,
+      false,
+    ],
+    ['plain command', { user_input: '  /COMPACT  ' }, true, true],
+    ['automatic checkpoint', { text: '/compaction is a different command' }, false, false],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const root = tempDir(t);
+      const path = transcript(root, session);
+      mkdirSync(dirname(path), { recursive: true });
+      const parser = createTranscriptParser(root);
+      writeFileSync(
+        path,
+        [
+          ...(fallback
+            ? []
+            : [
+                { type: 'USER_INPUT', step_index: 0, created_at: 100 },
+                planner(1, { input_tokens: 2000, cache_read_tokens: 8000, completed_at: 101 }),
+              ]),
+          { type: 'USER_INPUT', step_index: 2, created_at: 102, ...input },
+          { type: 'CHECKPOINT', step_index: 3, input_tokens: 2000, cache_read_tokens: 9000 },
+          { type: 'USER_INPUT', step_index: 4, created_at: 103 },
+          { type: 'USER_INPUT', step_index: 5, created_at: 104, content: 'continue' },
+        ]
+          .map(line)
+          .join(''),
+      );
+      const pending = await parser.read(session);
+      assert.equal(pending?.compactions, 1);
+      assert.equal(pending.turns.length, fallback ? 0 : 1);
+      assert.ok(pending.turns.every(({ compacted }) => !compacted));
+      appendFileSync(
+        path,
+        [
+          { type: 'GENERIC', step_index: 6, input_tokens: 9000 },
+          planner(7, { input_tokens: null, cache_read_tokens: null }),
+          planner(8, { input_tokens: 2000, cache_read_tokens: 0, completed_at: 106 }),
+        ]
+          .map(line)
+          .join(''),
+      );
+      const reply = (await parser.read(session))?.turns.at(-1);
+      assert.equal(reply?.stepIndex, 8);
+      assert.equal(reply.compacted, true);
+      assert.equal(reply.cacheDropped, undefined);
+      assert.deepEqual(reply.anomalyDetail, {
+        prevContextTokens: fallback ? 11_000 : 10_000,
+        afterContextTokens: 2000,
+        ...(manual && { manualCompaction: true }),
+      });
+    });
+  }
+});
+
+test('uses final DB usage and turn times for cache detection while retaining logged compaction', async (t) => {
+  const brain = tempDir(t);
+  const conversations = tempDir(t);
+  const db = openConversation(conversations, session);
+  db.exec('DELETE FROM steps; DELETE FROM gen_metadata');
+  const put = db.prepare('INSERT INTO steps VALUES (?, ?, ?)');
+  const gen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+  const modelName = 'same-model';
+  for (const [index, user, reply] of [
+    [0, 0, 1],
+    [1, 3, 4],
+    [2, 7, 8],
+  ] as const) {
+    const start = 100_000 + index * 60_000;
+    put.run(user, 14, stepMetadata({ created: start }));
+    put.run(reply, 15, stepMetadata({ created: start + 500, completed: start + 2000 }));
+    gen.run(
+      index,
+      generation({
+        stepIndices: [reply],
+        modelName,
+        input: index === 1 ? 880 : 300,
+        cache: index === 1 ? 120 : 2700,
+      }),
+    );
+  }
+  put.run(6, 23, null);
+  db.close();
+  const path = transcript(brain, session);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(1, { input_tokens: 100, cache_read_tokens: 50 }),
+      { type: 'USER_INPUT', step_index: 3 },
+      planner(4, { input_tokens: 142_000, cache_read_tokens: 0 }),
+      { type: 'CHECKPOINT', step_index: 6 },
+      { type: 'USER_INPUT', step_index: 7 },
+      planner(8, { input_tokens: 38_000, cache_read_tokens: 0 }),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const fused = await createTranscriptParser(brain, conversations).read(session);
+  assert.equal(fused?.turns[1]?.cacheDropped, true);
+  assert.deepEqual(fused.turns[1].anomalyDetail, { prevCacheHitRate: 0.9, gapMs: 58_000 });
+  assert.equal(fused.turns[2]?.compacted, true);
+  assert.deepEqual(fused.turns[2].anomalyDetail, {
+    prevContextTokens: 142_000,
+    afterContextTokens: 38_000,
+  });
+  const database = await createTranscriptParser(tempDir(t), conversations).read(session);
+  assert.equal(database?.turns[1]?.cacheDropped, true);
+  assert.equal(database.turns[2]?.compacted, true);
+
+  writeFileSync(
+    path,
+    [
+      { type: 'USER_INPUT', step_index: 0 },
+      planner(1, { input_tokens: null, cache_read_tokens: null }),
+      { type: 'USER_INPUT', step_index: 3 },
+      planner(4, { input_tokens: null, cache_read_tokens: null }),
+      { type: 'USER_INPUT', step_index: 5, text: '/compact' },
+      { type: 'CHECKPOINT', step_index: 6 },
+      { type: 'USER_INPUT', step_index: 7 },
+      planner(8, { input_tokens: null, cache_read_tokens: null }),
+    ]
+      .map(line)
+      .join(''),
+  );
+  const supplemented = await createTranscriptParser(brain, conversations).read(session);
+  const compacted = supplemented?.turns[2];
+  assert.equal(compacted?.compacted, true);
+  assert.equal(compacted.cacheDropped, undefined);
+  assert.deepEqual(compacted.anomalyDetail, {
+    manualCompaction: true,
+    prevContextTokens: 1000,
+    afterContextTokens: 1000,
+  });
 });

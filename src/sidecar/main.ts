@@ -1,5 +1,7 @@
+import { detectHostVersion } from '../core/host-version.ts';
 import { createHash } from 'node:crypto';
-import { appendFileSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connectCdp } from '../cdp/cdp-client.ts';
@@ -9,6 +11,8 @@ import { createTargetFsm, type Handler } from '../cdp/target-fsm.ts';
 import { createMascotsStore } from '../core/mascots-store.ts';
 import { createAssetsStore } from '../core/assets-store.ts';
 import { acquirePidLock, watchFile } from '../core/atomic-fs.ts';
+import { createDraftsStore } from '../core/drafts-store.ts';
+import { createEditMentionProvider } from '../core/edit-mentions.ts';
 import { createConfigStore } from '../core/config-store.ts';
 import { createPartitionsStore } from '../core/partitions-store.ts';
 import { createKeychainStore } from '../core/keychain.ts';
@@ -18,9 +22,11 @@ import { detectCodexBackend } from '../mcp/providers/codex.ts';
 import { testDirectApiProvider } from '../mcp/providers/direct-api.ts';
 import { createWakeupRelayServer, probeWakeupCapability } from '../mcp/wakeup.ts';
 import { resolvePaths } from '../core/paths.ts';
+import { createUpdater, UpdateError } from '../core/updater.ts';
 import { createQuotaClient } from '../core/quota-client.ts';
 import { createTranscriptParser } from '../core/transcript-parser.ts';
 import { createBranchService } from '../core/branch-service.ts';
+import { createGitService } from '../core/git-service.ts';
 import { createWorkspaceActions } from '../core/workspace-actions.ts';
 import { createWorkersMonitor } from '../core/workers-monitor.ts';
 import { DEFAULT_CONFIG, sanitizeConfig, type AetherConfig } from '../shared/config.ts';
@@ -110,8 +116,6 @@ export function startSidecar(
 ) {
   const release = acquirePidLock(paths.pid);
   const log = logger(paths.log);
-  const keychain = createKeychainStore({ secretsFile: paths.secrets });
-  const providers = createProvidersStore({ providersFile: paths.providers, keychain });
   const report = (area: string) => (error: unknown) => {
     const reason = error instanceof Error ? error.name : 'Unknown error';
     log('warn', `${area}: ${reason}`);
@@ -125,6 +129,11 @@ export function startSidecar(
   let relay: Promise<Awaited<ReturnType<typeof createWakeupRelayServer>> | void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let hadPort = false;
+  let activeUpdater: ReturnType<typeof createUpdater> | undefined;
+
+  function push(event: PushEvent) {
+    for (const { cdp } of targets.values()) void cdp.push(event);
+  }
 
   async function detach() {
     const sessions = [...targets.values()];
@@ -141,6 +150,7 @@ export function startSidecar(
     maintenanceTimers.clear();
     for (const close of stops) close();
     try {
+      await activeUpdater?.close();
       await detach();
     } finally {
       await relay?.then((server) => server?.close()).catch(report('Wakeup relay shutdown'));
@@ -170,9 +180,26 @@ export function startSidecar(
   }
 
   try {
+    const updater = (activeUpdater = createUpdater(paths, {
+      onProgress(data) {
+        push({ event: 'updater:progress', data });
+      },
+      onRestart() {
+        if (restarting) return;
+        restarting = true;
+        afterFeedback(restart);
+      },
+    }));
+    if (updater.prepareStartup().rolledBack) {
+      restart();
+      return stop;
+    }
+    const validatingUpdate = existsSync(paths.pendingUpdate);
+    const keychain = createKeychainStore({ secretsFile: paths.secrets });
+    const providers = createProvidersStore({ providersFile: paths.providers, keychain });
     const selfHash = selfFile && readSidecarHash(selfFile);
     function restartIfChanged() {
-      if (restarting) return true;
+      if (restarting || updater.isReplacing()) return true;
       if (!selfFile || readSidecarHash(selfFile) === selfHash) return false;
       restarting = true;
       log('info', 'Sidecar bundle changed, restarting');
@@ -212,19 +239,20 @@ export function startSidecar(
       paths.conversationsDir,
       paths.workersDir,
     );
+    const git = createGitService();
     const branches = createBranchService(paths.brainDir, paths.conversationsDir);
     const workspace = createWorkspaceActions({
       brainDir: paths.brainDir,
       conversationsDir: paths.conversationsDir,
     });
     const quota = createQuotaClient({ ...quotaOptions, cacheFile: paths.quotaCache });
+    const drafts = createDraftsStore(paths.drafts);
+    const editMentions = createEditMentionProvider({ home: homedir() });
     const partitions = createPartitionsStore({ path: paths.partitions });
     let previousQuota = quotaFingerprint(quota.get());
     let telemetryEnabled = false;
     let telemetryPolling = false;
-    const mode = lstatSync(paths.pluginDir, { throwIfNoEntry: false })?.isSymbolicLink()
-      ? 'dev'
-      : 'installed';
+    const { mode } = updater.status();
     async function readTelemetry(selection: TranscriptSelection) {
       const id = selection.conversationId ?? (await transcript.latest());
       return id ? transcript.read(id) : null;
@@ -285,6 +313,18 @@ export function startSidecar(
     ): ReturnType<Handler> {
       if (stopped || !config.get().enabled) throw new Error('Disabled');
       switch (request.method) {
+        case 'mentions:suggest':
+          return editMentions.suggest(request.params);
+        case 'drafts:get':
+          return drafts.get(request.params.key);
+        case 'drafts:list':
+          return drafts.list(request.params.prefix);
+        case 'drafts:save':
+          return drafts.save(request.params.key, request.params.text, request.params.reverted);
+        case 'drafts:delete':
+          return { deleted: drafts.delete(request.params.key) };
+        case 'drafts:clear':
+          return { cleared: drafts.clear() };
         case 'config:get':
           return config.get();
         case 'config:patch':
@@ -305,12 +345,24 @@ export function startSidecar(
           return launcher.create();
         case 'launcher:remove':
           return launcher.remove();
+        case 'updater:status':
+          return updater.status();
+        case 'updater:check':
+          return updater.check(request.params);
+        case 'updater:install':
+          try {
+            return await updater.install(request.params);
+          } catch (error) {
+            if (!(error instanceof UpdateError)) throw error;
+            return { ...updater.status(), phase: 'error', progress: null, error: error.message };
+          }
         case 'runtime:status':
           return {
             version: VERSION,
             bundleHash: bundle.bundleHash,
             mode,
             circuitOpen: launcher.circuitOpen(),
+            hostVersion: await readHostVersion(),
             connected: [...targets.values()].some(({ cdp }) => cdp.state === 'ACTIVE'),
           };
         case 'runtime:reloadRenderer': {
@@ -352,12 +404,22 @@ export function startSidecar(
         }
         case 'branch:resolveStep':
           return branches.resolveStep(request.params.conversationId, request.params.turnNumber);
+        case 'git:status':
+          return git.status(request.params.workspacePath, request.params.force);
+        case 'git:listBranches':
+          return git.listBranches(request.params.workspacePath);
+        case 'git:checkout':
+          return git.checkout(request.params.workspacePath, request.params.branch);
         case 'workspace:detectEditors':
           return workspace.detectEditors();
         case 'workspace:openFile':
           return workspace.openFile(request.params);
         case 'conversation:exportMarkdown':
           return workspace.exportMarkdown(request.params);
+        case 'conversation:search':
+          return workspace.searchConversation(request.params);
+        case 'conversation:turnSummaries':
+          return workspace.turnSummaries(request.params);
         case 'quota:get':
           return quota.get();
         case 'quota:refresh':
@@ -397,9 +459,6 @@ export function startSidecar(
       }
     }
 
-    function push(event: PushEvent) {
-      for (const { cdp } of targets.values()) void cdp.push(event);
-    }
     function apply(value: AetherConfig) {
       const flags = value.telemetry;
       telemetryEnabled =
@@ -468,13 +527,43 @@ export function startSidecar(
       ),
     );
 
+    let hostVersionCache:
+      | { port: number | undefined; expires: number; result: ReturnType<typeof detectHostVersion> }
+      | undefined;
+    function readHostVersion() {
+      const endpoint = targets.keys().next().value;
+      const url = endpoint && URL.parse(endpoint);
+      const port = url ? Number(url.port || 80) : undefined;
+      if (
+        hostVersionCache &&
+        hostVersionCache.port === port &&
+        hostVersionCache.expires > Date.now()
+      )
+        return hostVersionCache.result;
+      const result = detectHostVersion(port === undefined ? {} : { port });
+      hostVersionCache = { port, result, expires: Date.now() + 30_000 };
+      return result;
+    }
+
     let loggedRelaunchSkip = false;
+    let healthyTimer: NodeJS.Timeout | undefined;
+    function confirmStartup() {
+      if (!healthyTimer || stopped) return;
+      clearTimeout(healthyTimer);
+      healthyTimer = undefined;
+      try {
+        updater.confirmHealthyStartup();
+      } catch (error) {
+        report('Update health confirmation')(error);
+      }
+    }
+
     async function poll() {
       try {
         if (!config.get().enabled) return;
         void pollTelemetry().catch(report('Telemetry'));
         const list = await discover(paths.portFile).catch(async () => {
-          if (!stopped && !hadPort) {
+          if (!stopped && !hadPort && !validatingUpdate) {
             const { enabled, runtime } = config.get();
             if (await launcher.maybeRelaunch(enabled && runtime.autoRelaunchWithDebugPort, false)) {
               log('info', 'Requested macOS relaunch');
@@ -522,6 +611,8 @@ export function startSidecar(
           if (session.cdp.state === 'DISCONNECTED') {
             session.selection = { conversationId: null };
             void session.cdp.attach(bundle);
+          } else if (session.cdp.state === 'ACTIVE') {
+            confirmStartup();
           }
         }
       } catch (error) {
@@ -532,9 +623,29 @@ export function startSidecar(
     }
     relay = createWakeupRelayServer(paths).catch(report('Wakeup relay startup'));
     log('info', `Starting agy-aether v${VERSION} (${mode})`);
+    if (validatingUpdate) {
+      // A disabled plugin or a host without CDP can still complete Sidecar initialization.
+      healthyTimer = setTimeout(confirmStartup, 3000);
+      stops.push(() => clearTimeout(healthyTimer));
+    }
+    const updateTimer = setTimeout(() => {
+      const value = config.get();
+      if (value.enabled && value.runtime.autoCheckUpdates && !restarting)
+        void updater.check().catch(report('Update check'));
+    }, 15_000);
+    stops.push(() => clearTimeout(updateTimer));
     void poll();
     return stop;
   } catch (error) {
+    try {
+      if (activeUpdater?.rollbackPendingUpdate()) {
+        report('Startup failed, restored previous version')(error);
+        restart();
+        return stop;
+      }
+    } catch (rollbackError) {
+      report('Update rollback failed')(rollbackError);
+    }
     for (const close of stops) close();
     release();
     throw error;

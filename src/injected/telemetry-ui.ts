@@ -193,6 +193,18 @@ ${Object.entries(quotaThemeColors)
 [data-aether-ui='turn-metrics'] > span {
   min-inline-size: 0; overflow: hidden; text-overflow: ellipsis;
 }
+[data-aether-ui='turn-metrics'] > .aether-turn-anomaly {
+  flex: none; margin-inline-start: 5px; padding: 0 5px; border-radius: 999px;
+  font-size: 10px; line-height: 1.5;
+  color: var(--aether-turn-anomaly-ink);
+  background: color-mix(in srgb, var(--aether-turn-anomaly-ink) 12%, transparent);
+}
+[data-aether-ui='turn-anomaly-cache-dropped'] {
+  --aether-turn-anomaly-ink: light-dark(#86571c, #e1b36d);
+}
+[data-aether-ui='turn-anomaly-compacted'] {
+  --aether-turn-anomaly-ink: light-dark(#74569e, #b6a0de);
+}
 .aether-ui[data-aether-ui='turn-timing'] {
   color: var(--aether-ui-muted, GrayText);
   font: 11px/1.45 system-ui, sans-serif; font-weight: 400;
@@ -895,9 +907,59 @@ export function createTelemetryUi(
     const node = element('div');
     node.className = 'aether-ui';
     node.setAttribute('data-aether-ui', 'turn-metrics');
-    if (stepIndex !== null) node.setAttribute('tabindex', '0');
     const label = element('span');
-    const tooltip = attachTooltip(doc, node, { text: '', placement: 'top' });
+    label.setAttribute('data-aether-ui', 'turn-metrics-label');
+    if (stepIndex !== null) label.setAttribute('tabindex', '0');
+    let activeTooltip: ReturnType<typeof attachTooltip> | undefined;
+    let tooltipText = '';
+    const tooltip = attachFooterTooltip(label, tooltipText);
+    const badges = new Map<
+      string,
+      {
+        badge: HTMLElement;
+        tooltip: ReturnType<typeof attachTooltip>;
+        text: string;
+      }
+    >();
+
+    function attachFooterTooltip(target: HTMLElement, text: string) {
+      const tip = attachTooltip(doc, target, { text, placement: 'top' });
+      const events = new AbortController();
+      // Hover can move to a sibling while the previous trigger retains keyboard focus.
+      const activate = () => {
+        if (activeTooltip !== tip) activeTooltip?.hide();
+        activeTooltip = tip;
+      };
+      target.addEventListener('mouseenter', activate, { signal: events.signal });
+      target.addEventListener('focus', activate, { signal: events.signal });
+      return {
+        ...tip,
+        destroy() {
+          events.abort();
+          if (activeTooltip === tip) activeTooltip = undefined;
+          tip.destroy();
+        },
+      };
+    }
+
+    function syncBadge(id: string, label: string, text?: string) {
+      const current = badges.get(id);
+      if (!text) {
+        current?.tooltip.destroy();
+        current?.badge.remove();
+        badges.delete(id);
+      } else if (!current) {
+        const badge = element('span', label);
+        badge.className = 'aether-turn-anomaly';
+        badge.setAttribute('data-aether-ui', 'turn-anomaly-' + id);
+        badge.tabIndex = 0;
+        node.append(badge);
+        badges.set(id, { badge, tooltip: attachFooterTooltip(badge, text), text });
+      } else if (current.text !== text) {
+        current.text = text;
+        current.tooltip.update({ text });
+      }
+    }
     node.append(label);
     return {
       node,
@@ -905,13 +967,39 @@ export function createTelemetryUi(
       setLabel(value: string) {
         if (label.textContent !== value) label.textContent = value;
       },
-      update(title: string) {
-        if (node.title !== title) {
-          node.title = title;
-          tooltip.update({ text: title });
+      update(text: string) {
+        if (tooltipText !== text) {
+          tooltipText = text;
+          tooltip.update({ text });
         }
       },
+      updateAnomalies(turn?: TurnMetrics) {
+        const { prevCacheHitRate, gapMs, prevContextTokens, afterContextTokens, manualCompaction } =
+          turn?.anomalyDetail ?? {};
+        const compactionLabel =
+          manualCompaction === true ? '手动触发上下文压缩' : '本轮触发上下文压缩';
+        const seconds = Math.floor((gapMs ?? 0) / 1000);
+        syncBadge(
+          'cache-dropped',
+          '掉缓存',
+          turn?.cacheDropped
+            ? prevCacheHitRate !== undefined && gapMs !== undefined
+              ? `短间隔掉缓存：距上轮 ${Math.floor(seconds / 60)}m${seconds % 60}s，缓存命中率 ${formatPercent(prevCacheHitRate)} → ${formatPercent(turn.cacheHitRate)}`
+              : '短间隔掉缓存'
+            : undefined,
+        );
+        syncBadge(
+          'compacted',
+          '已压缩',
+          turn?.compacted
+            ? prevContextTokens !== undefined && afterContextTokens !== undefined
+              ? `${compactionLabel}：${formatTokens(prevContextTokens, 'compact')} → ${formatTokens(afterContextTokens, 'compact')} Token`
+              : compactionLabel
+            : undefined,
+        );
+      },
       remove() {
+        for (const id of badges.keys()) syncBadge(id, '');
         tooltip.destroy();
         node.remove();
       },
@@ -1155,10 +1243,12 @@ export function createTelemetryUi(
         return summary({ ...turn, durationMs }, flags);
       }
       const label = getLabel();
-      if (!label) continue;
+      const showAnomalies = flags.showTurnAnomalyBadges && (turn.compacted || turn.cacheDropped);
+      if (!label && !showAnomalies) continue;
       activeFooters.add(anchor);
       const current = mountFooter(anchor, turn.stepIndex);
       current.setLabel(label);
+      current.updateAnomalies(showAnomalies ? turn : undefined);
       current.update(
         [
           `新输入 ${formatTokens(turn.inputTokens, unit)}`,

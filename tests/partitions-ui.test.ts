@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBridge } from '../src/injected/bridge.ts';
+import { collectUiDiagnostics } from '../src/injected/file-context-menu.ts';
 import type { RendererState } from '../src/injected/index.ts';
-import { createPartitionsUi } from '../src/injected/partitions-ui.ts';
+import { createPartitionsUi, getPartitionsDiagnostics } from '../src/injected/partitions-ui.ts';
 import {
   findSidebarProjectContainer,
   findSidebarProjectItems,
+  findSidebarVirtualizer,
   getSidebarProjectKeys,
   sidebarProjectAttributes,
+  type SidebarVirtualizer,
+  type SidebarVirtualizerOptions,
 } from '../src/injected/selectors.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { BINDING, decodeRequest, type RpcRequest } from '../src/shared/protocol.ts';
@@ -153,6 +157,7 @@ function fixture() {
         bridge,
         listFonts: async () => [],
         refreshAssets: async () => {},
+        getModuleHealth: () => [],
         refreshQuota: async () => EMPTY_QUOTA,
       });
     },
@@ -389,11 +394,11 @@ test('styles grouped headers, projects and conversations as three levels within 
   );
   assert.match(
     css,
-    /:where\([^\n]*sidebar[^\n]*\) :is\([^\n]*project-header-container[^\n]*\):not\(\[data-aether-partition-pos\]\) \{[^}]*background-color: transparent !important;/,
+    /:where\(\[data-aether-partition-ordinary\], \[data-aether-partition-flow\]\) :is\([^\n]*project-header-container[^\n]*\):not\(\[data-aether-partition-pos\]\) \{[^}]*background-color: transparent !important;/,
   );
   assert.match(
     css,
-    /:where\([^\n]*sidebar[^\n]*\) :is\([^\n]*conversation-row-sidebar[^\n]*\)[^{]*\{[^}]*font-size: 12px !important;/,
+    /:where\(\[data-aether-partition-ordinary\], \[data-aether-partition-flow\]\) :is\([^\n]*conversation-row-sidebar[^\n]*\)[^{]*\{[^}]*font-size: 12px !important;/,
   );
   assert.match(
     css,
@@ -406,6 +411,18 @@ test('styles grouped headers, projects and conversations as three levels within 
   assert.match(
     css,
     /:is\([^\n]*conversation-row-sidebar[^\n]*\) \{[^}]*margin-inline-start: 16px; max-inline-size: calc\(100% - 16px\);/,
+  );
+  assert.match(
+    css,
+    /\.truncate\):not\(:where\(:is\(\[data-aether-sidebar-more\][^\n]*\) \*\)\) \{\s*font-size: 13px !important;/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-partition-pos\] :is\(\[data-aether-sidebar-more\][^\n]*\{\s*margin-inline-start: 16px;/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-partition-pos\]:is\(\[data-aether-sidebar-more\][^\n]*\{\s*padding-inline-start: 16px;/,
   );
   assert.match(
     css,
@@ -869,13 +886,20 @@ test('detects Antigravity 2.x sidebar project links by query and path UUIDs', ()
   assert.equal(findSidebarProjectContainer(document), aside);
 });
 
-function virtualFixture() {
+const flowAttribute = 'data-aether-partition-flow';
+const flowItemAttribute = 'data-aether-flow-item';
+
+function virtualFixture({
+  count = 8,
+  viewportRows = count,
+  attachFiber = true,
+  sparse = false,
+}: { count?: number; viewportRows?: number; attachFiber?: boolean; sparse?: boolean } = {}) {
   const f = fixture();
   const { doc, list } = f;
   list.replaceChildren();
   list.removeAttribute('data-testid');
   list.className = 'w-full relative';
-  list.style.height = '1044px';
   const nav = doc.createElement('div');
   nav.setAttribute('data-testid', 'sidebar-navigation-items');
   for (const label of ['新建对话', '自动化']) {
@@ -891,7 +915,8 @@ function virtualFixture() {
   sidebar.append(list);
   doc.body.append(sidebar);
 
-  function row(index: number, offset: number) {
+  const rowHeight = 25;
+  function row(index: number, offset = index * rowHeight) {
     const node = doc.createElement('div');
     node.setAttribute('data-index', String(index));
     node.style.position = 'absolute';
@@ -921,16 +946,27 @@ function virtualFixture() {
     label.textContent = name;
     const actions = doc.createElement('div');
     actions.setAttribute('data-testid', 'project-header-actions');
-    actions.textContent = '项目操作';
-    container.append(label, actions);
+    const menu = doc.createElement('button');
+    menu.textContent = '⋮';
+    const add = doc.createElement('button');
+    add.textContent = '+';
+    actions.append(menu, add);
+    const icon = doc.createElement('span');
+    icon.setAttribute('data-testid', 'project-folder-icon');
+    container.append(icon, label, actions);
     item.append(container);
-    return { item, container, label, id };
+    return { item, container, label, id, icon, menu, add };
   }
   function conversation(index: number, offset: number, projectId?: string) {
     const item = row(index, offset);
     const content = doc.createElement('div');
     content.setAttribute('data-testid', 'conversation-row-sidebar');
     if (projectId) content.setAttribute('data-project-id', projectId);
+    const time = doc.createElement('time');
+    time.textContent = '刚刚';
+    const status = doc.createElement('span');
+    status.setAttribute('data-testid', 'conversation-status-icon');
+    content.append(time, status);
     item.append(content);
     return item;
   }
@@ -940,18 +976,128 @@ function virtualFixture() {
   heading.style.transform = '';
   const aether = project(1, 24, '0243bf8e-dbae-4884-b4ed-30b5ee7a71b6', 'agy-aether');
   const aetherChat = conversation(2, 61, aether.id);
-  const market = project(3, 96, 'ec6376eb-2348-4694-a8f4-82ec848f9501', 'triminfo-market');
+  const marketIndex = count - (sparse ? 6 : 5);
+  for (let index = sparse ? 4 : 3; index < marketIndex; index++) row(index);
+  const market = project(
+    marketIndex,
+    marketIndex * rowHeight,
+    'ec6376eb-2348-4694-a8f4-82ec848f9501',
+    'triminfo-market',
+  );
   market.item.setAttribute('draggable', 'false');
   market.item.style.setProperty('order', '23', 'important');
-  const marketChat = conversation(4, 133, market.id);
-  const showLess = row(5, 160);
+  const marketChat = conversation(marketIndex + 1, (marketIndex + 1) * rowHeight, market.id);
+  const showLess = row(marketIndex + 2);
   const less = doc.createElement('button');
   less.textContent = '收起';
   showLess.append(less);
-  const spacer = row(6, 185);
+  const spacerIndex = marketIndex + (sparse ? 3 : 2);
+  const spacer = row(spacerIndex);
   spacer.removeAttribute('data-index');
-  const standalone = section(29, 954, 'standalone', '对话');
-  const standaloneChat = conversation(30, 983);
+  const standalone = section(count - 2, (count - 2) * rowHeight, 'standalone', '对话');
+  const standaloneChat = conversation(count - 1, (count - 1) * rowHeight);
+  const native = [...list.children];
+  const viewportHeight = viewportRows * rowHeight;
+  let scrollTop = 0;
+  let notifications = 0;
+  const hostExtractor: NonNullable<SidebarVirtualizerOptions['rangeExtractor']> = (range) => {
+    const first = Math.max(0, range.startIndex - range.overscan);
+    const last = Math.min(range.count - 1, range.endIndex + range.overscan);
+    return Array.from({ length: last - first + 1 }, (_, offset) => first + offset);
+  };
+  const hostOptions: SidebarVirtualizerOptions = {
+    count,
+    overscan: 2,
+    rangeExtractor: hostExtractor,
+    onChange() {
+      notifications++;
+    },
+  };
+  const virtualizer = {
+    scrollElement: sidebar,
+    options: hostOptions,
+    setOptions(options: SidebarVirtualizerOptions) {
+      this.options = options;
+    },
+    getVirtualItems() {
+      const { count, overscan = 0, rangeExtractor = hostExtractor } = this.options;
+      const startIndex = Math.min(count - 1, Math.floor(scrollTop / rowHeight));
+      const endIndex = Math.min(count - 1, startIndex + viewportRows - 1);
+      return rangeExtractor({ count, overscan, startIndex, endIndex });
+    },
+    getTotalSize() {
+      return this.options.count * rowHeight;
+    },
+    resizeItem(this: SidebarVirtualizer, delta: number) {
+      const shouldAdjust =
+        this.shouldAdjustScrollPositionOnItemSizeChange ??
+        this.options.shouldAdjustScrollPositionOnItemSizeChange;
+      if (shouldAdjust?.(undefined, delta, this) ?? true) scrollTop += delta;
+    },
+  };
+  const unrelated = { ...virtualizer, scrollElement: nav };
+  if (attachFiber) {
+    Object.assign(list, {
+      __reactFiber$test: {
+        memoizedProps: { virtualizer: unrelated },
+        return: {
+          memoizedState: {
+            memoizedState: 'another hook',
+            next: { memoizedState: { current: virtualizer } },
+          },
+        },
+      },
+    });
+  }
+
+  // The stub has no layout engine. Model the host spacer and the normal-flow content separately.
+  function contentHeight() {
+    return list.hasAttribute(flowAttribute)
+      ? Math.max(
+          viewportHeight,
+          Number.parseFloat(list.style.getPropertyValue('min-block-size')) || 0,
+          list.children.filter((row) => !row.hasAttribute('data-aether-partition-hidden')).length *
+            rowHeight,
+        )
+      : Number.parseInt(list.style.height, 10);
+  }
+
+  function commit() {
+    const height = `${virtualizer.getTotalSize()}px`;
+    if (list.style.height !== height) {
+      list.style.height = height;
+      f.mutation({ type: 'attributes', target: list, attributeName: 'style' });
+    }
+    const indices = new Set(virtualizer.getVirtualItems());
+    const addedNodes: typeof native = [];
+    const removedNodes: typeof native = [];
+    let next: (typeof native)[number] | null = null;
+    for (const row of native.slice().reverse()) {
+      const index = row === spacer ? spacerIndex : Number(row.getAttribute('data-index'));
+      if (indices.has(index)) {
+        if (row.parentNode !== list) {
+          list.insertBefore(row, next);
+          addedNodes.push(row);
+        }
+        next = row;
+      } else if (row.parentNode === list) {
+        row.remove();
+        removedNodes.push(row);
+      }
+    }
+    if (addedNodes.length || removedNodes.length)
+      f.mutation({ type: 'childList', target: list, addedNodes, removedNodes });
+    f.deliver();
+    scrollTop = Math.min(scrollTop, Math.max(0, contentHeight() - viewportHeight));
+  }
+
+  function scrollTo(offset: number) {
+    scrollTop = Math.min(offset, Math.max(0, contentHeight() - viewportHeight));
+    virtualizer.setOptions({ ...hostOptions });
+    commit();
+  }
+
+  commit();
   f.state.partitions = { ...start, projectToPartition: { 'triminfo-market': 'alpha' } };
   return {
     ...f,
@@ -966,7 +1112,20 @@ function virtualFixture() {
     spacer,
     standalone,
     standaloneChat,
-    conversation,
+    native,
+    virtualizer,
+    unrelated,
+    hostOptions,
+    commit,
+    scrollTo,
+    contentHeight,
+    viewportHeight,
+    get scrollTop() {
+      return scrollTop;
+    },
+    get notifications() {
+      return notifications;
+    },
   };
 }
 
@@ -1084,7 +1243,7 @@ test('groups Antigravity virtual project blocks through the menu, context menu a
     original,
   );
   assert.equal(f.list.getAttribute('data-aether-partition-flow'), null);
-  assert.equal(f.list.style.height, '1044px');
+  assert.equal(f.list.style.height, '200px');
   assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
 });
 
@@ -1167,16 +1326,14 @@ test('resyncs virtual rows by data-index and restores detached, recycled and dis
   const [observer] = f.observers;
   assert.ok(observer);
   assert.equal(observer.pending.length, 0);
-  // The host appends a row physically after standalone, but its virtual index places it in Market.
-  const newChat = f.conversation(7, 210, f.market.id);
+  // React can recycle positions without changing the physical child order.
+  f.marketChat.setAttribute('data-index', '7');
+  f.standaloneChat.setAttribute('data-index', '4');
   f.deliver();
-  assert.equal(newChat.style.order, '15');
-  assert.equal(newChat.getAttribute('data-aether-partition-member'), '');
-
-  newChat.setAttribute('data-index', '31');
-  f.deliver();
-  assert.equal(newChat.style.order, '30012');
-  assert.equal(newChat.getAttribute('data-aether-partition-member'), null);
+  assert.equal(f.standaloneChat.style.order, '12');
+  assert.equal(f.standaloneChat.getAttribute('data-aether-partition-member'), '');
+  assert.equal(f.marketChat.style.order, '30011');
+  assert.equal(f.marketChat.getAttribute('data-aether-partition-member'), null);
   assert.equal(observer.pending.length, 0);
   const toggle = f.header('alpha').querySelector('button');
   assert.ok(toggle);
@@ -1190,12 +1347,13 @@ test('resyncs virtual rows by data-index and restores detached, recycled and dis
   f.mutation({ type: 'childList', target: f.list, removedNodes: [f.market.item] });
   f.deliver();
   assert.equal(f.toolbar(), toolbar);
+  assert.equal(f.list.hasAttribute(flowAttribute), true);
   assert.equal(f.market.item.style.order, '23');
   assert.equal(f.market.item.style.getPropertyPriority('order'), 'important');
   assert.equal(f.market.item.getAttribute('draggable'), 'false');
   assert.equal(f.market.item.getAttribute('data-aether-flow-item'), null);
   assert.equal(f.market.item.getAttribute('data-aether-partition-member'), null);
-  assert.equal(f.marketChat.style.order, '20012');
+  assert.equal(f.marketChat.style.order, '30011');
   const native = f.list.childNodes.filter((node) => !node.getAttribute('data-aether-ui'));
   f.ui.update({
     ...f.state,
@@ -1213,3 +1371,354 @@ test('resyncs virtual rows by data-index and restores detached, recycled and dis
   }
   assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
 });
+
+test('starts flow before the host commits the expanded range even when some slots have no indexed DOM row', (t) => {
+  const f = virtualFixture({ count: 40, viewportRows: 4, sparse: true });
+  t.after(f.close);
+  const { list, sidebar, virtualizer, unrelated, native } = f;
+  const { setOptions } = virtualizer;
+  const initial = list.children.slice();
+  const nativeAttributes = native.map((row) => ({
+    attributes: [...row.attributes],
+    style: { ...row.style },
+  }));
+  const visibleNative = () => list.children.filter((row) => !row.hasAttribute('data-aether-ui'));
+  const indices = Array.from({ length: 40 }, (_, index) => index);
+  assert.deepEqual(virtualizer.getVirtualItems(), indices.slice(0, 6));
+  assert.equal(f.market.item.isConnected, false);
+  assert.equal(
+    findSidebarVirtualizer(list as unknown as Element, sidebar as unknown as Element),
+    virtualizer,
+  );
+
+  f.mount({ attach: false });
+  assert.notEqual(virtualizer.setOptions, setOptions);
+  assert.equal(unrelated.setOptions, setOptions);
+  assert.equal(unrelated.options, f.hostOptions);
+  assert.equal(f.notifications, 1);
+  assert.deepEqual(virtualizer.getVirtualItems(), indices);
+  assert.deepEqual(visibleNative(), initial);
+  assert.equal(list.hasAttribute(flowAttribute), true);
+  assert.equal(f.header('alpha').parentElement, list);
+  assert.equal(f.market.item.isConnected, false);
+
+  f.commit();
+  assert.equal(list.querySelectorAll('[data-index]').length, 38);
+  assert.equal(visibleNative().length, 39);
+  assert.equal(list.style.getPropertyValue('min-block-size'), '');
+  const css = f.doc.querySelector("[data-aether-ui='partition-styles']")?.textContent ?? '';
+  assert.match(css, /\[data-aether-partition-flow\] \{[^}]*height: auto !important/);
+  assert.match(css, /\[data-aether-flow-item\] \{[^}]*transform: none !important/);
+  assert.equal(list.hasAttribute(flowAttribute), true);
+  assert.deepEqual(sidebar.children, [list]);
+  assert.equal(f.toolbar().parentElement, list);
+  assert.equal(f.header('alpha').parentElement, list);
+  assert.equal(
+    f.doc.querySelector(
+      "[data-aether-ui='partition-virtual-groups'], [data-aether-ui='partition-mirror-row']",
+    ),
+    null,
+  );
+  assert.doesNotMatch(
+    css,
+    /partition-(?:virtual-groups|mirror-row|scroll-host|scroll-pane|grouped-source|shift)/,
+  );
+  assert.deepEqual(visibleNative(), native);
+  const sorted = list.children
+    .slice()
+    .sort((a, b) => Number(a.style.order) - Number(b.style.order));
+  const groupStart = sorted.indexOf(f.header('alpha'));
+  assert.deepEqual(sorted.slice(groupStart + 1, groupStart + 3), [f.market.item, f.marketChat]);
+  assert.ok(sorted.indexOf(f.marketChat) < sorted.indexOf(f.heading));
+  assert.ok(sorted.indexOf(f.aether.item) > sorted.indexOf(f.heading));
+  assert.deepEqual(f.market.container.querySelectorAll('button'), [
+    f.market.label,
+    f.market.menu,
+    f.market.add,
+  ]);
+  assert.equal(f.market.item.contains(f.market.icon), true);
+  assert.equal(f.marketChat.querySelector('time')?.textContent, '刚刚');
+  assert.ok(f.marketChat.querySelector("[data-testid='conversation-status-icon']"));
+
+  const height = f.contentHeight();
+  const bottom = height - f.viewportHeight;
+  for (const offset of [0, Math.floor(bottom / 2), bottom, 0]) {
+    f.scrollTo(offset);
+    assert.equal(f.scrollTop, offset);
+    assert.equal(f.contentHeight(), height);
+    assert.deepEqual(visibleNative(), native);
+    assert.deepEqual(virtualizer.getVirtualItems(), indices);
+    assert.equal(virtualizer.options.overscan, 40);
+  }
+
+  // Honor the latest host options when React replaces the original extractor.
+  const replacement = (
+    range: Parameters<NonNullable<SidebarVirtualizerOptions['rangeExtractor']>>[0],
+  ) => f.hostOptions.rangeExtractor?.(range) ?? [];
+  virtualizer.setOptions({ ...f.hostOptions, overscan: 3, rangeExtractor: replacement });
+  virtualizer.setOptions({ ...virtualizer.options, overscan: 3 });
+  assert.deepEqual(virtualizer.getVirtualItems(), indices);
+  f.ui.unmount();
+  assert.equal(virtualizer.setOptions, setOptions);
+  assert.equal(virtualizer.options.overscan, 3);
+  assert.equal(virtualizer.options.rangeExtractor, replacement);
+  assert.equal(f.notifications, 2);
+  assert.equal(list.hasAttribute(flowAttribute), false);
+  assert.deepEqual(
+    native.map((row) => ({ attributes: [...row.attributes], style: row.style })),
+    nativeAttributes,
+  );
+  f.commit();
+  assert.deepEqual(virtualizer.getVirtualItems(), indices.slice(0, 7));
+  assert.deepEqual(visibleNative(), native.slice(0, 6));
+  assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
+});
+
+test('keeps groups visible and preserves the scroll height when the Fiber virtualizer is missing', (t) => {
+  const f = virtualFixture({ count: 40, viewportRows: 4, attachFiber: false });
+  t.after(f.close);
+  const { list, virtualizer } = f;
+  const { setOptions } = virtualizer;
+  list.style.setProperty('min-block-size', '250px');
+  assert.ok(f.state.partitions);
+  f.state.partitions.projectToPartition = { 'agy-aether': 'alpha' };
+  f.mount({ attach: false });
+  assert.equal(virtualizer.setOptions, setOptions);
+  assert.equal(list.hasAttribute(flowAttribute), true);
+  const group = f.header('alpha');
+  assert.equal(group.parentElement, list);
+  assert.equal(f.aether.item.getAttribute('data-aether-partition-member'), '');
+  assert.equal(list.style.getPropertyValue('min-block-size'), '1000px');
+  assert.deepEqual(getPartitionsDiagnostics(f.document), {
+    hasContainer: true,
+    isVirtualized: true,
+    listChildCount: list.children.length,
+    indexedChildCount: 6,
+    flowActive: true,
+    virtualizerFound: false,
+    virtualizerCount: null,
+    virtualizerItems: null,
+    expansionActive: false,
+    minBlockSizeProtected: true,
+    maxHooksSeen: 0,
+  });
+  const bottom = f.contentHeight() - f.viewportHeight;
+  f.scrollTo(bottom);
+  assert.equal(f.scrollTop, bottom);
+  assert.equal(list.querySelector('[data-index]')?.getAttribute('data-index'), '34');
+  assert.equal(f.header('alpha'), group);
+  assert.equal(list.style.getPropertyValue('min-block-size'), '1000px');
+  f.scrollTo(0);
+  assert.equal(f.aether.item.getAttribute('data-aether-partition-member'), '');
+  f.ui.unmount();
+  assert.equal(list.hasAttribute(flowAttribute), false);
+  assert.equal(list.querySelector(`[${flowItemAttribute}]`), null);
+  assert.equal(list.style.getPropertyValue('min-block-size'), '250px');
+  assert.equal(list.style.height, '1000px');
+  assert.equal(f.doc.querySelector("[data-aether-ui='partition-toolbar']"), null);
+});
+
+test('keeps groups and host height when a virtual list starts or becomes oversized', (t) => {
+  const oversized = virtualFixture({ count: 601, viewportRows: 4 });
+  t.after(oversized.close);
+  const oversizedSetOptions = oversized.virtualizer.setOptions;
+  oversized.mount({ attach: false });
+  assert.equal(oversized.virtualizer.setOptions, oversizedSetOptions);
+  assert.equal(oversized.list.querySelectorAll('[data-index]').length, 6);
+  assert.equal(oversized.list.hasAttribute(flowAttribute), true);
+  assert.equal(oversized.list.style.getPropertyValue('min-block-size'), '15025px');
+  assert.equal(oversized.header('alpha').parentElement, oversized.list);
+
+  const f = virtualFixture({ count: 40, viewportRows: 4 });
+  t.after(f.close);
+  const { virtualizer, hostOptions, list } = f;
+  const { setOptions } = virtualizer;
+  const shouldAdjust = () => true;
+  Object.assign(virtualizer, { shouldAdjustScrollPositionOnItemSizeChange: shouldAdjust });
+  f.mount({ attach: false });
+  f.commit();
+  assert.equal(list.hasAttribute(flowAttribute), true);
+  const group = f.header('alpha');
+  virtualizer.setOptions({ ...virtualizer.options, count: 601, overscan: 2 });
+  assert.equal(virtualizer.setOptions, setOptions);
+  assert.equal(
+    Object.getOwnPropertyDescriptor(virtualizer, 'shouldAdjustScrollPositionOnItemSizeChange')
+      ?.value,
+    shouldAdjust,
+  );
+  assert.equal(virtualizer.options.overscan, 2);
+  assert.equal(virtualizer.options.rangeExtractor, hostOptions.rangeExtractor);
+  assert.equal(list.hasAttribute(flowAttribute), true);
+  f.commit();
+  assert.equal(list.querySelectorAll('[data-index]').length, 6);
+  assert.equal(f.contentHeight(), 601 * 25);
+  assert.equal(f.header('alpha'), group);
+
+  virtualizer.setOptions(hostOptions);
+  f.commit();
+  assert.notEqual(virtualizer.setOptions, setOptions);
+  f.commit();
+  assert.equal(list.hasAttribute(flowAttribute), true);
+  assert.equal(list.style.getPropertyValue('min-block-size'), '');
+  f.ui.update({
+    ...f.state,
+    config: {
+      ...DEFAULT_CONFIG,
+      workflow: { ...DEFAULT_CONFIG.workflow, projectPartitions: false },
+    },
+  });
+  assert.equal(virtualizer.setOptions, setOptions);
+  assert.equal(virtualizer.options.overscan, 2);
+  assert.equal(virtualizer.options.rangeExtractor, hostOptions.rangeExtractor);
+  assert.equal(list.hasAttribute(flowAttribute), false);
+  assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
+});
+
+for (const hookShape of ['useMemo tuple', 'custom hook object'] as const) {
+  test(`finds the sidebar virtualizer in a parent Fiber's ${hookShape}`, (t) => {
+    const f = virtualFixture({ count: 40, viewportRows: 4, attachFiber: false });
+    t.after(f.close);
+    const { doc, list, sidebar, virtualizer, unrelated } = f;
+    const { setOptions } = virtualizer;
+    const parent = doc.createElement('div');
+    sidebar.append(parent);
+    parent.append(list);
+    const memoizedState =
+      hookShape === 'useMemo tuple' ? [virtualizer, []] : { sidebarWindow: virtualizer };
+    Object.assign(parent, {
+      __reactFiber$test: {
+        memoizedProps: { virtualizer: unrelated },
+        memoizedState: { memoizedState: null, next: { memoizedState } },
+      },
+    });
+
+    f.mount({ attach: false });
+    assert.notEqual(virtualizer.setOptions, setOptions);
+    assert.equal(unrelated.setOptions, setOptions);
+    assert.equal(virtualizer.getVirtualItems().length, 40);
+    assert.equal(list.hasAttribute(flowAttribute), true);
+    assert.equal(list.style.getPropertyValue('min-block-size'), '');
+    f.ui.unmount();
+    assert.equal(virtualizer.setOptions, setOptions);
+  });
+}
+
+test('expands the virtualizer at Hook 65 via getScrollElement and reports only structural counts', (t) => {
+  const f = virtualFixture({ count: 40, viewportRows: 4, sparse: true, attachFiber: false });
+  t.after(f.close);
+  const { list, virtualizer, unrelated, document } = f;
+  const { setOptions } = virtualizer;
+  const scrollElement = { contains: (node: unknown) => node === list } as unknown as Element;
+  unrelated.options = { ...f.hostOptions };
+  f.hostOptions.getScrollElement = () => scrollElement;
+  Object.assign(virtualizer, { scrollElement: null });
+  let hook: unknown = { memoizedState: virtualizer };
+  for (let index = 1; index < 65; index++) {
+    hook = { memoizedState: null, next: hook };
+  }
+  let fiber: unknown = { memoizedState: hook };
+  for (let depth = 0; depth < 60; depth++) fiber = { return: fiber };
+  Object.assign(list, { __reactFiber$test: { memoizedProps: { unrelated }, return: fiber } });
+  f.market.container.setAttribute('title', '/private/host/project');
+  f.marketChat.setAttribute('aria-label', 'Private conversation title');
+  f.doc.body.setAttribute('data-private-input', 'Private user input');
+
+  f.mount({ attach: false });
+  f.commit();
+  assert.notEqual(virtualizer.setOptions, setOptions);
+  assert.equal(unrelated.setOptions, setOptions);
+  const diagnostics = getPartitionsDiagnostics(document);
+  assert.deepEqual(diagnostics, {
+    hasContainer: true,
+    isVirtualized: true,
+    listChildCount: 43,
+    indexedChildCount: 38,
+    flowActive: true,
+    virtualizerFound: true,
+    virtualizerCount: 40,
+    virtualizerItems: 40,
+    expansionActive: true,
+    minBlockSizeProtected: false,
+    maxHooksSeen: 65,
+  });
+  assert.deepEqual(collectUiDiagnostics(document, f.state.config).sidebarPartitions, diagnostics);
+  assert.doesNotMatch(
+    JSON.stringify(diagnostics),
+    /triminfo-market|Private conversation title|\/private\/host\/project|Private user input/,
+  );
+  f.ui.unmount();
+  assert.equal(getPartitionsDiagnostics(document).expansionActive, false);
+});
+
+test('finds the virtualizer in a descendant sibling Fiber even when another scroll resolver throws', (t) => {
+  const f = virtualFixture({ count: 40, viewportRows: 4, attachFiber: false });
+  t.after(f.close);
+  const { sidebar, virtualizer, unrelated } = f;
+  const { setOptions } = virtualizer;
+  Object.assign(unrelated, {
+    scrollElement: null,
+    options: {
+      count: 40,
+      getScrollElement() {
+        throw new Error('unavailable scroll ref');
+      },
+    },
+  });
+  Object.assign(sidebar, {
+    __reactFiber$test: {
+      memoizedProps: { unrelated },
+      child: { child: { sibling: { memoizedState: { memoizedState: virtualizer } } } },
+    },
+  });
+  f.mount({ attach: false });
+  assert.notEqual(virtualizer.setOptions, setOptions);
+  assert.equal(unrelated.setOptions, setOptions);
+  assert.equal(virtualizer.getVirtualItems().length, 40);
+});
+
+for (const source of ['instance', 'prototype', 'options', 'absent'] as const) {
+  test(`ignores row resize scroll compensation during expansion and restores the ${source} callback`, (t) => {
+    const f = virtualFixture({ count: 40, viewportRows: 4 });
+    t.after(f.close);
+    const { virtualizer } = f;
+    const key = 'shouldAdjustScrollPositionOnItemSizeChange';
+    const nativeAdjustment = () => true;
+    if (source === 'instance') {
+      Object.defineProperty(virtualizer, key, { value: nativeAdjustment, writable: true });
+    } else if (source === 'prototype') {
+      Object.setPrototypeOf(virtualizer, { [key]: nativeAdjustment });
+    } else if (source === 'options') {
+      f.hostOptions[key] = nativeAdjustment;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(virtualizer, key);
+    f.mount({ attach: false });
+    f.commit();
+    const bottom = f.contentHeight() - f.viewportHeight;
+    f.scrollTo(bottom);
+    const instance: SidebarVirtualizer = virtualizer;
+    instance[key] = nativeAdjustment;
+    instance.setOptions({ ...instance.options, overscan: 2 });
+    assert.equal(instance[key]?.(undefined, -25, instance), false);
+    if (source === 'options') {
+      assert.equal(instance.options[key]?.(undefined, -25, instance), false);
+    }
+    virtualizer.resizeItem(-25);
+    f.commit();
+    assert.equal(f.scrollTop, bottom);
+    assert.deepEqual(
+      virtualizer.getVirtualItems(),
+      Array.from({ length: 40 }, (_, index) => index),
+    );
+
+    f.ui.unmount();
+    assert.deepEqual(Object.getOwnPropertyDescriptor(virtualizer, key), descriptor);
+    assert.equal(
+      instance[key],
+      source === 'instance' || source === 'prototype' ? nativeAdjustment : undefined,
+    );
+    assert.equal(instance.options[key], source === 'options' ? nativeAdjustment : undefined);
+    assert.equal(Object.hasOwn(instance.options, key), source === 'options');
+    virtualizer.resizeItem(-25);
+    assert.equal(f.scrollTop, bottom - 25);
+  });
+}

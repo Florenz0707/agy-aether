@@ -1,7 +1,11 @@
 import { isModelStatusBadge, normalizeEffort, type NativeOption } from '../shared/model-picker.ts';
 
 import type { ActivityPhase } from '../shared/effects.ts';
-import { isRecord } from '../shared/protocol.ts';
+import {
+  normalizeConversationMessageText,
+  type ConversationSearchHit,
+} from '../shared/conversation-search.ts';
+import { isRecord, type MentionSuggestion } from '../shared/protocol.ts';
 import { isConversationId, isSafePartitionKey } from '../shared/telemetry.ts';
 
 export const chat = {
@@ -21,6 +25,25 @@ export const chat = {
   toolGroup: "[data-testid='tool-group-collapsible']",
   systemToolbar: "[data-testid='cascade-system-message-toolbar']",
 };
+
+export const readingProtected = '.xterm, .monaco-editor, [data-aether-ui]';
+export const readingResponse = `${chat.response}, ${chat.markdown}, [data-testid='planner-response-text'], .post-body, .post-md`;
+export const readingCodeContainer = "pre, [data-testid*='code-block' i], .code-block, .shiki";
+export const readingDiffContainer =
+  "[data-testid*='diff' i], .diff-view, .diff-table, [data-diff-view]";
+export const readingDiffAdded =
+  ".diff-added, .diff-line-add, .addition, [data-line-type='add' i], [data-line-type='added' i], [data-line-type='addition' i], [data-diff-line='add' i], [data-diff-line='added' i], [data-diff-line='addition' i]";
+export const readingDiffRemoved =
+  ".diff-removed, .diff-line-del, .deletion, [data-line-type='del' i], [data-line-type='delete' i], [data-line-type='removed' i], [data-line-type='deletion' i], [data-diff-line='del' i], [data-diff-line='removed' i], [data-diff-line='deletion' i]";
+export const readingDiffContext =
+  ".diff-context, .diff-line-context, .context-line, [data-line-type='context' i], [data-line-type='unchanged' i], [data-line-type='normal' i], [data-diff-line='context' i], [data-diff-line='unchanged' i]";
+export const readingDiffRow = `tr, [role='row'], [data-diff-line], [data-line-type], [data-testid*='diff-line' i], .diff-line, .diff-row, ${readingDiffAdded}, ${readingDiffRemoved}, ${readingDiffContext}`;
+export const readingDiffHeader =
+  "thead, [role='columnheader'], [data-hunk-header], .diff-header, .diff-hunk-header, .hunk-header, [data-testid*='header' i], [data-line-type='hunk' i], [data-line-type='header' i], [data-diff-line='hunk' i], [data-diff-line='header' i]";
+export const readingDiffLineNumber =
+  ".line-number, .line-num, .diff-line-num, .diff-line-number, [data-line-number], [data-testid*='line-number' i]";
+export const readingEditingBubble = '[data-aether-editing-bubble]';
+export const readingInlineEditor = "[data-aether-ui='edit-inline']";
 
 export const responseControlSelector = 'button, [role="button"]';
 export const responseToolbarSelector = [
@@ -550,15 +573,24 @@ export function findTitlebarActions(
   return null;
 }
 
-const composerTelemetry = [
-  "[data-testid='composer-telemetry-anchor']",
+const composerToolbars = [
   "[data-testid='agent-input-toolbar']",
   "[data-testid='composer-toolbar']",
 ];
+const composerTelemetry = ["[data-testid='composer-telemetry-anchor']", ...composerToolbars];
 const composerCard = '.surface-composer-card';
 const modelSelectorTrigger = "[data-testid='model-selector-trigger']";
 const conversationAttributes = ['data-conversation-id', 'data-cascade-id', 'data-trajectory-id'];
 const conversationIdSelector = conversationAttributes.map((name) => `[${name}]`).join(', ');
+const workspaceAttributes = ['data-workspace-path', 'data-workspace-uri'];
+const activeConversation = "[data-testid='active-conversation']";
+export const conversationScopeAttributes = [...conversationAttributes, ...workspaceAttributes];
+export const conversationScopeSelector = [
+  chat.conversation,
+  activeConversation,
+  conversationIdSelector,
+  ...workspaceAttributes.map((name) => `[${name}]`),
+].join(', ');
 const responseStepAttributes = ['data-step-index', 'data-step_index', 'data-response-step-index'];
 const responseTurnAttributes = ['data-turn-index', 'data-turn_index'];
 const conversationQueryKeys = [
@@ -625,6 +657,65 @@ export function findComposerTelemetryPlacement(
 
 export function findComposerTelemetryAnchor(root: Document): Element | null {
   return findComposerTelemetryPlacement(root)?.parent ?? null;
+}
+
+const composerPermission =
+  /本地权限|始终询问|每次询问|安全模式|\b(?:permissions?|always ask|ask every time|safe mode)\b/i;
+const composerExecutionMode =
+  /自动|规划|快速|问答|审查|\b(?:planning|fast|auto(?:matic)?|ask|review)\b/i;
+const composerVoiceOrSend = /语音|听写|发送|\b(?:send|voice|dictat(?:e|ion)|microphone)\b/i;
+
+export function findComposerWorkerPlacement(
+  root: Document,
+): { parent: Element; before: Node | null } | null {
+  const telemetry = findComposerTelemetryPlacement(root);
+  const explicit = findAnchor(root, composerToolbars);
+  const toolbar =
+    explicit?.closest(composerCard) ??
+    explicit ??
+    root.querySelector(composerCard) ??
+    telemetry?.parent;
+  if (!toolbar) return telemetry;
+
+  const controls = Array.from(toolbar.querySelectorAll(responseControlSelector)).filter(
+    (button) =>
+      !button.closest("[data-aether-ui], [hidden], [aria-hidden='true']") &&
+      button.checkVisibility?.({ visibilityProperty: true }) !== false,
+  );
+  const model = controls.findLastIndex((button) => button.matches(modelSelectorTrigger));
+  const rightControls = controls.slice(model + 1);
+  const labels = (button: Element) => [
+    button.textContent ?? '',
+    button.getAttribute('aria-label') ?? '',
+  ];
+  const permission =
+    rightControls.findLast((button) =>
+      labels(button).some((label) => composerPermission.test(label)),
+    ) ??
+    rightControls.findLast((button) =>
+      labels(button).some((label) => composerExecutionMode.test(label)),
+    );
+  if (permission?.parentElement) return { parent: permission.parentElement, before: permission };
+
+  const action = rightControls.findLast((button) =>
+    [
+      ...labels(button),
+      button.getAttribute('data-testid') ?? '',
+      button.getAttribute('title') ?? '',
+    ].some((label) => composerVoiceOrSend.test(label)),
+  );
+  if (!action?.parentElement) return telemetry;
+  let group = action;
+  while (
+    group.parentElement &&
+    group.parentElement !== toolbar &&
+    !group.parentElement.contains(controls[model] ?? telemetry?.parent ?? null)
+  )
+    group = group.parentElement;
+  let first = rightControls.find((button) => group.contains(button)) ?? action;
+  while (first !== group && first.parentElement && first.parentElement !== group)
+    first = first.parentElement;
+  return first.parentElement ? { parent: first.parentElement, before: first } : telemetry;
 }
 
 const thinkingContent = [
@@ -743,8 +834,9 @@ function searchConversationFibers<T>(
   }
 
   const walked = new Set<unknown>();
-  while (trees.length && walked.size + visited.size < MAX_FIBERS) {
-    const fiber = trees.pop();
+  let head = 0;
+  while (head < trees.length && walked.size + visited.size < MAX_FIBERS) {
+    const fiber = trees[head++];
     if (!isRecord(fiber) || walked.has(fiber)) continue;
     walked.add(fiber);
     const id = visited.has(fiber) ? undefined : inspect(fiber);
@@ -802,10 +894,79 @@ export function findActiveConversationId(root: Document): string | null {
     conversationId(root.documentElement) ??
     conversationId(root.body) ??
     conversationId(view?.querySelector(conversationIdSelector) ?? null) ??
-    conversationId(root.querySelector("[data-testid='active-conversation']")) ??
+    conversationId(root.querySelector(activeConversation)) ??
     selected ??
     fiberConversationId(root)
   );
+}
+
+function absoluteWorkspacePath(value: unknown): string | undefined {
+  if (isRecord(value)) value = value.fsPath ?? (value.scheme === 'file' ? value.path : null);
+  if (typeof value !== 'string' || value.length > 4096) return;
+  if (/^file:\/\//i.test(value)) {
+    const url = URL.parse(value);
+    if (!url || url.hostname || url.search || url.hash) return;
+    try {
+      value = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:\/)/i, '');
+    } catch {
+      return;
+    }
+  }
+  if (
+    typeof value === 'string' &&
+    !/[\0\r\n]/.test(value) &&
+    /^(?:\/(?!\/)|[a-z]:[/\\])/i.test(value)
+  )
+    return value;
+}
+
+export function findActiveWorkspacePath(root: Document): string | null {
+  const href = root.defaultView?.location?.href;
+  const url = href ? URL.parse(href) : null;
+  const project = absoluteWorkspacePath(url?.searchParams.get('project'));
+  if (project) return project;
+
+  const selector = workspaceAttributes.map((name) => `[${name}]`).join(', ');
+  const active = [
+    root.querySelector(chat.conversation),
+    ...root.querySelectorAll(
+      `${activeConversation}, [aria-current='page'], [aria-current='true'], [aria-selected='true']`,
+    ),
+  ];
+  for (const node of active) {
+    if (!node || node.closest("[data-aether-ui], [hidden], [aria-hidden='true']")) continue;
+    for (const element of [node, node.closest(selector), node.querySelector(selector)]) {
+      for (const name of workspaceAttributes) {
+        const path = absoluteWorkspacePath(element?.getAttribute(name));
+        if (path) return path;
+      }
+    }
+  }
+
+  return searchConversationFibers(root, (fiber) => {
+    for (const source of fiberSources(fiber)) {
+      const context = field(source, 'cascadeContext');
+      const state = field(context, 'state');
+      for (const owner of [source, context, state]) {
+        for (const entry of [
+          owner,
+          field(owner, 'overview'),
+          field(owner, 'workspace'),
+          field(owner, 'project'),
+        ]) {
+          for (const value of [
+            ...['workspacePath', 'workspaceUri', 'projectPath', 'rootPath', 'cwd'].map((key) =>
+              field(entry, key),
+            ),
+            field(field(entry, 'repository'), 'rootUri'),
+          ]) {
+            const path = absoluteWorkspacePath(value);
+            if (path) return path;
+          }
+        }
+      }
+    }
+  });
 }
 
 const userMessages = [chat.userStep, chat.userMessage, chat.userBubble].join(', ');
@@ -817,6 +978,7 @@ const streamingSelectors = [
   "[data-streaming='true']",
   "[data-tool-running='true']",
 ].join(', ');
+export const conversationStreamingSelector = `${streamingSelectors}, ${chat.conversation}[aria-busy='true'], ${chat.response}[aria-busy='true']`;
 export const sessionAnchorSelector = [
   chat.response,
   userMessages,
@@ -856,6 +1018,171 @@ export function findUserStepAnchors(root: Document): Element[] {
   );
 }
 
+const nativeOutlineSelector = [
+  '[data-testid*="outline" i]',
+  '[data-testid*="minimap" i]',
+  '[data-testid*="turn-nav" i]',
+  '[data-testid*="jump-to-turn" i]',
+  'nav[aria-label*="turn" i]',
+  'nav[aria-label*="轮次" i]',
+].join(', ');
+const outlineExcluded = [
+  readingProtected,
+  readingResponse,
+  userMessages,
+  chat.userMessageContent,
+  chat.composer,
+  ...composerTelemetry,
+  '.surface-composer',
+  composerCard,
+  chat.userMessageActions,
+  chat.systemToolbar,
+  responseToolbarSelector,
+  '[hidden], [aria-hidden="true"], [contenteditable="true"], form, header, [role="menubar"], [role="tablist"]',
+].join(', ');
+const outlineAction =
+  /\b(?:copy|thumbs?|like|dislike|branch|fork|send|stop|cancel|edit|revert|retry|regenerate|approve|reject|settings|menu|attach|close|more|expand|collapse)\b|复制|喜欢|分支|发送|停止|取消|编辑|重试|设置/;
+
+export function findNativeTurnOutline(
+  doc: Document,
+  view: Element,
+): { container: Element; buttons: HTMLButtonElement[] } | null {
+  if (view.ownerDocument !== doc || view.closest(outlineExcluded)) return null;
+  const scope = view.parentElement ?? view;
+  const belongsToView = (element: Element) => {
+    const conversation = element.closest(chat.conversation);
+    return !element.closest(outlineExcluded) && (!conversation || conversation === view);
+  };
+  const buttonsIn = (container: Element) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(belongsToView);
+  const topFirst = (a: HTMLButtonElement, b: HTMLButtonElement) =>
+    a.getBoundingClientRect().top - b.getBoundingClientRect().top;
+  const explicit = [
+    ...view.querySelectorAll(nativeOutlineSelector),
+    ...Array.from(scope.querySelectorAll(nativeOutlineSelector)).filter(
+      (element) => !view.contains(element) && !element.contains(view),
+    ),
+  ];
+  for (const container of explicit) {
+    if (
+      !belongsToView(container) ||
+      container.querySelector(
+        `${chat.conversation}, ${userMessages}, ${chat.response}, ${chat.composer}`,
+      )
+    )
+      continue;
+    const buttons = buttonsIn(container);
+    if (buttons.length) return { container, buttons: buttons.sort(topFirst) };
+  }
+
+  const viewport = view.getBoundingClientRect();
+  const visited = new Set<Element>();
+  for (const button of buttonsIn(scope)) {
+    for (
+      let container = button.parentElement;
+      container && container !== scope && !visited.has(container) && !container.contains(view);
+      container = container.parentElement
+    ) {
+      visited.add(container);
+      const rect = container.getBoundingClientRect();
+      const edge = Math.min(
+        Math.abs(rect.left - viewport.left),
+        Math.abs(rect.right - viewport.right),
+      );
+      if (
+        rect.width <= 0 ||
+        rect.width > 48 ||
+        edge > 40 ||
+        rect.bottom <= viewport.top ||
+        rect.top >= viewport.bottom
+      )
+        continue;
+      if (container.querySelector(outlineExcluded)) continue;
+      const buttons = buttonsIn(container).sort(topFirst);
+      if (buttons.length < 2) continue;
+      let previous: DOMRect | undefined;
+      if (
+        buttons.every((item) => {
+          const bounds = item.getBoundingClientRect();
+          const aligned =
+            !previous ||
+            (bounds.top >= previous.bottom - 1 &&
+              bounds.top > previous.top &&
+              Math.abs(bounds.left + bounds.right - previous.left - previous.right) <= 16);
+          previous = bounds;
+          return (
+            aligned &&
+            bounds.width > 0 &&
+            bounds.width <= 36 &&
+            bounds.height > 0 &&
+            bounds.height <= 32 &&
+            (item.innerText || '').trim().length <= 8 &&
+            !responseLabels(item)?.some((label) => outlineAction.test(label))
+          );
+        })
+      )
+        return { container, buttons };
+    }
+  }
+  return null;
+}
+
+export function findConversationScrollContainer(root: Document): HTMLElement | null {
+  const conversation = root.querySelector(chat.conversation);
+  if (!conversation) return null;
+  const view = conversation;
+  const messages = `${userMessages}, ${chat.response}`;
+  function scrollable(value: unknown): value is HTMLElement {
+    const node = value as HTMLElement | null;
+    return (
+      !!node &&
+      node.nodeType === 1 &&
+      node.isConnected &&
+      node.clientHeight > 0 &&
+      node.scrollHeight > node.clientHeight + 4 &&
+      (node.contains(view) || (view.contains(node) && !!node.querySelector(messages)))
+    );
+  }
+  const visited = new Set<Element>();
+  for (const message of Array.from(view.querySelectorAll(messages)).reverse()) {
+    for (let node = message.parentElement; node && !visited.has(node); node = node.parentElement) {
+      visited.add(node);
+      if (
+        scrollable(node) &&
+        /^(auto|scroll|overlay)$/.test(
+          root.defaultView?.getComputedStyle?.(node).overflowY ?? node.style.overflowY,
+        )
+      )
+        return node;
+    }
+  }
+  return searchConversationFibers(root, (fiber) => {
+    const states = fiberSources(fiber);
+    for (
+      let hook = fiber.memoizedState, index = 0;
+      isRecord(hook) && index < 80;
+      hook = hook.next, index++
+    )
+      states.push(hook.memoizedState);
+    for (const state of states) {
+      const candidates = isRecord(state) ? [state, ...Object.values(state)] : [state];
+      for (const value of candidates) {
+        const instance = field(value, 'current') ?? value;
+        const options = field(instance, 'options');
+        const owner = typeof field(options, 'getScrollElement') === 'function' ? options : instance;
+        const get = field(owner, 'getScrollElement');
+        if (typeof get !== 'function') continue;
+        try {
+          const node: unknown = get.call(owner);
+          if (scrollable(node)) return node;
+        } catch {
+          // The virtualizer's ref can be unavailable during mount.
+        }
+      }
+    }
+  });
+}
+
 export function getUserMessageContent(node: Element) {
   const content = node.querySelector<HTMLElement>(chat.userMessageContent);
   if (content) return content;
@@ -865,10 +1192,63 @@ export function getUserMessageContent(node: Element) {
   return bubble?.querySelector<HTMLElement>(chat.markdown) ?? null;
 }
 
+const hiddenSearchContent = '[data-aether-ui], [hidden], [aria-hidden="true"], .sr-only';
+export const ignoredSearchContent = [
+  hiddenSearchContent,
+  'script, style, svg',
+  thinkingContent,
+  responseControlSelector,
+  responseToolbarSelector,
+  chat.userMessageActions,
+  chat.toolGroup,
+].join(', ');
+export const searchTextBlocks = 'div, p, br, li, blockquote, pre, tr, td, h1, h2, h3, h4, h5, h6';
+
+export function readConversationMessageText(
+  node: Element,
+  role?: ConversationSearchHit['role'],
+): string {
+  if (node.closest(hiddenSearchContent)) return '';
+  function read(element: Element): string {
+    if (element.matches(ignoredSearchContent)) return '';
+    if (!element.childNodes.length) return element.textContent ?? '';
+    return Array.from(element.childNodes, (child) => {
+      if (child.nodeType === 3) return (child as Text).data;
+      if (child.nodeType !== 1) return '';
+      const element = child as Element;
+      const text = read(element);
+      return (text || element.localName === 'br') && element.matches(searchTextBlocks)
+        ? ` ${text} `
+        : text;
+    }).join('');
+  }
+  return normalizeConversationMessageText(read(node), role);
+}
+
+export function findConversationSearchMessages(
+  root: Document,
+  view: Element,
+  userAnchors: readonly Element[],
+) {
+  const users = new Set(userAnchors);
+  const assistants = new Set(findAssistantResponseAnchors(root));
+  let turn = 0;
+  return Array.from(view.querySelectorAll(`${userMessages}, ${chat.response}`)).flatMap<{
+    anchor: Element;
+    turn: number;
+    role: ConversationSearchHit['role'];
+    content: Element;
+  }>((anchor) => {
+    if (users.has(anchor)) {
+      turn++;
+      return [{ anchor, turn, role: '用户', content: getUserMessageContent(anchor) ?? anchor }];
+    }
+    return assistants.has(anchor) ? [{ anchor, turn, role: 'AI', content: anchor }] : [];
+  });
+}
+
 export function isConversationStreaming(root: Document) {
-  const nodes = root.querySelectorAll(
-    `${streamingSelectors}, ${chat.conversation}[aria-busy='true'], ${chat.response}[aria-busy='true']`,
-  );
+  const nodes = root.querySelectorAll(conversationStreamingSelector);
   return Array.from(nodes).some(
     (node) => !node.closest("[hidden], [aria-hidden='true'], [data-aether-ui]"),
   );
@@ -986,7 +1366,193 @@ export interface UserMessagePayload {
   commentOverrides: unknown;
 }
 
+const messageItemKeys = [
+  'skill',
+  'workflow',
+  'slashCommand',
+  'command',
+  'mention',
+  'file',
+  'codeContextItem',
+  'directory',
+  'item',
+  'contextItem',
+];
+
+function itemPlaceholder(value: unknown, kind = '', depth = 0): string | undefined {
+  if (depth > 6) return;
+  const type = field(value, 'case') ?? field(value, 'type');
+  const normalized = (typeof type === 'string' ? type : kind).replaceAll(/[-_]/g, '');
+  for (const key of messageItemKeys) {
+    const child = field(value, key);
+    if (child === undefined) continue;
+    const placeholder = itemPlaceholder(child, key, depth + 1);
+    if (placeholder) return placeholder;
+  }
+  const inner = field(value, 'value');
+  if (inner !== undefined) {
+    const placeholder = itemPlaceholder(inner, normalized, depth + 1);
+    if (placeholder) return placeholder;
+  }
+  const command =
+    /^(?:userInput)?(?:skill|workflow|slashCommand|command)(?:Item|Reference|Invocation)?$/i.test(
+      normalized,
+    );
+  const mention = /^(?:userInput)?mention(?:Item|Reference)?$/i.test(normalized);
+  const file =
+    /^(?:userInput)?(?:file|directory|codeContextItem|contextItem|item)(?:Item|Reference)?$/i.test(
+      normalized,
+    );
+  if (!command && !mention && !file) return;
+  if (!command) {
+    for (const key of [
+      'relativePath',
+      'workspacePath',
+      'filePath',
+      'path',
+      'absolutePath',
+      'uri',
+      'absoluteUri',
+    ]) {
+      const entry = field(value, key);
+      const path = isRecord(entry) ? (field(entry, 'fsPath') ?? field(entry, 'path')) : entry;
+      if (typeof path !== 'string') continue;
+      const uriPath = /Uri$|^uri$/.test(key) ? (URL.parse(path)?.pathname ?? path) : path;
+      const normalizedPath = uriPath.replaceAll('\\', '/').replace(/\/$/, '');
+      const pathLabel = /^(?:\/|[\w]:\/)/.test(normalizedPath)
+        ? normalizedPath.split('/').at(-1)
+        : normalizedPath.replace(/^\.\//, '');
+      if (pathLabel && /^[\p{L}\p{N}_./-]*[\p{L}\p{N}_-]$/u.test(pathLabel)) return '@' + pathLabel;
+    }
+  }
+  if (/^(?:item|contextItem)$/i.test(normalized)) return;
+  const commandUri = command && (field(value, 'workflowUri') ?? field(value, 'skillUri'));
+  const commandFile =
+    typeof commandUri === 'string'
+      ? (URL.parse(commandUri)?.pathname ?? commandUri)
+          .replaceAll('\\', '/')
+          .split('/')
+          .filter(Boolean)
+          .at(-1)
+      : undefined;
+  const name = [
+    value,
+    ...['name', 'commandName', 'skillName', 'workflowName', 'displayName', 'label', 'id'].map(
+      (key) => field(value, key),
+    ),
+    commandFile?.replace(/\.[^.]+$/, ''),
+  ].find(
+    (entry): entry is string =>
+      typeof entry === 'string' &&
+      (command
+        ? /^[/@]?[\p{L}\p{N}][\p{L}\p{N}_-]*$/u
+        : /^@?[\p{L}\p{N}_./-]*[\p{L}\p{N}_-]$/u
+      ).test(entry),
+  );
+  if (name) return (command ? '/' : '@') + name.replace(/^[/@]/, '');
+}
+
+export function userMessageItemPlaceholder(item: unknown): string | undefined {
+  return itemPlaceholder(field(item, 'chunk') ?? field(item, 'content')) ?? itemPlaceholder(item);
+}
+
+export interface ComposerMention {
+  kind: 'slash' | 'mention';
+  raw: string;
+  query: string;
+  start: number;
+  end: number;
+}
+
+const mentionBoundary = /(?:^|(?<=[\s\p{Script=Han}([{“‘"'〈《「『【（，。！？；：、,!?;:]))/u
+  .source;
+const mentionEnd =
+  /(?=$|[\s,!?;:()[\]{}"'“”‘’，。！？；：（）、【】《》〈〉「」『』]|\.(?=$|[^\p{L}\p{N}_./-]))/u
+    .source;
+const mentionAtCaret = new RegExp(
+  mentionBoundary + /(?:\/[\p{L}\p{N}_-]*|@[\p{L}\p{N}_./-]*)$/u.source,
+  'u',
+);
+const mentionBody = /\/[\p{L}\p{N}][\p{L}\p{N}_-]*|@[\p{L}\p{N}_./-]*[\p{L}\p{N}_-]/u.source;
+
+function composerMentionPrefix(text: string, start: number) {
+  const prefix = text
+    .slice(0, start)
+    .match(/[^\s,;!?()[\]{}"'“”‘’，。！？；：（）、【】《》〈〉「」『』]+$/u)?.[0];
+  return !prefix || (!/[\\/@]/.test(prefix) && !/^(?:[a-z]|https?|file):$/i.test(prefix));
+}
+
+export function composerMentionAtCaret(text: string, end: number): ComposerMention | undefined {
+  const match = mentionAtCaret.exec(text.slice(0, end));
+  if (!match || !composerMentionPrefix(text, match.index)) return;
+  const raw = match[0];
+  const query = raw.slice(1);
+  if (query.length > 256 || (raw.startsWith('@') && query.startsWith('/'))) return;
+  return { kind: raw.startsWith('/') ? 'slash' : 'mention', raw, query, start: match.index, end };
+}
+
+export function extractComposerMentions(
+  text: string,
+  chosen?: ReadonlySet<string>,
+): ComposerMention[] {
+  // Keep a chosen path containing spaces or punctuation together when resending it.
+  const literals = chosen?.size
+    ? [...chosen]
+        .sort((a, b) => b.length - a.length)
+        .map((raw) => raw.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'))
+    : [];
+  const pattern = new RegExp(
+    mentionBoundary + '(?:' + [...literals, mentionBody].join('|') + ')' + mentionEnd,
+    'gu',
+  );
+  return Array.from(text.matchAll(pattern), (match): ComposerMention => ({
+    kind: match[0].startsWith('/') ? 'slash' : 'mention',
+    raw: match[0],
+    query: match[0].slice(1),
+    start: match.index,
+    end: match.index + match[0].length,
+  })).filter(({ start }) => composerMentionPrefix(text, start));
+}
+
+function messageTokens(text: string) {
+  return extractComposerMentions(text).map(({ raw, start }) => ({ value: raw, index: start }));
+}
+
+export function extractSlashCommands(text: string): string[] {
+  return [
+    ...new Set(
+      extractComposerMentions(text)
+        .filter(({ kind }) => kind === 'slash')
+        .map(({ raw }) => raw),
+    ),
+  ];
+}
+
+function removeMessageTokens(text: string, indices: ReadonlySet<number>) {
+  for (const { value, index } of messageTokens(text).reverse()) {
+    if (!indices.has(index)) continue;
+    const end = index + value.length;
+    const after = /[^\S\r\n]/.test(text.charAt(end)) ? end + 1 : end;
+    const before = after === end && /[^\S\r\n]/.test(text.charAt(index - 1)) ? index - 1 : index;
+    text = text.slice(0, before) + text.slice(after);
+  }
+  return text;
+}
+
+export function editedMessageText(items: readonly unknown[], text: string): string {
+  const indices = new Set<number>();
+  const tokens = messageTokens(text);
+  for (const item of items) {
+    const placeholder = userMessageItemPlaceholder(item);
+    if (!placeholder) continue;
+    const token = tokens.find(({ value, index }) => value === placeholder && !indices.has(index));
+    if (token) indices.add(token.index);
+  }
+  return removeMessageTokens(text, indices);
+}
+
 function textItem(item: unknown): string | undefined {
+  if (userMessageItemPlaceholder(item)) return;
   if (typeof item === 'string') return item;
   const text = field(item, 'text') ?? field(item, 'value');
   const type = field(item, 'type');
@@ -1001,11 +1567,33 @@ export function hasUserMessageAttachments({ items, media }: UserMessagePayload) 
   return media.length > 0 || items.some((item) => textItem(item) === undefined);
 }
 
+export function hasUnrebuildableUserMessageAttachments({
+  items,
+  media,
+  commentOverrides,
+}: UserMessagePayload) {
+  return (
+    media.length > 0 ||
+    (Array.isArray(commentOverrides) ? commentOverrides.length > 0 : !!commentOverrides) ||
+    items.some((item) => textItem(item) === undefined && !userMessageItemPlaceholder(item))
+  );
+}
+
 export function replaceUserMessageText(items: readonly unknown[], text: string): unknown[] {
+  const tokens = messageTokens(text).map(({ value }) => value);
+  const retained = items.filter((item) => {
+    const placeholder = userMessageItemPlaceholder(item);
+    if (!placeholder) return true;
+    const index = tokens.indexOf(placeholder);
+    if (index === -1) return false;
+    tokens.splice(index, 1);
+    return true;
+  });
+  text = editedMessageText(retained, text);
   let replaced = false;
-  const next = items.flatMap((item) => {
+  const next = retained.flatMap((item) => {
     if (textItem(item) === undefined) return [item];
-    if (replaced) return [];
+    if (replaced || !text.trim()) return [];
     replaced = true;
     if (typeof item === 'string') return [text];
     if (isRecord(item)) {
@@ -1039,8 +1627,14 @@ export function readUserMessagePayload(node: Element, content: Element): UserMes
         field(candidate, 'userResponse') ??
         field(candidate, 'text') ??
         field(candidate, 'userInput');
-      if (Array.isArray(input)) items ??= input;
-      if (Array.isArray(attachments)) media ??= attachments;
+      if (
+        Array.isArray(input) &&
+        (!items?.length ||
+          (!items.some((item) => textItem(item) === undefined) &&
+            input.some((item) => textItem(item) === undefined)))
+      )
+        items = input;
+      if (Array.isArray(attachments) && !media?.length) media = attachments;
       if (typeof originalText === 'string') text ??= originalText;
       if (commentOverrides === undefined) commentOverrides = field(candidate, 'commentOverrides');
       if (stepComments === undefined) {
@@ -1058,8 +1652,19 @@ export function readUserMessagePayload(node: Element, content: Element): UserMes
     }
   }
   const itemText = items?.map(textItem).filter((part) => part !== undefined);
+  let editText = text ?? (itemText?.length ? itemText.join('') : (content.textContent ?? ''));
+  const existing = messageTokens(editText).map(({ value }) => value);
+  const prefix: string[] = [];
+  for (const item of items ?? []) {
+    const placeholder = userMessageItemPlaceholder(item);
+    if (!placeholder) continue;
+    const index = existing.indexOf(placeholder);
+    if (index === -1) prefix.push(placeholder);
+    else existing.splice(index, 1);
+  }
+  if (prefix.length) editText = [...prefix, editText].filter(Boolean).join(' ');
   return {
-    text: text ?? (itemText?.length ? itemText.join('') : (content.textContent ?? '')),
+    text: editText,
     items: items ?? [],
     media: media ?? [],
     commentOverrides: commentOverrides === undefined ? stepComments : commentOverrides,
@@ -1091,6 +1696,90 @@ function tanStackNavigation(router: unknown): ConversationNavigation | undefined
   }
 }
 
+function hostCommandRegistry(owner: unknown) {
+  const lookup = hostMethod(owner, ['getSlashCommand', 'getSkill', 'resolveSlashCommand']);
+  const construct = hostMethod(owner, ['createSlashCommandItem', 'createSkillItem']);
+  const registry =
+    field(owner, 'slashCommands') ??
+    field(owner, 'skills') ??
+    field(owner, 'commands') ??
+    field(owner, 'slashCommandRegistry') ??
+    field(owner, 'skillRegistry') ??
+    (Array.isArray(owner) || owner instanceof Map ? owner : undefined);
+  if (!lookup && !registry && !construct) return;
+  return async (commands: readonly string[]) => {
+    const items: unknown[] = [];
+    for (const command of commands) {
+      const name = command.slice(1);
+      const entry = lookup
+        ? await lookup(name)
+        : registry instanceof Map
+          ? (registry.get(name) ?? registry.get(command))
+          : Array.isArray(registry)
+            ? registry.find((item) => {
+                const label = field(item, 'name') ?? field(item, 'command') ?? field(item, 'id');
+                return (
+                  label === name ||
+                  label === command ||
+                  userMessageItemPlaceholder(item) === command
+                );
+              })
+            : (field(registry, name) ?? field(registry, command));
+      const create = hostMethod(entry, ['createItem', 'toUserInputItem']);
+      const item = create
+        ? await create()
+        : construct
+          ? await construct(name, entry)
+          : (field(entry, 'userInputItem') ?? field(entry, 'item') ?? entry);
+      if (userMessageItemPlaceholder(item) !== command) return;
+      items.push(item);
+    }
+    return items;
+  };
+}
+
+export function findHostSlashCommandSuggestions(root: Document, query: string) {
+  const items = new Map<string, MentionSuggestion>();
+  const seen = new Set<unknown>();
+  const search = query.toLowerCase();
+  searchConversationFibers(root, (fiber) => {
+    for (const source of fiberSources(fiber)) {
+      for (const context of [source, field(source, 'cascadeContext'), field(source, 'services')]) {
+        const composer = field(context, 'composer') ?? field(context, 'composerService');
+        const service = field(context, 'slashCommandService');
+        for (const owner of [context, composer, service]) {
+          const registry =
+            field(owner, 'slashCommands') ??
+            field(owner, 'slashCommandRegistry') ??
+            (owner === service ? field(owner, 'commands') : undefined);
+          if (!registry || seen.has(registry)) continue;
+          seen.add(registry);
+          const entries =
+            registry instanceof Map
+              ? registry.entries()
+              : Array.isArray(registry)
+                ? registry.map((item) => [undefined, item])
+                : isRecord(registry)
+                  ? Object.entries(registry)
+                  : [];
+          for (const [key, entry] of entries) {
+            const name = field(entry, 'name') ?? field(entry, 'command') ?? key ?? entry;
+            if (typeof name !== 'string' || !/^\/?[\p{L}\p{N}][\p{L}\p{N}_-]{0,255}$/u.test(name))
+              continue;
+            const value = name.replace(/^\//, '');
+            const label = value.toLowerCase();
+            if (label.includes(search) && !items.has(label)) {
+              items.set(label, { kind: 'slash', value, label: '/' + value });
+              if (items.size === 30) return true;
+            }
+          }
+        }
+      }
+    }
+  });
+  return [...items.values()];
+}
+
 export function findHostSessionServices(root: Document) {
   const services: {
     forkConversation?: HostMethod;
@@ -1100,6 +1789,9 @@ export function findHostSessionServices(root: Document) {
     getConversationTitle?: HostMethod;
     revertToIndex?: HostMethod;
     sendMessage?: HostMethod;
+    parseCommandItems?: HostMethod;
+    commandItems?: ReturnType<typeof hostCommandRegistry>;
+    submitComposer?: HostMethod;
     navigate?: ConversationNavigation;
     title?: string;
   } = {};
@@ -1143,6 +1835,34 @@ export function findHostSessionServices(root: Document) {
             return field(field(metadata, 'annotations'), 'title') ?? field(metadata, 'title');
           });
         }
+        const composer = field(context, 'composer') ?? field(context, 'composerService');
+        for (const owner of [
+          context,
+          composer,
+          field(context, 'slashCommandService'),
+          field(context, 'skillService'),
+        ]) {
+          capture(
+            'parseCommandItems',
+            hostMethod(owner, [
+              'parseCommandItems',
+              'parseSlashCommands',
+              'parseUserInputItems',
+              'parseComposerInput',
+            ]),
+          );
+          capture(
+            'commandItems',
+            hostCommandRegistry(owner) ??
+              hostCommandRegistry(
+                field(owner, 'slashCommandRegistry') ?? field(owner, 'skillRegistry'),
+              ),
+          );
+        }
+        capture(
+          'submitComposer',
+          hostMethod(composer ?? context, ['submitComposer', 'submitUserInput']),
+        );
         capture('revertToIndex', hostMethod(steps, ['revertToIndex']));
         capture(
           'sendMessage',
@@ -1180,7 +1900,8 @@ export function findHostSessionServices(root: Document) {
       services.renameConversation &&
       services.title &&
       services.startCascade &&
-      services.deleteCascadeTrajectory
+      services.deleteCascadeTrajectory &&
+      (services.parseCommandItems || services.commandItems)
       ? true
       : undefined;
   });
@@ -1258,6 +1979,8 @@ const projectUuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const projectRoute = /(?:^|\/)(?:p|projects?)\/([^/]+)(?:\/|$)/i;
 const conversationRoute = /(?:^|\/)(?:c|conversations?|cascade)(?:\/|$)/i;
 export const sidebarConversationRows = conversationRows;
+export const sidebarMoreAttribute = 'data-aether-sidebar-more';
+export const sidebarMoreControls = `:is([${sidebarMoreAttribute}], .aether-button[data-aether-ui="project-limit-toggle"])`;
 export const sidebarSectionHeaders =
   "[data-testid='section-header'], [data-sidebar-section-drop-id='main-section-header'], [data-sidebar-section-drop-id='standalone']";
 export const sidebarProjectsHeading = "[data-sidebar-section-drop-id='main-section-header']";
@@ -1282,6 +2005,7 @@ export const sidebarProjectAttributes = [
   'data-sidebar-section-drop-id',
   'data-project-label',
   'data-index',
+  'data-conversation-id',
   ...projectIdentityAttributes,
 ];
 
@@ -1306,12 +2030,161 @@ export function findSidebarProjectContainer(root: Document): Element | null {
   );
 }
 
+export function isSidebarVirtualRow(row: Element) {
+  if (row.hasAttribute('data-index')) return true;
+  const style = (row as HTMLElement).style;
+  const parent = row.parentElement;
+  if (!style || !parent) return false;
+  const size = (parent as HTMLElement).style.height;
+  if (!size || size === 'auto') return false;
+  const position =
+    style.position || row.ownerDocument.defaultView?.getComputedStyle?.(row).position;
+  return position === 'absolute' && /translate(?:Y|3d)\(/.test(style.transform || '');
+}
+
+export function findSidebarVirtualList(container: Element, projects: readonly Element[] = []) {
+  for (const project of projects) {
+    for (let row: Element | null = project; row && row !== container; row = row.parentElement) {
+      if (isSidebarVirtualRow(row)) return row.parentElement;
+    }
+  }
+  const indexed = [...container.querySelectorAll('[data-index], [style*="translate"]')].find(
+    (row) => !row.closest('[data-aether-ui]') && isSidebarVirtualRow(row),
+  );
+  return indexed?.parentElement ?? null;
+}
+
+type SidebarScrollAdjustment = (
+  item: unknown,
+  delta: number,
+  virtualizer: SidebarVirtualizer,
+) => boolean;
+
+export interface SidebarVirtualizerOptions {
+  count: number;
+  getScrollElement?: () => Element | null;
+  shouldAdjustScrollPositionOnItemSizeChange?: SidebarScrollAdjustment | undefined;
+  overscan?: number | undefined;
+  rangeExtractor?:
+    | ((range: {
+        startIndex: number;
+        endIndex: number;
+        overscan: number;
+        count: number;
+      }) => number[])
+    | undefined;
+  onChange?: (virtualizer: SidebarVirtualizer, sync: boolean) => void;
+}
+
+export interface SidebarVirtualizer {
+  options: SidebarVirtualizerOptions;
+  setOptions(options: SidebarVirtualizerOptions): void;
+  getVirtualItems(): readonly unknown[];
+  measure?(): void;
+  shouldAdjustScrollPositionOnItemSizeChange?: SidebarScrollAdjustment | undefined;
+}
+
+export function findSidebarVirtualizer(
+  list: Element,
+  container: Element,
+  stats?: { maxHooksSeen: number },
+) {
+  let unattached: SidebarVirtualizer | undefined;
+  const visited = new Set<unknown>();
+
+  function ownsList(scrollElement: unknown) {
+    if (scrollElement === container) return true;
+    try {
+      const contains = field(scrollElement, 'contains');
+      return typeof contains === 'function' && contains.call(scrollElement, list) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function inspect(candidate: unknown) {
+    if (
+      !isRecord(candidate) ||
+      typeof candidate.getVirtualItems !== 'function' ||
+      typeof candidate.getTotalSize !== 'function' ||
+      typeof candidate.setOptions !== 'function' ||
+      !isRecord(candidate.options) ||
+      typeof candidate.options.count !== 'number'
+    )
+      return;
+    const virtualizer = candidate as unknown as SidebarVirtualizer;
+    if (ownsList(candidate.scrollElement)) return virtualizer;
+    const { getScrollElement } = candidate.options;
+    try {
+      const configured =
+        typeof getScrollElement === 'function' ? getScrollElement.call(candidate.options) : null;
+      if (ownsList(configured)) return virtualizer;
+      if (configured == null && candidate.scrollElement == null) unattached ??= virtualizer;
+    } catch {
+      // Refs can be unavailable while the host is mounting.
+    }
+  }
+
+  function inspectState(state: unknown) {
+    const instance =
+      inspect(state) ??
+      inspect(field(state, 'current')) ??
+      inspect(Array.isArray(state) && state[0]);
+    if (instance) return instance;
+    if (isRecord(state)) {
+      for (const value of Object.values(state)) {
+        const instance = inspect(value);
+        if (instance) return instance;
+      }
+    }
+  }
+
+  function inspectFiber(fiber: Record<string, unknown>) {
+    if (visited.has(fiber)) return;
+    visited.add(fiber);
+    const instance = inspectState(fiber.memoizedProps);
+    if (instance) return instance;
+    for (
+      let hook = fiber.memoizedState, index = 0;
+      isRecord(hook) && index < 300;
+      hook = hook.next, index++
+    ) {
+      if (stats) stats.maxHooksSeen = Math.max(stats.maxHooksSeen, index + 1);
+      const instance = inspectState(hook.memoizedState);
+      if (instance) return instance;
+    }
+    return inspectState(fiber.memoizedState);
+  }
+
+  for (const element of new Set([list, list.firstElementChild, list.parentElement, container])) {
+    for (
+      let fiber = reactFiber(element, '__reactFiber$'), depth = 0;
+      isRecord(fiber) && depth < 80 && !visited.has(fiber);
+      fiber = fiber.return, depth++
+    ) {
+      const instance = inspectFiber(fiber);
+      if (instance) return instance;
+    }
+  }
+  const queue = [field(reactFiber(container, '__reactFiber$'), 'child')];
+  for (let index = 0; index < queue.length && index < 120; index++) {
+    const fiber = queue[index];
+    if (!isRecord(fiber)) continue;
+    const instance = inspectFiber(fiber);
+    if (instance) return instance;
+    if (fiber.child) queue.push(fiber.child);
+    if (fiber.sibling) queue.push(fiber.sibling);
+  }
+  return unattached;
+}
+
 export function findSidebarProjectItems(container: Element): Element[] {
   const explicitSelector = `${projectItemSelector}, ${projectIdentitySelector}`;
   const items = Array.from(
     container.querySelectorAll(`${explicitSelector}, ${projectLinkSelector}`),
   ).filter((item) => {
     if (
+      item.closest('[data-aether-ui]') ||
       item.closest(`${sidebarConversationRows}, ${sidebarSectionHeaders}`) ||
       item.querySelector(sidebarSectionHeaders)
     )
@@ -1432,14 +2305,14 @@ const mainSurfaces = [
   '.surface-main',
 ];
 const composerShell = '.surface-composer';
+export const effectComposerAnchorSelector = [chat.composer, composerShell, composerCard].join(', ');
+export const composerGitAnchorAttribute = 'data-aether-git-anchor';
+export const composerGitInsetAttribute = 'data-aether-git-inset';
+export const composerTopInsetEvent = 'aether:composer-top-inset-change';
 const effectSidebars = "[data-testid='sidebar'], nav, aside";
 const effectTurnSelector = `${chat.response}, ${chat.userStep}`;
 const inactiveEffectTurnRoots = `${effectSidebars}, ${conversationRows}`;
-const conversationSurfaces = [
-  chat.conversation,
-  "[data-testid='active-conversation']",
-  '.surface-conversation',
-];
+const conversationSurfaces = [chat.conversation, activeConversation, '.surface-conversation'];
 const inactiveEffectRoots = [
   '[data-aether-ui]',
   '[hidden]',
@@ -1497,6 +2370,32 @@ const inlineInteraction = [
   questionControls,
   "[data-testid='ask-question-header-text']",
 ].join(', ');
+const approvalInteraction = `${inlineInteraction}, ${approvalStates}, ${approvalPrompts}`;
+const composerOverlayDialogs =
+  "dialog, [role='dialog'], [role='alertdialog'], [data-floating-ui-portal], [data-radix-portal]";
+export const composerTopOverlaySelector = `${approvalInteraction}, ${inlineCard}, [data-inline-card-state], ${composerOverlayDialogs}`;
+export const composerTopOverlayStateAttributes = [
+  'data-testid',
+  'role',
+  'aria-label',
+  'data-status',
+  'data-status-kind',
+  'data-inline-card-state',
+  'data-approval-required',
+  'data-floating-ui-portal',
+  'data-radix-portal',
+];
+export const composerTopOverlayAttributes = [
+  ...composerTopOverlayStateAttributes,
+  'hidden',
+  'aria-hidden',
+  'inert',
+  'class',
+  'style',
+  'open',
+  'disabled',
+  'aria-disabled',
+];
 const actionButtons = "button, [role='button']";
 const disabledAction = ":disabled, [disabled], [aria-disabled='true']";
 const approvalLabel =
@@ -1760,32 +2659,119 @@ function findComposerAnchor(root: ParentNode, visibility?: EffectAnchorVisibilit
   );
 }
 
-function isPendingInlineInteraction(marker: Element) {
+function isPendingInlineInteraction(marker: Element, visible?: (element: Element) => boolean) {
   if (marker.checkVisibility?.({ visibilityProperty: true }) === false) return false;
   if (marker.matches(inlinePermissionCard)) return true;
   if (marker.closest(disabledAction)) return false;
-  const card = marker.closest(inlineCard);
+  const card = marker.closest(`${inlineCard}, [data-testid='ask-question'], .ask-question`);
   const actions = card?.querySelectorAll(`${actionButtons}, ${questionControls}`);
-  return !actions?.length || Array.from(actions).some((action) => !action.closest(disabledAction));
+  return (
+    !actions?.length ||
+    Array.from(actions).some(
+      (action) => !action.closest(disabledAction) && (!visible || visible(action)),
+    )
+  );
 }
 
-function hasApprovalPrompt(root: ParentNode, excludeSidebar = false) {
+function hasApprovalPrompt(
+  root: ParentNode,
+  excludeSidebar = false,
+  visible?: (element: Element) => boolean,
+) {
   const inScope = (element: Element) =>
-    !element.closest(closedInlineCard) && (!excludeSidebar || !element.closest(conversationRows));
+    !element.closest(closedInlineCard) &&
+    (!excludeSidebar || !element.closest(conversationRows)) &&
+    (!visible || visible(element));
   if (effectAnchors(root, approvalStates).some(inScope)) return true;
-  if (effectAnchors(root, inlineInteraction).filter(inScope).some(isPendingInlineInteraction))
+  if (
+    effectAnchors(root, inlineInteraction).some(
+      (marker) => inScope(marker) && isPendingInlineInteraction(marker, visible),
+    )
+  )
     return true;
   return effectAnchors(root, approvalPrompts)
     .filter(inScope)
     .some((prompt) =>
       effectAnchors(prompt, actionButtons).some(
         (button) =>
-          !button.matches("[disabled], [aria-disabled='true']") &&
+          !button.closest(disabledAction) &&
+          inScope(button) &&
           approvalLabel.test(
             (button.getAttribute('aria-label') || button.textContent || '').trim(),
           ),
       ),
     );
+}
+
+export function composerTopOverlayContainers(composer: Element): Element[] {
+  const parent = composer.parentElement;
+  if (!parent) return [];
+  const inputParent = composer.closest(chat.composer)?.parentElement;
+  return inputParent && inputParent !== parent && !inputParent.matches('body, html, #root')
+    ? [parent, inputParent]
+    : [parent];
+}
+
+export function hasComposerTopOverlay(doc: Document, composer: Element): boolean {
+  const conversationSelector = conversationSurfaces.join(', ');
+  const conversation =
+    composer.closest(chat.conversation) ??
+    composer.closest(conversationSelector) ??
+    firstEffectAnchor(doc, conversationSurfaces);
+  const surface = conversation ?? composer.closest([...homeSurfaces, ...mainSurfaces].join(', '));
+  const containers = composerTopOverlayContainers(composer);
+  const visible = (element: Element) => {
+    if (element.closest(`${effectSidebars}, ${conversationRows}, [aria-hidden='true']`))
+      return false;
+    const owner = element.closest(conversationSelector);
+    return (
+      (!owner || owner === conversation || !!conversation?.contains(owner)) &&
+      element.checkVisibility?.({ visibilityProperty: true }) !== false
+    );
+  };
+  const outer = containers.at(-1);
+  const local = outer && !outer.matches('body, html, #root') ? outer : composer;
+  if (surface && hasApprovalPrompt(surface, true, visible)) return true;
+  if (!surface?.contains(local) && hasApprovalPrompt(local, true, visible)) return true;
+  for (const portal of doc.querySelectorAll(`${composerOverlayDialogs}, ${approvalPrompts}`)) {
+    if (
+      !surface?.contains(portal) &&
+      !local.contains(portal) &&
+      hasApprovalPrompt(portal, true, visible)
+    )
+      return true;
+  }
+
+  const { left, top, width, height } = composer.getBoundingClientRect();
+  if (width <= 0 || height <= 0) return false;
+  const messages = `${chat.response}, ${userMessages}`;
+  const knownOverlay = `${approvalInteraction}, ${inlineCard}, [data-inline-card-state], [data-approval-required]`;
+  for (const container of containers) {
+    for (const sibling of container.children) {
+      if (sibling.contains(composer) || !visibleEffectAnchor(sibling) || !visible(sibling))
+        continue;
+      const box = sibling.getBoundingClientRect();
+      if (
+        box.width <= 0 ||
+        box.height <= 0 ||
+        box.left >= left + 280 ||
+        box.right <= left ||
+        box.top >= top ||
+        box.bottom <= top - 40
+      )
+        continue;
+      const overflow = doc.defaultView?.getComputedStyle?.(sibling).overflowY;
+      if (
+        overflow === 'auto' ||
+        overflow === 'scroll' ||
+        sibling.matches(`[role='log'], ${messages}, ${knownOverlay}`) ||
+        sibling.querySelector(`${messages}, ${knownOverlay}`)
+      )
+        continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 export function readEffectActivity(root: Document, surface: Element | null) {

@@ -7,9 +7,20 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import {
+  CONVERSATION_SEARCH_LIMIT,
+  conversationSearchHit,
+  conversationSearchPattern,
+  normalizeConversationMessageText,
+  summarizeConversationTurn,
+  type ConversationSearchHit,
+  type ConversationSearchInput,
+} from '../shared/conversation-search.ts';
+import {
+  isConversationSearchInput,
   isExportMarkdownInput,
   isOpenFileInput,
   isRecord,
+  isTurnSummariesInput,
   type ExportMarkdownInput,
   type ExportMarkdownResult,
   type OpenFileInput,
@@ -68,7 +79,7 @@ async function readTurns(path: string, includeTools: boolean) {
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) {
-      throw new Error('会话记录不是普通文件或超过导出大小限制');
+      throw new Error('会话记录不是普通文件或超过读取大小限制');
     }
     const turns: MarkdownTurn[] = [];
     if (stat.size === 0) return turns;
@@ -103,21 +114,30 @@ async function readTurns(path: string, includeTools: boolean) {
       lines.close();
       stream.destroy();
     }
-    return turns.filter(({ user, replies, tools }) => user || replies.length || tools.size);
+    return turns;
   } finally {
     await file.close();
   }
 }
 
-async function transcriptTurns(brainDir: string, input: ExportMarkdownInput) {
+function hasTurnText({ user, replies, tools }: MarkdownTurn) {
+  return !!user || replies.length > 0 || tools.size > 0;
+}
+
+async function transcriptTurns(
+  brainDir: string,
+  conversationId: string,
+  includeTools: boolean,
+  names: readonly string[] = transcriptNames,
+) {
   try {
     const root = await realpath(brainDir);
-    const logs = join(root, input.conversationId, '.system_generated', 'logs');
+    const logs = join(root, conversationId, '.system_generated', 'logs');
     if ((await realpath(logs)) !== logs) throw new Error('会话记录目录包含符号链接');
-    for (const name of transcriptNames) {
+    for (const name of names) {
       try {
-        const turns = await readTurns(join(logs, name), input.includeTools === true);
-        if (turns.length) return turns;
+        const turns = await readTurns(join(logs, name), includeTools);
+        if (turns.some(hasTurnText)) return turns;
       } catch (error) {
         if (!hasCode(error, 'ENOENT')) throw error;
       }
@@ -233,7 +253,9 @@ export function createWorkspaceActions({
 
   async function exportMarkdown(input: ExportMarkdownInput): Promise<ExportMarkdownResult> {
     if (!isExportMarkdownInput(input)) throw new Error('会话 ID 或导出选项无效');
-    const turns = await transcriptTurns(brainDir, input);
+    const turns = (
+      await transcriptTurns(brainDir, input.conversationId, input.includeTools === true)
+    ).filter(hasTurnText);
     if (!turns.length) {
       const database = statSync(join(conversationsDir, `${input.conversationId}.db`), {
         throwIfNoEntry: false,
@@ -263,5 +285,51 @@ export function createWorkspaceActions({
     return { path, bytes: Buffer.byteLength(content), turns: turns.length };
   }
 
-  return { detectEditors, openFile, exportMarkdown };
+  const pendingHistory = new Map<string, Promise<MarkdownTurn[]>>();
+
+  function readConversationHistory(conversationId: string) {
+    let logs = pendingHistory.get(conversationId);
+    if (!logs) {
+      logs = transcriptTurns(brainDir, conversationId, false, [
+        transcriptNames[1],
+        transcriptNames[0],
+      ]).finally(() => pendingHistory.delete(conversationId));
+      pendingHistory.set(conversationId, logs);
+    }
+    return logs;
+  }
+
+  async function turnSummaries(input: { conversationId: string }) {
+    if (!isTurnSummariesInput(input)) throw new Error('会话 ID 无效');
+    const turns = await readConversationHistory(input.conversationId);
+    const summaries = turns.map(({ user }) => summarizeConversationTurn(user));
+    return { summaries: summaries.some(Boolean) ? summaries : [] };
+  }
+
+  async function searchConversation(input: ConversationSearchInput) {
+    if (!isConversationSearchInput(input)) throw new Error('会话 ID 或搜索参数无效');
+    const { conversationId, query, scope } = input;
+    const pattern = conversationSearchPattern(query.trim().replace(/\s+/g, ' '));
+    const hits: ConversationSearchHit[] = [];
+    for (const [index, { user, replies }] of (
+      await readConversationHistory(conversationId)
+    ).entries()) {
+      const messages = scope === 'user' ? [user] : [user, ...replies];
+      for (const [messageIndex, message] of messages.entries()) {
+        if (messageIndex === 0 && scope === 'assistant') continue;
+        const role = messageIndex === 0 ? '用户' : 'AI';
+        const hit = conversationSearchHit(
+          normalizeConversationMessageText(message, role),
+          pattern,
+          index + 1,
+          role,
+        );
+        if (hit) hits.push(hit);
+        if (hits.length === CONVERSATION_SEARCH_LIMIT) return { hits };
+      }
+    }
+    return { hits };
+  }
+
+  return { detectEditors, openFile, exportMarkdown, searchConversation, turnSummaries };
 }

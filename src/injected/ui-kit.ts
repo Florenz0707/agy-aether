@@ -287,6 +287,7 @@ export const AETHER_UI_CSS = `
   backdrop-filter: blur(14px); box-shadow: var(--aether-ui-shadow);
   animation: aether-ui-enter 160ms var(--aether-ui-ease);
 }
+.aether-toast > .aether-button { flex: none; margin-inline-start: 2px; }
 .aether-toast-progress {
   position: absolute; inset: auto 0 0; block-size: 2px; opacity: .58;
   background: var(--aether-tone); transform-origin: left;
@@ -493,8 +494,10 @@ export function createAetherCrestSvg(
   return crest;
 }
 
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+
 export interface ButtonOptions extends ControlOptions {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  variant?: ButtonVariant;
   size?: 'sm' | 'md' | 'icon';
   type?: 'button' | 'submit';
   label?: string;
@@ -511,7 +514,8 @@ export function createButton(doc: Document, options: ButtonOptions = {}) {
   labelControl(element, options);
   const content = uiElement(doc, 'span', 'aether-button-label', true);
   if (options.icon) content.append(options.icon);
-  if (options.label !== undefined) content.append(doc.createTextNode(options.label));
+  let label = options.label === undefined ? undefined : doc.createTextNode(options.label);
+  if (label) content.append(label);
   const spinner = uiElement(doc, 'span', 'aether-spinner', true);
   spinner.setAttribute('aria-hidden', 'true');
   spinner.hidden = true;
@@ -527,6 +531,16 @@ export function createButton(doc: Document, options: ButtonOptions = {}) {
   });
   return {
     element,
+    setLabel(value: string) {
+      if (!label) {
+        label = doc.createTextNode(value);
+        content.append(label);
+      } else if (label.data !== value) label.data = value;
+    },
+    setVariant(variant: ButtonVariant) {
+      if (element.getAttribute('data-variant') !== variant)
+        element.setAttribute('data-variant', variant);
+    },
     setLoading(loading: boolean) {
       spinner.hidden = !loading;
       if (loading) {
@@ -1191,12 +1205,14 @@ export function createStackedBar(doc: Document, options: StackedBarOptions = {})
   return { element, setSegments };
 }
 
+const transientToastStyles = new WeakMap<HTMLStyleElement, number>();
 const uiKitStyleSelector = 'style[data-aether-ui="ui-kit-style"]';
 
 export function ensureUiKitStyle(doc: Document, target?: ParentNode): HTMLStyleElement {
   const scope = target ?? doc;
   const existing = scope.querySelector<HTMLStyleElement>(uiKitStyleSelector);
   if (existing) {
+    transientToastStyles.delete(existing);
     if (existing.textContent !== AETHER_UI_CSS) existing.textContent = AETHER_UI_CSS;
     return existing;
   }
@@ -1476,12 +1492,30 @@ export interface ToastOptions {
   tone?: NoticeTone;
   key?: string;
   durationMs?: number;
+  action?: { label: string; onClick: () => void };
 }
 
 export interface ToastManager {
   show(options: ToastOptions): HTMLDivElement | undefined;
   clear(): void;
   destroy(): void;
+}
+
+function acquireToastStyle(doc: Document, container: ParentNode) {
+  const root = container.getRootNode?.();
+  const scope = root?.nodeType === 11 ? (root as DocumentFragment) : doc;
+  const existing = scope.querySelector<HTMLStyleElement>(uiKitStyleSelector);
+  const style = existing ?? ensureUiKitStyle(doc, scope);
+  const users = existing ? transientToastStyles.get(style) : 0;
+  if (users === undefined) return () => {};
+  transientToastStyles.set(style, users + 1);
+  return () => {
+    const remaining = transientToastStyles.get(style);
+    if (remaining === 1) {
+      transientToastStyles.delete(style);
+      style.remove();
+    } else if (remaining !== undefined) transientToastStyles.set(style, remaining - 1);
+  };
 }
 
 interface SharedStack {
@@ -1498,6 +1532,7 @@ function createToastStack(doc: Document, customContainer?: ParentNode): SharedSt
   element.setAttribute('data-aether-ui', 'toast-stack');
   const view = doc.defaultView;
   let listening = false;
+  let releaseStyle: (() => void) | undefined;
   let observed: Element | undefined;
   let observer: ResizeObserver | undefined;
 
@@ -1536,7 +1571,7 @@ function createToastStack(doc: Document, customContainer?: ParentNode): SharedSt
     references: 0,
     update() {
       const container = overlayContainer(doc, customContainer);
-      ensureOverlayStyle(doc, container);
+      releaseStyle ??= acquireToastStyle(doc, container);
       if (element.parentNode !== container) container.append(element);
       if (!listening && view) {
         view.addEventListener('resize', position);
@@ -1546,6 +1581,8 @@ function createToastStack(doc: Document, customContainer?: ParentNode): SharedSt
     },
     disconnectIfEmpty() {
       if (element.childElementCount) return;
+      releaseStyle?.();
+      releaseStyle = undefined;
       if (listening) view?.removeEventListener('resize', position);
       listening = false;
       observer?.disconnect();
@@ -1573,7 +1610,7 @@ export function createToastManager(
     for (const dismiss of dismissals) dismiss();
   }
 
-  function show({ message, tone = 'info', key, durationMs }: ToastOptions) {
+  function show({ message, tone = 'info', key, durationMs, action }: ToastOptions) {
     if (destroyed) return;
 
     const toast = uiElement(doc, 'div', 'aether-toast', true);
@@ -1603,6 +1640,24 @@ export function createToastManager(
       dismissals.delete(dismiss);
       if (key !== undefined) keyed.delete(key);
       stack.disconnectIfEmpty();
+    }
+
+    if (action) {
+      const button = createButton(doc, {
+        variant: 'ghost',
+        size: 'sm',
+        label: action.label,
+        ariaLabel: action.label,
+        signal: listeners.signal,
+        onClick() {
+          try {
+            action.onClick();
+          } finally {
+            if (!listeners.signal.aborted) dismiss();
+          }
+        },
+      });
+      toast.append(button.element);
     }
 
     function resume() {

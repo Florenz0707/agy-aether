@@ -29,6 +29,7 @@ import type { AetherConfig } from '../shared/config.ts';
 import { isRecord } from '../shared/protocol.ts';
 import {
   clampPermission,
+  isSubagentUsage,
   parseTarget,
   redactSensitiveText,
   sanitizeWorkerActivity,
@@ -45,6 +46,7 @@ import {
   type ProviderMetadata,
   type ReasoningEffort,
   type SubagentPermission,
+  type SubagentUsage,
   type WakeupCapability,
   type WorkerRunRecord,
   type WorkerStatus,
@@ -270,10 +272,7 @@ function validWorker(raw: unknown): raw is PersistedWorker {
         ))) &&
     Array.isArray(raw.touchedFiles) &&
     raw.touchedFiles.every((file) => typeof file === 'string') &&
-    isRecord(raw.usage) &&
-    Object.keys(emptyUsage()).every(
-      (key) => typeof (raw.usage as Record<string, unknown>)[key] === 'number',
-    )
+    isSubagentUsage(raw.usage)
   );
 }
 
@@ -388,6 +387,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       durationMs,
       createdAt,
       finishedAt,
+      reasoningEffort,
     } = record;
     const { lastActivity: activity, ...observation } = workerObservation(record, {
       managed: activeWorkers.has(sessionId),
@@ -402,6 +402,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
       target: scrub(target),
       status,
       permission,
+      reasoningEffort,
       ...(role ? { role: scrub(role) } : {}),
       usage: {
         inputTokens: usage.inputTokens,
@@ -971,6 +972,13 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
         // Keep the latest progress for the next heartbeat retry.
       }
     }
+    function onUsage(usage: SubagentUsage) {
+      if (signal.aborted || !isSubagentUsage(usage)) return;
+      const firstReport = result.usage.totalTokens === 0;
+      result.usage = usage;
+      if (firstReport) updateHeartbeat();
+    }
+
     const worker = { sessionId: record.sessionId, kind: record.kind };
     diagnostics.worker('worker_start', {
       ...worker,
@@ -986,6 +994,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           provider: target.provider,
           apiKey: key,
           onProgress,
+          onUsage,
           model: target.model,
           prompt: contextPrompt(
             prompt,
@@ -1031,6 +1040,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
             });
           },
           onProgress,
+          onUsage,
           onActivity(summary) {
             if (signal.aborted || pendingProgress || result.progressEvents?.length) return;
             const safe = sanitizeWorkerActivity(clean(summary));
@@ -1042,7 +1052,7 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
         result = {
           ...result,
           output: clean(answer.text).slice(0, MAX_OUTPUT),
-          usage: answer.usage,
+          usage: answer.usage.totalTokens >= result.usage.totalTokens ? answer.usage : result.usage,
           nativeSessionId:
             answer.sessionId && clean(answer.sessionId) === answer.sessionId
               ? answer.sessionId
@@ -1060,7 +1070,8 @@ export function createWorkerManager(options: WorkerManagerOptions = {}) {
           : 'failed';
       result.error = clean(message).slice(0, 1000);
       if (error instanceof CliRunError) {
-        if (error.usage && error.usage.totalTokens > 0) result.usage = error.usage;
+        if (error.usage && error.usage.totalTokens >= result.usage.totalTokens)
+          result.usage = error.usage;
         if (error.sessionId && clean(error.sessionId) === error.sessionId)
           result.nativeSessionId = error.sessionId;
       }

@@ -55,9 +55,17 @@ export function createBridge(host: Pick<Window, typeof BINDING | 'crypto'>, time
       // Old replies can reach a new renderer instance in the same CDP context.
       prefix ??= host.crypto.getRandomValues(new Uint32Array(4)).join('-');
       const id = `${prefix}:${++sequence}`;
+      const timeout =
+        method === 'updater:install'
+          ? 300_000
+          : method === 'updater:check'
+            ? 12_000
+            : method.startsWith('subagents:') || method.startsWith('git:')
+              ? 20_000
+              : 0;
       const timer = setTimeout(
         () => take(id)?.reject(new Error(`Aether RPC timed out: ${method}`)),
-        method.startsWith('subagents:') ? Math.max(timeoutMs, 20_000) : timeoutMs,
+        Math.max(timeoutMs, timeout),
       );
       pending.set(id, {
         timer,

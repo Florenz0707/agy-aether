@@ -54,6 +54,7 @@ function fixture(options?: Parameters<typeof rendererDom>[0]) {
     bridge,
     listFonts: async () => [],
     refreshAssets: async () => {},
+    getModuleHealth: () => [],
     refreshQuota: async () => EMPTY_QUOTA,
   });
   const menu = () => dom.doc.querySelector('[data-aether-ui="file-context-menu"]');

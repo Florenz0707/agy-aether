@@ -1,14 +1,25 @@
+import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import { UNKNOWN_HOST_VERSION } from '../src/shared/compat.ts';
+import {
+  CONVERSATION_QUERY_LIMIT,
+  CONVERSATION_SEARCH_LIMIT,
+} from '../src/shared/conversation-search.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import {
+  DRAFT_MAX_BYTES,
   decodePushEvent,
+  isDraftKey,
+  isSafeGitBranchName,
+  type GitStatusSnapshot,
   decodeRequest,
   decodeRpcResponse,
   dispatchExpression,
   isRpcResult,
   type PushEvent,
   type RpcRequest,
+  type UpdaterStatus,
 } from '../src/shared/protocol.ts';
 import {
   EMPTY_PARTITIONS,
@@ -39,6 +50,69 @@ const quota: QuotaSnapshot = {
   stale: false,
   offline: false,
 };
+
+test('conversation search RPC validates the scope, ID, query and bounded hit shape', () => {
+  const method = 'conversation:search';
+  const params = { conversationId: 'chat-a', query: 'needle [v1]', scope: 'all' };
+  const request = { id: 1, method, params };
+  for (const scope of ['all', 'user', 'assistant']) {
+    const call = { ...request, params: { ...params, scope } };
+    assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
+  }
+  for (const invalid of [
+    { ...params, conversationId: '../../chat-a' },
+    { ...params, scope: 'AI' },
+    { ...params, scope: undefined },
+    { ...params, query: ' ' },
+    { ...params, query: '\0needle' },
+    { ...params, query: 'x'.repeat(CONVERSATION_QUERY_LIMIT + 1) },
+    { ...params, limit: 1 },
+  ]) {
+    assert.equal(decodeRequest(JSON.stringify({ ...request, params: invalid })), null);
+  }
+  const hit = {
+    turn: 4,
+    role: 'AI',
+    before: 'See ',
+    match: 'Needle [V1]',
+    after: '',
+    anchorText: 'See Needle [V1]',
+  };
+  assert.equal(isRpcResult(method, { hits: [] }), true);
+  assert.equal(isRpcResult(method, { hits: [hit, { ...hit, role: '用户' }] }), true);
+  for (const invalid of [
+    { ...hit, turn: 0 },
+    { ...hit, turn: 1.2 },
+    { ...hit, role: 'assistant' },
+    { ...hit, before: 'x'.repeat(37) },
+    { ...hit, match: '' },
+    { ...hit, after: 'x'.repeat(57) },
+    { ...hit, anchorText: '  ' },
+    { ...hit, anchorText: 'x'.repeat(81) },
+    { ...hit, extra: true },
+  ]) {
+    assert.equal(isRpcResult(method, { hits: [invalid] }), false);
+  }
+  assert.equal(
+    isRpcResult(method, { hits: Array(CONVERSATION_SEARCH_LIMIT + 1).fill(hit) }),
+    false,
+  );
+  assert.equal(isRpcResult(method, { hits: [hit], extra: true }), false);
+});
+
+test('turn summary RPC validates the conversation ID and per-turn summary shape', () => {
+  const method = 'conversation:turnSummaries';
+  const params = { conversationId: 'chat-a' };
+  const request = { id: 1, method, params };
+  assert.deepEqual(decodeRequest(JSON.stringify(request)), request);
+  for (const invalid of [{}, { conversationId: '../chat-a' }, { ...params, count: 5 }])
+    assert.equal(decodeRequest(JSON.stringify({ ...request, params: invalid })), null);
+  for (const summaries of [[], ['first', '', '🙂'.repeat(59) + '…']])
+    assert.equal(isRpcResult(method, { summaries }), true);
+  for (const summaries of [null, 'first', ['first', null], ['🙂'.repeat(61)]])
+    assert.equal(isRpcResult(method, { summaries }), false);
+  assert.equal(isRpcResult(method, { summaries: [], extra: true }), false);
+});
 const telemetry: TelemetrySnapshot = {
   conversationId: 'conversation_5',
   model: 'gemini',
@@ -72,6 +146,30 @@ const telemetry: TelemetrySnapshot = {
 test('all declared RPC requests survive JSON transport', () => {
   const calls: RpcRequest[] = [
     { method: 'config:get', id: 0 },
+    { method: 'updater:status', id: 'update-status' },
+    { method: 'updater:check', id: 'update-auto', params: {} },
+    { method: 'updater:check', id: 'update-check', params: { force: true } },
+    { method: 'updater:install', id: 'update-current', params: {} },
+    { method: 'updater:install', id: 'update-install', params: { tag: 'v1.2.0' } },
+    { method: 'drafts:get', id: 'draft-get', params: { key: 'composer:abc' } },
+    { method: 'drafts:list', id: 'draft-list', params: { prefix: 'edit:abc:' } },
+    { method: 'drafts:list', id: 'draft-list-all', params: {} },
+    { method: 'drafts:save', id: 'draft-save', params: { key: 'composer:new:abc', text: ' ' } },
+    { method: 'drafts:delete', id: 'draft-delete', params: { key: 'edit:abc:0' } },
+    { method: 'drafts:clear', id: 'draft-clear' },
+    {
+      method: 'mentions:suggest',
+      id: 'edit-mentions',
+      params: { kind: 'mention', query: '', workspacePath: '/work/repo', conversationId: null },
+    },
+    {
+      method: 'config:patch',
+      id: 'draft-toggle',
+      params: {
+        workflow: { draftPersistence: false, composerGitBar: false },
+        telemetry: { showTurnAnomalyBadges: false },
+      },
+    },
     { method: 'config:reset', id: 1 },
     { method: 'config:patch', id: 'x', params: { fonts: { cjk: '星' }, userBubbleTint: true } },
     { method: 'assets:get', id: 2 },
@@ -92,6 +190,14 @@ test('all declared RPC requests survive JSON transport', () => {
       id: 'turn',
       params: { conversationId: 'conv_1-A', turnNumber: 2 },
     },
+    { method: 'git:status', id: 'git-status', params: { workspacePath: '/work/repo' } },
+    { method: 'git:status', id: 'git-force', params: { workspacePath: '/work/repo', force: true } },
+    { method: 'git:listBranches', id: 'git-branches', params: { workspacePath: '/work/repo' } },
+    {
+      method: 'git:checkout',
+      id: 'git-switch',
+      params: { workspacePath: '/work/repo', branch: 'feat/next' },
+    },
     { method: 'quota:get', id: 12 },
     { method: 'quota:refresh', id: 13 },
     { method: 'quota:report', id: 'report', params: quota },
@@ -103,11 +209,40 @@ test('all declared RPC requests survive JSON transport', () => {
   for (const call of calls) assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
 });
 
+test('validates suggestion requests and results', () => {
+  const method = 'mentions:suggest';
+  const request = (params: unknown) => decodeRequest(JSON.stringify({ id: 1, method, params }));
+  assert.ok(request({ kind: 'slash', query: '' }));
+  assert.ok(request({ kind: 'mention', query: 'x'.repeat(256), workspacePath: null }));
+  for (const params of [
+    { kind: 'file', query: '' },
+    { kind: 'slash' },
+    { kind: 'slash', query: 'x'.repeat(257) },
+    { kind: 'mention', query: '', workspacePath: '/'.repeat(4097) },
+    { kind: 'mention', query: '', workspacePath: '/path\0' },
+    { kind: 'mention', query: '', conversationId: '../conversation' },
+    { kind: 'mention', query: '', extra: true },
+  ])
+    assert.equal(request(params), null);
+  const item = { kind: 'slash', value: 'review', label: '/review', source: 'plugin' };
+  assert.equal(isRpcResult(method, { items: [item] }), true);
+  assert.equal(isRpcResult(method, { items: [item], extra: true }), false);
+  assert.equal(isRpcResult(method, { items: [{ ...item, detail: false }] }), false);
+  assert.equal(isRpcResult(method, { items: [{ ...item, source: 'unknown' }] }), false);
+  assert.equal(isRpcResult(method, { items: Array(31).fill(item) }), false);
+});
+
 test('maintenance RPCs, notices and symlink states validate strictly', () => {
   for (const method of ['runtime:reloadRenderer', 'runtime:restartSidecar']) {
     assert.equal(decodeRequest(JSON.stringify({ id: 1, method, params: {} })), null);
   }
-  const runtime = { version: '0.2.0', mode: 'dev', connected: true, circuitOpen: false };
+  const runtime = {
+    version: '0.2.0',
+    mode: 'dev',
+    connected: true,
+    circuitOpen: false,
+    hostVersion: UNKNOWN_HOST_VERSION,
+  };
   assert.equal(isRpcResult('runtime:status', runtime), false);
   assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 'hash' }), true);
   assert.equal(isRpcResult('runtime:status', { ...runtime, bundleHash: 123 }), false);
@@ -463,6 +598,8 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
     runId: 'run-1',
     batchId: 'batch-1',
     role: '审查',
+    reasoningEffort: 'high',
+    usage: { inputTokens: 11, outputTokens: 5, cachedInputTokens: 0, totalTokens: 16 },
     heartbeatAt: 115,
     lastActivity: '正在读取文件',
     conversationId: 'conversation-1',
@@ -475,6 +612,7 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
   const event = { event: 'subagents:workersUpdated', data: [current] };
   assert.deepEqual(decodePushEvent(event), event);
   assert.equal(isRpcResult('subagents:listWorkers', [legacy]), true);
+  assert.equal(isRpcResult('subagents:listWorkers', [{ ...current, reasoningEffort: '' }]), true);
   assert.equal(isRpcResult('subagents:listWorkers', [current, current]), false);
   assert.equal(isRpcResult('subagents:cancelWorker', null), true);
   assert.equal(
@@ -485,6 +623,21 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
     { id: '../worker' },
     { childPid: 123 },
     { status: 'stopped' },
+    { reasoningEffort: 'extreme' },
+    { reasoningEffort: undefined },
+    { reasoningEffort: 1 },
+    { usage: undefined },
+    { usage: null },
+    { usage: [11, 5, 0, 16] },
+    { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+    { usage: { ...current.usage, internal: 2 } },
+    ...[
+      { inputTokens: -1 },
+      { outputTokens: 0.5 },
+      { cachedInputTokens: Infinity },
+      { totalTokens: NaN },
+      { totalTokens: '16' },
+    ].map((fields) => ({ usage: { ...current.usage, ...fields } })),
     { heartbeatAt: null },
     { elapsedMs: -1 },
     { timeoutMs: 0 },
@@ -682,5 +835,304 @@ test('mascot pack RPC and push validate manifests, IDs, and local image data', (
     const data = { ...snapshot, packs };
     assert.equal(isRpcResult('mascots:get', data), false);
     assert.equal(decodePushEvent({ ...event, data }), null);
+  }
+});
+
+test('strictly validates draft keys, UTF-8 sizes, RPC fields and config workflow flag', () => {
+  const key = 'edit:chat_1:0';
+  for (const invalid of [
+    'composer:../chat',
+    'composer:/tmp/chat',
+    'composer:new:..',
+    'composer:\\tmp',
+    'composer:x\n',
+    'composer:x\u0000',
+    'composer:项目',
+    'composer:' + 'a'.repeat(250),
+    'edit:chat:-1',
+    'edit:chat:1.2',
+    'edit:chat:9007199254740992',
+  ]) {
+    assert.equal(isDraftKey(invalid), false);
+    assert.equal(
+      decodeRequest(JSON.stringify({ id: 1, method: 'drafts:get', params: { key: invalid } })),
+      null,
+    );
+  }
+  assert.equal(isDraftKey(key), true);
+  assert.equal(isDraftKey('composer:new:project-a'), true);
+  const request = (method: string, params: unknown) =>
+    decodeRequest(JSON.stringify({ id: 1, method, params }));
+  const max = '🦀'.repeat(DRAFT_MAX_BYTES / 4);
+  assert.ok(request('drafts:save', { key, text: max }));
+  assert.ok(request('drafts:save', { key: 'edit:chat:2', text: 'draft', reverted: true }));
+  assert.equal(
+    request('drafts:save', { key: 'composer:chat', text: 'draft', reverted: true }),
+    null,
+  );
+  assert.equal(
+    request('drafts:save', { key: 'edit:chat:2', text: 'draft', reverted: 'true' }),
+    null,
+  );
+  assert.equal(request('drafts:save', { key, text: max + 'a' }), null);
+  assert.equal(request('drafts:save', { key, text: 'draft', extra: true }), null);
+  assert.equal(request('drafts:list', { prefix: 'edit:../:' }), null);
+  assert.equal(request('drafts:list', { extra: true }), null);
+  assert.equal(request('drafts:delete', { key, text: 'draft' }), null);
+  assert.equal(request('drafts:clear', {}), null);
+  assert.equal(request('config:patch', { workflow: { draftPersistence: 'false' } }), null);
+  assert.ok(isRpcResult('config:get', DEFAULT_CONFIG));
+  assert.equal(
+    isRpcResult('config:get', {
+      ...DEFAULT_CONFIG,
+      workflow: { ...DEFAULT_CONFIG.workflow, draftPersistence: null },
+    }),
+    false,
+  );
+
+  const entry = { key, text: 'draft', updatedAt: 7 };
+  const older = { ...entry, key: 'composer:chat_1', updatedAt: 6 };
+  assert.ok(isRpcResult('drafts:get', null));
+  assert.ok(isRpcResult('drafts:get', entry));
+  assert.ok(isRpcResult('drafts:save', null));
+  assert.ok(isRpcResult('drafts:save', entry));
+  assert.ok(isRpcResult('drafts:get', { ...entry, key: 'edit:chat:2', reverted: true }));
+  assert.equal(isRpcResult('drafts:get', { ...entry, extra: true }), false);
+  assert.equal(isRpcResult('drafts:save', { ...entry, text: ' ' }), false);
+  assert.equal(isRpcResult('drafts:get', { ...entry, updatedAt: -1 }), false);
+  assert.ok(isRpcResult('drafts:list', [entry, older]));
+  assert.equal(isRpcResult('drafts:list', [older, entry]), false);
+  assert.equal(isRpcResult('drafts:list', [entry, entry]), false);
+  assert.ok(isRpcResult('drafts:delete', { deleted: false }));
+  assert.equal(isRpcResult('drafts:delete', { deleted: 0 }), false);
+  assert.ok(isRpcResult('drafts:clear', { cleared: 0 }));
+  assert.equal(isRpcResult('drafts:clear', { cleared: 1.2 }), false);
+});
+
+test('validates partial reading config patches and canonical reading snapshots', () => {
+  const request = (reading: unknown) =>
+    decodeRequest(JSON.stringify({ id: 1, method: 'config:patch', params: { reading } }));
+  const reading = {
+    codeBlockCollapse: false,
+    codeBlockCollapseLines: 32.2,
+    inlineDiffDenoise: false,
+    userMessageExpand: true,
+    userMessagePreviewLines: 18,
+  };
+  assert.deepEqual(request(reading), { id: 1, method: 'config:patch', params: { reading } });
+  assert.ok(request({ userMessageExpand: false }));
+  for (const invalid of [
+    [],
+    null,
+    { extra: true },
+    { codeBlockCollapse: 1 },
+    { inlineDiffDenoise: 'true' },
+    { userMessageExpand: null },
+    { codeBlockCollapseLines: '35' },
+    { userMessagePreviewLines: null },
+  ])
+    assert.equal(request(invalid), null);
+  assert.equal(
+    decodeRequest(
+      '{"id":1,"method":"config:patch","params":{"reading":{"userMessagePreviewLines":1e999}}}',
+    ),
+    null,
+  );
+  assert.ok(isRpcResult('config:get', DEFAULT_CONFIG));
+  assert.equal(isRpcResult('config:get', { ...DEFAULT_CONFIG, reading }), false);
+});
+
+test('validates Git paths, branch names, and RPC results without accepting extra fields', () => {
+  const checkout = (branch: unknown, workspacePath: string) =>
+    decodeRequest(
+      JSON.stringify({ id: 1, method: 'git:checkout', params: { workspacePath, branch } }),
+    );
+  for (const branch of [
+    '',
+    '-f',
+    'a b',
+    'a\tb',
+    'a\nb',
+    'a\u0085b',
+    'a..b',
+    'a~1',
+    'a^',
+    'a:b',
+    'a\\b',
+    'a?b',
+    'a*b',
+    'a[b',
+    'a@{b',
+    'a.',
+    'a.lock',
+    'a/',
+    'a//b',
+    '.hidden',
+    'HEAD',
+    'x'.repeat(256),
+  ]) {
+    assert.equal(isSafeGitBranchName(branch), false, branch);
+    assert.equal(checkout(branch, '/work/repo'), null);
+  }
+  assert.equal(isSafeGitBranchName('feature/本地'), true);
+  assert.equal(isSafeGitBranchName('x'.repeat(255)), true);
+  assert.equal(checkout('main', 'relative'), null);
+  assert.equal(
+    decodeRequest(
+      JSON.stringify({
+        id: 1,
+        method: 'git:status',
+        params: { workspacePath: '/repo', force: 'true' },
+      }),
+    ),
+    null,
+  );
+  const status: GitStatusSnapshot = {
+    repoRoot: '/work/repo',
+    repoName: 'repo',
+    branch: 'main',
+    detached: false,
+    commitShort: 'a1b2c3d',
+    staged: 0,
+    unstaged: 1,
+    untracked: 0,
+    dirtyCount: 1,
+    added: 0,
+    modified: 1,
+    deleted: 0,
+    ahead: 0,
+    behind: 2,
+  };
+  assert.equal(isRpcResult('git:status', status), true);
+  assert.equal(isRpcResult('git:status', null), true);
+  assert.equal(isRpcResult('git:status', { ...status, ahead: -1 }), false);
+  for (const key of ['added', 'modified', 'deleted'] as const) {
+    for (const invalid of [-1, 0.5, '1', undefined])
+      assert.equal(isRpcResult('git:status', { ...status, [key]: invalid }), false, key);
+  }
+  assert.equal(isRpcResult('git:status', { ...status, dirtyCount: 2 }), false);
+  assert.equal(isRpcResult('git:checkout', { branch: 'main', status }), true);
+  assert.equal(
+    isRpcResult('git:checkout', { branch: 'main', status: { ...status, deleted: -1 } }),
+    false,
+  );
+  assert.equal(isRpcResult('git:checkout', { branch: '--force', status }), false);
+  const branch = {
+    name: 'next',
+    current: false,
+    worktreePath: '/work/linked',
+    isOtherWorktree: true,
+  };
+  assert.equal(isRpcResult('git:listBranches', { branches: [branch] }), true);
+  assert.equal(
+    isRpcResult('git:listBranches', { branches: [{ ...branch, worktreePath: 'relative' }] }),
+    false,
+  );
+});
+
+test('telemetry accepts legacy turns and strictly validates optional anomaly fields', () => {
+  const turn = telemetry.turns[0];
+  const snapshot = (fields: Record<string, unknown>) => ({
+    ...telemetry,
+    turns: [{ ...turn, ...fields }],
+  });
+  const withAnomaly = snapshot({
+    compacted: true,
+    cacheDropped: false,
+    anomalyDetail: {
+      prevContextTokens: 142_000,
+      afterContextTokens: 38_000,
+      manualCompaction: true,
+    },
+  });
+  assert.equal(isRpcResult('telemetry:get', telemetry), true);
+  assert.equal(isRpcResult('telemetry:get', withAnomaly), true);
+  assert.equal(
+    isRpcResult('telemetry:get', snapshot({ anomalyDetail: { manualCompaction: false } })),
+    true,
+  );
+  const event = { event: 'telemetry:updated', data: withAnomaly };
+  assert.deepEqual(decodePushEvent(event), event);
+  for (const fields of [
+    { compacted: 1 },
+    { cacheDropped: 'true' },
+    { anomalyDetail: null },
+    { anomalyDetail: { prevCacheHitRate: 1.1 } },
+    { anomalyDetail: { gapMs: -1 } },
+    { anomalyDetail: { prevContextTokens: 0.4 } },
+    { anomalyDetail: { manualCompaction: 'true' } },
+    { anomalyDetail: { unknown: true } },
+  ])
+    assert.equal(isRpcResult('telemetry:get', snapshot(fields)), false);
+  assert.equal(
+    decodeRequest(
+      JSON.stringify({
+        id: 1,
+        method: 'config:patch',
+        params: { workflow: { composerGitBar: 'true' } },
+      }),
+    ),
+    null,
+  );
+});
+
+test('validates updater requests, results and progress pushes at the bridge boundary', () => {
+  for (const [method, params] of [
+    ['updater:status', {}],
+    ['updater:check', null],
+    ['updater:check', { force: 'true' }],
+    ['updater:check', { force: true, extra: true }],
+    ['updater:install', { tag: 'v1.2.0-rc.1' }],
+    ['updater:install', { tag: 'v01.2.0' }],
+    ['updater:install', { tag: 'v1.2.0\n' }],
+    ['updater:install', { tag: 'v1.2.0', path: '/tmp/file' }],
+  ]) {
+    assert.equal(decodeRequest(JSON.stringify({ id: 1, method, params })), null);
+  }
+
+  const status: UpdaterStatus = {
+    currentVersion: '1.1.0',
+    mode: 'installed',
+    phase: 'downloading',
+    lastCheckedAt: 1,
+    available: {
+      tag: 'v1.2.0',
+      version: '1.2.0',
+      publishedAt: null,
+      releaseUrl: 'https://example.test/release',
+      notes: '更新',
+      assetName: 'agy-aether-v1.2.0.tar.gz',
+      assetUrl: 'https://example.test/package',
+      checksumUrl: 'https://example.test/checksum',
+      assetSize: 20,
+    },
+    progress: {
+      phase: 'downloading',
+      downloadedBytes: 5,
+      totalBytes: 20,
+      percent: 25,
+      message: '下载',
+    },
+    error: null,
+    rollbackNotice: null,
+  };
+  const event = (data: unknown) => ({ event: 'updater:progress', data });
+  for (const method of ['updater:status', 'updater:check', 'updater:install'] as const) {
+    assert.equal(isRpcResult(method, status), true);
+  }
+  assert.deepEqual(decodePushEvent(event(status)), event(status));
+  for (const invalid of [
+    { ...status, phase: 'finished' },
+    { ...status, mode: 'unknown' },
+    { ...status, extra: true },
+    { ...status, progress: { ...status.progress, downloadedBytes: -1 } },
+    { ...status, progress: { ...status.progress, percent: 101 } },
+    { ...status, progress: { ...status.progress, phase: 'extracting' } },
+    { ...status, available: { ...status.available, releaseUrl: 'javascript:invalid' } },
+    { ...status, available: { ...status.available, assetName: '../package.zip' } },
+    { ...status, available: { ...status.available, version: '2.0.0' } },
+  ]) {
+    assert.equal(isRpcResult('updater:status', invalid), false);
+    assert.equal(decodePushEvent(event(invalid)), null);
   }
 });

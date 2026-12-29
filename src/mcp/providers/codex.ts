@@ -7,6 +7,7 @@ import {
   isSafeModel,
   REASONING_EFFORTS,
   redactSensitiveText,
+  type SubagentUsage,
   type WorkerProgressUpdate,
 } from '../../shared/subagents.ts';
 import {
@@ -89,6 +90,16 @@ function readSessionId(event: Record<string, unknown>) {
     : null;
 }
 
+function addTurnUsage(event: Record<string, unknown>, total: SubagentUsage) {
+  if (event.type !== 'turn.completed' || !isRecord(event.usage)) return false;
+  const usage = readUsage(event.usage);
+  total.inputTokens += usage.inputTokens;
+  total.cachedInputTokens += usage.cachedInputTokens;
+  total.outputTokens += usage.outputTokens;
+  total.totalTokens += usage.totalTokens;
+  return usage.totalTokens > 0;
+}
+
 function parseOutput(raw: string, mode: 'strict' | 'partial' = 'strict') {
   let sessionId: string | null = null;
   const messages: string[] = [];
@@ -97,13 +108,7 @@ function parseOutput(raw: string, mode: 'strict' | 'partial' = 'strict') {
     sessionId = readSessionId(event) ?? sessionId;
     if (mode === 'strict' && (event.type === 'turn.failed' || event.type === 'error'))
       throw new Error('Codex turn failed');
-    if (event.type === 'turn.completed' && isRecord(event.usage)) {
-      const turnUsage = readUsage(event.usage);
-      usage.inputTokens += turnUsage.inputTokens;
-      usage.cachedInputTokens += turnUsage.cachedInputTokens;
-      usage.outputTokens += turnUsage.outputTokens;
-      usage.totalTokens += turnUsage.totalTokens;
-    }
+    addTurnUsage(event, usage);
     if (
       event.type === 'item.completed' &&
       isRecord(event.item) &&
@@ -331,6 +336,7 @@ async function run(options: CliRunOptions, worker: boolean) {
     args.push('-c', 'model_reasoning_effort="' + options.effort + '"');
   if (options.sessionId) args.push(options.sessionId);
   args.push('-');
+  const liveUsage = emptyUsage();
   return invokeCli(
     'codex',
     timeoutMs === undefined ? options : { ...options, timeoutMs },
@@ -342,6 +348,9 @@ async function run(options: CliRunOptions, worker: boolean) {
       parsePartial: (raw) => parseOutput(raw, 'partial'),
       recoverUsage: (context) => recoverCodexUsage(context, options.home),
       readSessionId,
+      readUsage(event) {
+        if (addTurnUsage(event, liveUsage)) return { ...liveUsage };
+      },
     },
   );
 }

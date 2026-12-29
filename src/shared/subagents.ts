@@ -59,6 +59,26 @@ export interface SubagentUsage {
   cachedInputTokens: number;
   totalTokens: number;
 }
+
+export function isSubagentUsage(value: unknown): value is SubagentUsage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const usage = value as Record<string, unknown>;
+  const keys = ['inputTokens', 'outputTokens', 'cachedInputTokens', 'totalTokens'];
+  return (
+    Object.keys(usage).length === keys.length &&
+    keys.every((key) => {
+      const count = usage[key];
+      return (
+        Object.hasOwn(usage, key) &&
+        typeof count === 'number' &&
+        Number.isInteger(count) &&
+        count >= 0
+      );
+    })
+  );
+}
+
+export const MAX_WORKER_SUMMARIES = 120;
 export const WORKER_PROGRESS_KINDS = [
   'phase',
   'thinking',
@@ -96,7 +116,10 @@ export function isWorkerProgressText(value: unknown, maxLength: number): value i
   );
 }
 
-export function isWorkerProgressEvent(value: unknown): value is WorkerProgressEvent {
+export function isWorkerProgressEvent(
+  value: unknown,
+  maxLength = MAX_WORKER_PROGRESS_SUMMARY,
+): value is WorkerProgressEvent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const { at, kind, summary } = value as Record<keyof WorkerProgressEvent, unknown>;
   return (
@@ -104,7 +127,7 @@ export function isWorkerProgressEvent(value: unknown): value is WorkerProgressEv
     Number.isSafeInteger(at) &&
     at >= 0 &&
     WORKER_PROGRESS_KINDS.some((entry) => entry === kind) &&
-    isWorkerProgressText(summary, MAX_WORKER_PROGRESS_SUMMARY)
+    isWorkerProgressText(summary, maxLength)
   );
 }
 
@@ -127,6 +150,8 @@ export interface WorkerSummary {
   timeoutMs?: number;
   elapsedMs?: number;
   alive?: boolean;
+  reasoningEffort?: ReasoningEffort;
+  usage?: SubagentUsage;
 }
 export interface WorkerRunRecord extends WorkerSummary {
   cwd: string;
@@ -245,13 +270,24 @@ export function redactSensitiveText(text: string, secrets: readonly string[] = [
     );
 }
 
+function truncateWorkerText(text: string, limit: number, atLimit = false): string {
+  if (text.length < limit || (text.length === limit && (!atLimit || text.endsWith('...'))))
+    return text;
+  const budget = limit - 3;
+  const prefix = text.slice(0, budget + 1);
+  const boundary = prefix
+    .split('')
+    .findLastIndex((character) => /[\s,，;；、。.：:|/]/.test(character));
+  const trim = (end: number) =>
+    prefix.slice(0, end).replace(/[\s,，;；、。.：:|/\uD800-\uDBFF]+$/u, '');
+  return (trim(boundary < 0 ? budget : boundary) || trim(budget)) + '...';
+}
+
 function sanitizeWorkerText(text: string, limit: number, secrets: readonly string[]): string {
-  return redactSensitiveText(text, secrets)
+  const clean = redactSensitiveText(text, secrets)
     .replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ')
-    .trim()
-    .slice(0, limit)
-    .replace(/[\uD800-\uDBFF]$/u, '')
-    .trimEnd();
+    .trim();
+  return truncateWorkerText(clean, limit);
 }
 
 export function sanitizeWorkerActivity(text: string, secrets: readonly string[] = []): string {
@@ -263,6 +299,11 @@ export function sanitizeWorkerProgressSummary(
   secrets: readonly string[] = [],
 ): string {
   return sanitizeWorkerText(text, MAX_WORKER_PROGRESS_SUMMARY, secrets);
+}
+
+export function displayWorkerProgressSummary(text: string): string {
+  // Older writers hard-cut summaries at the limit without marking the truncation.
+  return truncateWorkerText(text, MAX_WORKER_PROGRESS_SUMMARY, true);
 }
 
 export function sanitizeWorkerPhase(text: string, secrets: readonly string[] = []): string {

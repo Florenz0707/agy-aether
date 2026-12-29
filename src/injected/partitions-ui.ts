@@ -7,6 +7,8 @@ import type { RendererContext, RendererModule, RendererState } from './index.ts'
 import {
   findSidebarProjectContainer,
   findSidebarProjectItems,
+  findSidebarVirtualList,
+  findSidebarVirtualizer,
   getSidebarConversationProjectKeys,
   getSidebarProjectKeys,
   getSidebarProjectLabel,
@@ -16,10 +18,12 @@ import {
   sidebarActionTriggers,
   sidebarConversationRows,
   sidebarDensityProjectRows,
-  sidebarDensityRoots,
+  sidebarMoreControls,
   sidebarProjectAttributes,
   sidebarProjectsHeading,
   sidebarSectionHeaders,
+  type SidebarVirtualizer,
+  type SidebarVirtualizerOptions,
 } from './selectors.ts';
 import {
   attachTooltip,
@@ -40,6 +44,7 @@ const own = '[data-aether-ui]';
 const collapsedAttribute = 'data-aether-partition-hidden';
 const flowAttribute = 'data-aether-partition-flow';
 const flowItemAttribute = 'data-aether-flow-item';
+const ordinaryAttribute = 'data-aether-partition-ordinary';
 const memberAttribute = 'data-aether-partition-member';
 const positionAttribute = 'data-aether-partition-pos';
 const uiKitStyle = "[data-aether-ui='ui-kit-style']";
@@ -73,9 +78,10 @@ const maxNameLength = 128;
 const observerWindowMs = 100;
 const observerSyncLimit = 8;
 const observerDelayMs = 50;
+const MAX_EXPANDED_VIRTUAL_ROWS = 600;
 
 const sidebarProjectSurface = `${sidebarDensityProjectRows}, [data-testid='project-header-container']`;
-const sidebarHierarchyScope = `:where(${sidebarDensityRoots})`;
+const sidebarHierarchyScope = `:where([${ordinaryAttribute}], [${flowAttribute}])`;
 
 const css = `
 [data-aether-partition-hidden] { display: none !important; }
@@ -164,7 +170,7 @@ const css = `
   border-block-end: 1px solid var(--aether-partition-edge);
   margin-block-end: var(--aether-partition-card-gap, 7px);
 }
-${sidebarHierarchyScope} :is(${sidebarProjectSurface}) {
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not(:where(${sidebarMoreControls})) {
   font-size: 13px !important; font-weight: 500;
 }
 ${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not([data-aether-partition-pos]) {
@@ -176,7 +182,7 @@ ${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not([data-aether-partitio
 ${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is(div, a, button):not([data-aether-ui], [data-aether-partition-pos], :hover) {
   background-color: transparent !important;
 }
-${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is([data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], .truncate) {
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is([data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], .truncate):not(:where(${sidebarMoreControls}, ${sidebarMoreControls} *)) {
   font-size: 13px !important;
 }
 ${sidebarHierarchyScope} :is(${sidebarConversationRows}),
@@ -210,6 +216,12 @@ ${sidebarHierarchyScope} :is(${sidebarConversationRows}) :is([data-testid*='conv
     border-inline-start: 1px solid color-mix(in srgb, var(--foreground, CanvasText) 12%, transparent);
     pointer-events: none;
   }
+}
+[data-aether-partition-member][data-aether-partition-pos] ${sidebarMoreControls}:not(:where(:is(${sidebarConversationRows}) *)) {
+  margin-inline-start: 16px;
+}
+[data-aether-partition-member][data-aether-partition-pos]${sidebarMoreControls} {
+  padding-inline-start: 16px;
 }
 [data-aether-partition-member][data-aether-partition-pos] :is(${sidebarConversationRows}),
 [data-aether-partition-member][data-aether-partition-pos]:is(${sidebarConversationRows}) {
@@ -393,15 +405,19 @@ function setAttr(element: Element, key: string, value: string | null) {
   else element.setAttribute(key, value);
 }
 
+function expandableCount(count: number) {
+  return Number.isInteger(count) && count > 0 && count <= MAX_EXPANDED_VIRTUAL_ROWS;
+}
+
+const allVirtualIndices: NonNullable<SidebarVirtualizer['options']['rangeExtractor']> = ({
+  count,
+}) => Array.from({ length: count }, (_, index) => index);
+
 function projectRows(container: Element, previousVirtualList?: Element) {
   const items = findSidebarProjectItems(container);
-  const first = items[0];
-  const indexedList = first?.closest('[data-index]')?.parentElement;
-  let list =
-    (indexedList && container.contains(indexedList) ? indexedList : first?.parentElement) ??
-    previousVirtualList ??
-    container;
-  while (list !== container && items.some((item) => !list.contains(item))) {
+  const virtualList = findSidebarVirtualList(container, items) ?? previousVirtualList;
+  let list = virtualList ?? items[0]?.parentElement ?? container;
+  while (!virtualList && list !== container && items.some((item) => !list.contains(item))) {
     list = list.parentElement ?? container;
   }
   const candidates = new Map<Element, Element | null>();
@@ -413,10 +429,56 @@ function projectRows(container: Element, previousVirtualList?: Element) {
   const rows = new Map(
     [...candidates].filter((entry): entry is [Element, Element] => entry[1] !== null),
   );
-  const isVirtualized = items.length
-    ? [...rows.keys()].some((row) => row.getAttribute('data-index') !== null)
-    : list === previousVirtualList;
-  return { list, items: rows, isVirtualized };
+  return { list, items: rows, isVirtualized: !!virtualList };
+}
+
+const partitionViews = new WeakMap<
+  Document,
+  {
+    container: Element;
+    list: Element;
+    isVirtualized: boolean;
+    expansionActive: boolean;
+    minBlockSizeProtected: boolean;
+  }
+>();
+
+export function getPartitionsDiagnostics(doc: Document) {
+  const view = partitionViews.get(doc);
+  const container =
+    findSidebarProjectContainer(doc) ?? (view?.container.isConnected ? view.container : null);
+  const previousVirtualList =
+    view?.isVirtualized && view.container === container && container.contains(view.list)
+      ? view.list
+      : undefined;
+  const layout = container ? projectRows(container, previousVirtualList) : undefined;
+  const list = layout?.list;
+  const children = list ? [...list.children] : [];
+  const stats = { maxHooksSeen: 0 };
+  const virtualizer =
+    container && list && layout?.isVirtualized
+      ? findSidebarVirtualizer(list, container, stats)
+      : undefined;
+  let virtualizerItems: number | null = null;
+  try {
+    virtualizerItems = virtualizer?.getVirtualItems().length ?? null;
+  } catch {
+    // A detached host virtualizer can fail to read the current range.
+  }
+  const count = virtualizer?.options.count;
+  return {
+    hasContainer: !!container,
+    isVirtualized: layout?.isVirtualized ?? false,
+    listChildCount: children.length,
+    indexedChildCount: children.filter((child) => child.hasAttribute('data-index')).length,
+    flowActive: list?.hasAttribute(flowAttribute) ?? false,
+    virtualizerFound: !!virtualizer,
+    virtualizerCount: count !== undefined && Number.isFinite(count) ? count : null,
+    virtualizerItems,
+    expansionActive: view?.list === list && (view?.expansionActive ?? false),
+    minBlockSizeProtected: view?.list === list && (view?.minBlockSizeProtected ?? false),
+    maxHooksSeen: stats.maxHooksSeen,
+  };
 }
 
 export function createPartitionsUi(doc: Document): RendererModule {
@@ -526,6 +588,11 @@ export function createPartitionsUi(doc: Document): RendererModule {
       { order: string; priority: string; hadStyle: boolean }
     >();
     const conversationOwners = new Map<Element, Element>();
+    const ordinaryValue = list.getAttribute(ordinaryAttribute);
+    const listStyle = (list as HTMLElement).style;
+    let originalMinBlockSize:
+      { value: string; priority: string; hadStyle: boolean; hostHeight: number } | undefined;
+    let expansion: { virtualizer: SidebarVirtualizer; restore: () => void } | undefined;
     let drag: string | null = null;
 
     function getProject(item: Element, state = current()) {
@@ -806,12 +873,14 @@ export function createPartitionsUi(doc: Document): RendererModule {
       for (const [item, row] of rows) {
         if (item.contains(target)) return row.keys;
       }
-      const block = conversation && conversation.closest('[data-index]');
+      let block: Element | null = conversation;
+      while (block && block.parentElement !== list) block = block.parentElement;
       const owner = block && conversationOwners.get(block);
       return owner ? rows.get(owner)?.keys : undefined;
     }
 
     function trackMenuTrigger(event: Event) {
+      if (isVirtualized && !list.hasAttribute(flowAttribute)) return;
       const target = event.target as Element | null;
       if (target?.nodeType !== 1 || target.closest(own) || target.closest(sidebarActionMenus))
         return;
@@ -1459,6 +1528,136 @@ export function createPartitionsUi(doc: Document): RendererModule {
       setOrder(item, order);
     }
 
+    function protectVirtualHeight(enabled: boolean) {
+      const property = 'min-block-size';
+      if (!enabled) {
+        if (!originalMinBlockSize) return;
+        const { value, priority, hadStyle } = originalMinBlockSize;
+        listStyle.setProperty(property, value, priority);
+        if (!hadStyle && list.getAttribute('style') === '') list.removeAttribute('style');
+        originalMinBlockSize = undefined;
+        return;
+      }
+      const hostHeight = listStyle.height.endsWith('px')
+        ? Number.parseFloat(listStyle.height)
+        : (originalMinBlockSize?.hostHeight ?? list.getBoundingClientRect().height);
+      originalMinBlockSize ??= {
+        value: listStyle.getPropertyValue(property),
+        priority: listStyle.getPropertyPriority(property),
+        hadStyle: list.hasAttribute('style'),
+        hostHeight,
+      };
+      const original = originalMinBlockSize.value;
+      const minHeight = Math.max(
+        hostHeight,
+        original.endsWith('px') ? Number.parseFloat(original) : 0,
+      );
+      const value = `${minHeight}px`;
+      if (
+        listStyle.getPropertyValue(property) !== value ||
+        listStyle.getPropertyPriority(property) !== 'important'
+      )
+        listStyle.setProperty(property, value, 'important');
+    }
+
+    function clearFlow() {
+      setAttr(list, flowAttribute, null);
+      protectVirtualHeight(false);
+      for (const item of flowItems.keys()) releaseFlowItem(item);
+      for (const [item, entry] of rows) release(item, entry);
+      conversationOwners.clear();
+      for (const entry of headers.values()) entry.root.remove();
+      toolbar.remove();
+      divider.remove();
+    }
+
+    function restoreVirtualizer() {
+      const active = expansion;
+      expansion = undefined;
+      active?.restore();
+    }
+
+    function expandVirtualizer(virtualizer: SidebarVirtualizer) {
+      const originalSetOptions = virtualizer.setOptions;
+      const adjustment = 'shouldAdjustScrollPositionOnItemSizeChange';
+      const originalAdjustment = Object.getOwnPropertyDescriptor(virtualizer, adjustment);
+      const skipScrollAdjustment = () => false;
+      const patchedAdjustment = Reflect.defineProperty(
+        virtualizer,
+        adjustment,
+        originalAdjustment?.configurable === false
+          ? { value: skipScrollAdjustment }
+          : {
+              get: () => skipScrollAdjustment,
+              set() {
+                // The host can assign its predicate again during a React render.
+              },
+              configurable: true,
+              enumerable: originalAdjustment?.enumerable ?? false,
+            },
+      );
+      let { overscan, rangeExtractor } = virtualizer.options;
+      let nativeAdjustment = virtualizer.options[adjustment];
+      let hasNativeAdjustment = Object.hasOwn(virtualizer.options, adjustment);
+      function nativeOptions(options: SidebarVirtualizerOptions) {
+        const result = { ...options, overscan, rangeExtractor };
+        if (hasNativeAdjustment) result[adjustment] = nativeAdjustment;
+        else delete result[adjustment];
+        return result;
+      }
+
+      function restorePatch() {
+        virtualizer.setOptions = originalSetOptions;
+        if (!patchedAdjustment) return;
+        if (originalAdjustment) Object.defineProperty(virtualizer, adjustment, originalAdjustment);
+        else delete virtualizer[adjustment];
+      }
+
+      expansion = {
+        virtualizer,
+        restore() {
+          restorePatch();
+          originalSetOptions.call(virtualizer, nativeOptions(virtualizer.options));
+          virtualizer.options.onChange?.(virtualizer, false);
+        },
+      };
+      virtualizer.setOptions = function (options) {
+        if (options[adjustment] !== skipScrollAdjustment) {
+          nativeAdjustment = options[adjustment];
+          hasNativeAdjustment = Object.hasOwn(options, adjustment);
+        }
+        if (options.rangeExtractor !== allVirtualIndices) {
+          ({ overscan, rangeExtractor } = options);
+        } else if (options.overscan !== virtualizer.options.overscan) {
+          // The host can spread the expanded options and supply a new native overscan.
+          overscan = options.overscan;
+        }
+        if (!expandableCount(options.count)) {
+          // Keep the flow tall when React switches back to mounting only a window.
+          restorePatch();
+          expansion = undefined;
+          protectVirtualHeight(true);
+          originalSetOptions.call(this, nativeOptions(options));
+          return;
+        }
+        if (patchedAdjustment && originalAdjustment?.configurable === false)
+          virtualizer[adjustment] = skipScrollAdjustment;
+        originalSetOptions.call(this, {
+          ...options,
+          overscan: Math.max(overscan ?? 0, options.count),
+          rangeExtractor: allVirtualIndices,
+          ...(hasNativeAdjustment && { [adjustment]: skipScrollAdjustment }),
+        });
+      };
+      virtualizer.setOptions(virtualizer.options);
+      if (
+        virtualizer.getVirtualItems().length < virtualizer.options.count &&
+        typeof virtualizer.measure === 'function'
+      )
+        virtualizer.measure();
+      virtualizer.options.onChange?.(virtualizer, false);
+    }
+
     function renderFlow(
       groups: Map<string, ProjectGroup>,
       groupFor: (item: Element) => ProjectGroup | undefined,
@@ -1545,6 +1744,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
       groups: Map<string, ProjectGroup>,
       groupFor: (item: Element) => ProjectGroup | undefined,
     ) {
+      setAttr(list, ordinaryAttribute, '');
       const orderedSlots = [...list.childNodes].filter((item): item is Comment =>
         slots.has(item as Comment),
       );
@@ -1579,6 +1779,28 @@ export function createPartitionsUi(doc: Document): RendererModule {
     }
 
     function render(state: ProjectPartitionsState, items: Map<Element, Element>) {
+      if (isVirtualized) {
+        const virtualizer = findSidebarVirtualizer(list, container);
+        if (expansion && expansion.virtualizer !== virtualizer) {
+          protectVirtualHeight(true);
+          restoreVirtualizer();
+        }
+        if (virtualizer && expandableCount(virtualizer.options.count) && !expansion) {
+          expandVirtualizer(virtualizer);
+          items = projectRows(container, list).items;
+        }
+        const active = expansion?.virtualizer;
+        const fullRange = active && active.getVirtualItems().length >= active.options.count;
+        protectVirtualHeight(!fullRange);
+        if (
+          active &&
+          !fullRange &&
+          !items.size &&
+          !list.hasAttribute(flowAttribute) &&
+          [...list.children].filter((row) => !row.matches(own)).length < active.options.count
+        )
+          return;
+      }
       for (const [item, entry] of rows) if (!items.has(item)) release(item, entry);
       for (const [item, source] of items) {
         const entry = rows.get(item);
@@ -1610,26 +1832,39 @@ export function createPartitionsUi(doc: Document): RendererModule {
       syncMenu(state);
     }
 
-    return {
+    const controls = {
       container,
       list,
       isVirtualized,
+      get expansionActive() {
+        return !!expansion;
+      },
+      get minBlockSizeProtected() {
+        return !!originalMinBlockSize;
+      },
       render,
       syncMenu,
       close() {
+        if (partitionViews.get(doc) === controls) partitionViews.delete(doc);
         events.abort();
         modal?.close();
         confirmation?.close();
         create.tooltip.destroy();
         menuView?.close();
-        for (const [item, entry] of rows) release(item, entry);
-        for (const item of flowItems.keys()) releaseFlowItem(item);
-        if (isVirtualized) setAttr(list, flowAttribute, null);
+        if (isVirtualized) {
+          clearFlow();
+          restoreVirtualizer();
+        } else {
+          for (const [item, entry] of rows) release(item, entry);
+          setAttr(list, ordinaryAttribute, ordinaryValue);
+        }
         for (const entry of headers.values()) entry.close();
         toolbar.remove();
         divider.remove();
       },
     };
+    partitionViews.set(doc, controls);
+    return controls;
   }
 
   function sync() {
@@ -1637,7 +1872,10 @@ export function createPartitionsUi(doc: Document): RendererModule {
     syncing = true;
     try {
       const state = current();
-      const container = state ? findSidebarProjectContainer(doc) : null;
+      const container = state
+        ? (findSidebarProjectContainer(doc) ??
+          (view?.container.isConnected ? view.container : null))
+        : null;
       if (!state || !container) {
         view?.close();
         view = undefined;
@@ -1728,8 +1966,12 @@ export function createPartitionsUi(doc: Document): RendererModule {
             changes.some(({ type, target, attributeName, addedNodes, removedNodes }) => {
               if (view?.container.isConnected && !view.container.contains(target)) return false;
               if (target.nodeType === 1 && (target as Element).closest(own)) return false;
-              if (type === 'attributes')
-                return attributeName !== null && sidebarProjectAttributes.includes(attributeName);
+              if (type === 'attributes') {
+                return (
+                  (attributeName === 'style' && target === view?.list && view.isVirtualized) ||
+                  (attributeName !== null && sidebarProjectAttributes.includes(attributeName))
+                );
+              }
               return [...addedNodes, ...removedNodes].some(
                 (node) => node.nodeType === 1 && !(node as Element).matches(own),
               );

@@ -10,6 +10,7 @@ import {
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { createWorkspaceActions } from '../src/core/workspace-actions.ts';
+import { CONVERSATION_SEARCH_LIMIT } from '../src/shared/conversation-search.ts';
 import { tempDir } from './helpers.ts';
 
 const conversationId = '6f17935b-d1e2-4990-bf93-3d78c2d36263';
@@ -207,9 +208,137 @@ test('rejects symlinks in transcript directories and at the transcript file', as
   mkdirSync(dirname(logs), { recursive: true });
   symlinkSync(outside, logs, 'dir');
   await assert.rejects(actions.exportMarkdown({ conversationId }), /符号链接/);
+  await assert.rejects(actions.turnSummaries({ conversationId }), /符号链接/);
+  await assert.rejects(
+    actions.searchConversation({ conversationId, query: 'private', scope: 'all' }),
+    /符号链接/,
+  );
 
   const separate = fixture(t);
   mkdirSync(separate.logs, { recursive: true });
   symlinkSync(join(outside, 'transcript.jsonl'), join(separate.logs, 'transcript.jsonl'), 'file');
   await assert.rejects(separate.actions.exportMarkdown({ conversationId }), { code: 'ELOOP' });
+  await assert.rejects(separate.actions.turnSummaries({ conversationId }), { code: 'ELOOP' });
+  await assert.rejects(
+    separate.actions.searchConversation({ conversationId, query: 'private', scope: 'all' }),
+    { code: 'ELOOP' },
+  );
+});
+
+test('summarizes user input from complete local history while preserving empty turn positions', async (t) => {
+  const { actions, logs, calls } = fixture(t);
+  assert.deepEqual(await actions.turnSummaries({ conversationId }), { summaries: [] });
+  await assert.rejects(actions.turnSummaries({ conversationId: '../outside' }), /ID/);
+  mkdirSync(logs, { recursive: true });
+  const recent = { type: 'USER_INPUT', user_input: { user_response: ' Last\t question  ' } };
+  writeFileSync(join(logs, 'transcript.jsonl'), JSON.stringify(recent));
+  assert.deepEqual(await actions.turnSummaries({ conversationId }), {
+    summaries: ['Last question'],
+  });
+  const rows = [
+    { type: 'PLANNER_RESPONSE', content: '<USER_REQUEST>Model output</USER_REQUEST>' },
+    { type: 'SYSTEM_MESSAGE', content: 'System output' },
+    {
+      type: 'USER_INPUT',
+      content:
+        '<CONTEXT_SUMMARY>Old context</CONTEXT_SUMMARY> Outside text ' +
+        '<USER_REQUEST>  First\n<ADDITIONAL_METADATA>Internal\nmetadata</ADDITIONAL_METADATA>  question   </USER_REQUEST>' +
+        '<SYSTEM_MESSAGE>Internal system message</SYSTEM_MESSAGE> Outside reply',
+    },
+    { type: 'PLANNER_RESPONSE', content: 'Exclude the reply' },
+    { type: 'USER_INPUT' },
+    { type: 'PLANNER_RESPONSE', content: 'Reply for an empty input' },
+    {
+      type: 'USER_INPUT',
+      text: 'Plain<CONTEXT_SUMMARY>Ignore this</CONTEXT_SUMMARY> question</USER_REQUEST>',
+    },
+    { type: 'USER_INPUT', text: '🙂'.repeat(61) },
+    recent,
+  ];
+  writeFileSync(
+    join(logs, 'transcript_full.jsonl'),
+    rows.map((row) => JSON.stringify(row)).join('\n') + '\n{"type":',
+  );
+  assert.deepEqual(await actions.turnSummaries({ conversationId }), {
+    summaries: ['First question', '', 'Plain question', '🙂'.repeat(59) + '…', 'Last question'],
+  });
+  assert.deepEqual(calls, []);
+});
+
+test('does not produce turn summaries from system records, replies or metadata-only input', async (t) => {
+  const { actions, logs } = fixture(t);
+  mkdirSync(logs, { recursive: true });
+  const rows = [
+    { type: 'SYSTEM_MESSAGE', content: 'System instructions' },
+    { type: 'USER_INPUT', content: '<ADDITIONAL_METADATA>Internal</ADDITIONAL_METADATA>' },
+    { type: 'PLANNER_RESPONSE', content: 'Model output' },
+  ];
+  writeFileSync(join(logs, 'transcript.jsonl'), rows.map((row) => JSON.stringify(row)).join('\n'));
+  assert.deepEqual(await actions.turnSummaries({ conversationId }), { summaries: [] });
+});
+
+test('searches complete local history for literal user and assistant matches', async (t) => {
+  const { actions, logs, calls } = fixture(t);
+  const params = { conversationId, query: 'needle [v1]', scope: 'all' } as const;
+  assert.deepEqual(await actions.searchConversation(params), { hits: [] });
+  await assert.rejects(
+    actions.searchConversation({ ...params, conversationId: '../elsewhere' }),
+    /ID/,
+  );
+  mkdirSync(logs, { recursive: true });
+  const recent = { type: 'USER_INPUT', user_input: { user_response: 'Ask Needle [V1]' } };
+  writeFileSync(join(logs, 'transcript.jsonl'), JSON.stringify(recent));
+  assert.equal((await actions.searchConversation(params)).hits[0]?.turn, 1);
+  const full = [
+    { type: 'USER_INPUT', content: 'First question' },
+    { type: 'PLANNER_RESPONSE', content: 'Agent says: Earlier\n NEEDLE [V1]' },
+    { type: 'GENERIC', content: 'tool needle [v1]' },
+    { type: 'USER_INPUT' },
+    recent,
+    { type: 'PLANNER_RESPONSE', text: '智能体说 ： needle [v1] again' },
+    ...Array.from({ length: CONVERSATION_SEARCH_LIMIT }, (_, index) => ({
+      type: 'USER_INPUT',
+      text: `needle [v1] ${index}`,
+    })),
+  ];
+  writeFileSync(
+    join(logs, 'transcript_full.jsonl'),
+    full.map((row) => JSON.stringify(row)).join('\n') + '\n{"type":',
+  );
+  const [{ hits }, assistant, user] = await Promise.all([
+    actions.searchConversation(params),
+    actions.searchConversation({ ...params, scope: 'assistant' }),
+    actions.searchConversation({ ...params, scope: 'user' }),
+  ]);
+  assert.equal(hits.length, CONVERSATION_SEARCH_LIMIT);
+  assert.deepEqual(hits.slice(0, 3), [
+    {
+      turn: 1,
+      role: 'AI',
+      before: 'Earlier ',
+      match: 'NEEDLE [V1]',
+      after: '',
+      anchorText: 'Earlier NEEDLE [V1]',
+    },
+    {
+      turn: 3,
+      role: '用户',
+      before: 'Ask ',
+      match: 'Needle [V1]',
+      after: '',
+      anchorText: 'Ask Needle [V1]',
+    },
+    {
+      turn: 3,
+      role: 'AI',
+      before: '',
+      match: 'needle [v1]',
+      after: ' again',
+      anchorText: 'needle [v1] again',
+    },
+  ]);
+  assert.deepEqual(assistant.hits, [hits[0], hits[2]]);
+  assert.equal(user.hits.length, CONVERSATION_SEARCH_LIMIT);
+  assert.ok(user.hits.every(({ role }) => role === '用户'));
+  assert.deepEqual(calls, []);
 });

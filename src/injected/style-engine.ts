@@ -28,6 +28,19 @@ ${chat.conversation} :is(${chat.workedFor}, ${chat.toolGroup}, ${chat.systemTool
 }
 `;
 
+const composerChromeCss = `
+.surface-composer:has(.surface-composer-card) {
+  background: transparent !important;
+  border: 0 !important;
+  outline: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  --tw-ring-shadow: 0 0 #0000 !important;
+  --tw-ring-offset-shadow: 0 0 #0000 !important;
+  --tw-shadow: 0 0 #0000 !important;
+}
+`;
+
 const compactSidebarAttribute = 'data-aether-compact-sidebar';
 const compactSidebarRoot = `html[${compactSidebarAttribute}]`;
 const sidebarScope = `${compactSidebarRoot} :where(${sidebarDensityRoots})`;
@@ -96,7 +109,14 @@ interface StyleState {
   assets: Partial<Assets>;
 }
 
-const slots = ['custom-css', 'fonts', 'user-bubble', 'compact-sidebar', 'compact'] as const;
+const slots = [
+  'custom-css',
+  'composer-chrome',
+  'fonts',
+  'user-bubble',
+  'compact-sidebar',
+  'compact',
+] as const;
 
 export function createStyleEngine(
   doc: Pick<Document, 'head' | 'documentElement' | 'createElement'>,
@@ -120,6 +140,7 @@ export function createStyleEngine(
       'compact-sidebar': compactSidebar ? compactSidebarCss : '',
       'user-bubble': tintBubble ? userBubbleCss(config) : '',
       fonts: config.enabled ? buildFontCss(config.fonts) : '',
+      'composer-chrome': composerChromeCss,
       'custom-css': config.customCssEnabled && css?.status === 'ready' ? css.content : '',
     };
 
