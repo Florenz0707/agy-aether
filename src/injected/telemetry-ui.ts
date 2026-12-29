@@ -579,7 +579,7 @@ export function createTelemetryUi(
     signal.addEventListener('abort', tooltip.destroy, { once: true });
     button.setAttribute('aria-controls', details.id);
     button.setAttribute('aria-expanded', 'false');
-    root.append(metrics, button);
+    root.append(button, metrics);
 
     let timer: ReturnType<typeof setInterval> | undefined;
     let countdowns: { node: HTMLElement; resetAt: number }[] = [];
@@ -724,10 +724,7 @@ export function createTelemetryUi(
       const anchor = button.getBoundingClientRect?.();
       const bounds = details.getBoundingClientRect?.();
       if (!anchor || !(anchor.width > 0) || !bounds?.width) return;
-      const left = Math.max(
-        8,
-        Math.min(anchor.right - bounds.width, win.innerWidth - bounds.width - 8),
-      );
+      const left = Math.max(8, Math.min(anchor.left, win.innerWidth - bounds.width - 8));
       const above = win.innerHeight - anchor.top + 8;
       const below = win.innerHeight - anchor.bottom - bounds.height - 8;
       const maxBottom = Math.max(8, win.innerHeight - bounds.height - 8);

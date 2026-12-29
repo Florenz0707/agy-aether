@@ -421,7 +421,7 @@ test('renders flat metrics, a sectioned dashboard, and correctly keyed turn foot
   const button = toolbar.querySelector('button');
   const metrics = toolbar.querySelector('.aether-telemetry-metrics');
   assert.ok(button && metrics);
-  assert.deepEqual(toolbar.children, [metrics, button]);
+  assert.deepEqual(toolbar.children, [button, metrics]);
   assert.equal(button.getAttribute('data-size'), 'icon');
   assert.equal(button.getAttribute('data-variant'), 'ghost');
   assert.equal(button.getAttribute('aria-expanded'), 'false');
@@ -611,7 +611,7 @@ test('portals the dashboard above its button and tracks viewport and ancestor sc
   f.mount();
   const button = f.toolbar()?.querySelector('button');
   assert.ok(button);
-  button.rect = { left: 1100, top: 660, right: 1128, bottom: 688, width: 28, height: 28 };
+  button.rect = { left: 680, top: 660, right: 708, bottom: 688, width: 28, height: 28 };
   assert.equal(f.doc.documentElement.getAttribute('data-aether-telemetry-open'), null);
   button.click();
   const details = f.popover();
@@ -630,7 +630,7 @@ test('portals the dashboard above its button and tracks viewport and ancestor sc
   );
   details.rect = { left: 0, top: 0, right: 476, bottom: 275, width: 476, height: 275 };
   f.window.dispatchEvent(new Event('resize'));
-  assert.equal(details.style.left, '652px');
+  assert.equal(details.style.left, '680px');
   assert.equal(details.style.bottom, '148px');
 
   button.rect = { ...button.rect, left: 1180, right: 1208 };
@@ -642,7 +642,7 @@ test('portals the dashboard above its button and tracks viewport and ancestor sc
   f.window.innerHeight = 720;
   button.rect = { left: 40, top: 600, right: 68, bottom: 628, width: 28, height: 28 };
   f.window.dispatchEvent(new Event('resize'));
-  assert.equal(details.style.left, '8px');
+  assert.equal(details.style.left, '40px');
   assert.equal(details.style.bottom, '128px');
   assert.ok(
     listeners.mock.calls.some(
