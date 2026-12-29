@@ -39,6 +39,9 @@ if (prompt === 'observe progress') {
   process.stdout.write('Working ' + secret.slice(0, 6));
   setTimeout(() => process.stdout.write(secret.slice(6) + ' ' + 'x'.repeat(170) + '\n'), 40);
   setInterval(() => {}, 25);
+} else if (prompt === 'report live usage') {
+  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 12, cached_input_tokens: 5, output_tokens: 8 } }));
+  setInterval(() => {}, 25);
 } else if (prompt === 'structured progress') {
   const report = (type, item) => console.log(JSON.stringify({ type, item }));
   console.log(JSON.stringify({ type: 'thread.started', thread_id: 'native-thread' }));
@@ -148,6 +151,7 @@ test('auto-selects Codex, applies target/effort lock and ceiling, and resumes th
   assert.equal(first.permission, 'read-only');
   assert.equal(first.kind, 'codex');
   assert.equal(first.output, 'Codex result [redacted]');
+  assert.equal(first.reasoningEffort, 'high');
   assert.deepEqual(first.usage, usage);
   const file = join(paths.workersDir, first.sessionId + '.json');
   assert.equal(statSync(file).mode & 0o777, 0o600);
@@ -313,6 +317,95 @@ test('Direct-API uses the first enabled model, preserves safe context, and rejec
   assert.doesNotMatch(JSON.stringify(summary), new RegExp(SECRET));
   assert.deepEqual(summary.active, []);
   assert.equal(summary.recent[0]?.runId, second.runId);
+});
+
+test('lists the effective effort and cumulative Direct-API usage before and after completion', async (t) => {
+  const { create, cwd } = await setupDirect(t, { defaultEffort: 'low' });
+  writeFileSync(join(cwd, 'fixture.txt'), 'example workspace file');
+  let complete: ((response: Response) => void) | undefined;
+  let requests = 0;
+  const manager = create({
+    fetch: async () => {
+      if (++requests > 1) return new Promise<Response>((resolve) => (complete = resolve));
+      return Response.json({
+        choices: [
+          {
+            message: {
+              tool_calls: [
+                {
+                  id: 'read',
+                  type: 'function',
+                  function: {
+                    name: 'read_file',
+                    arguments: JSON.stringify({ path: 'fixture.txt' }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+        usage: {
+          prompt_tokens: 100,
+          prompt_tokens_details: { cached_tokens: 30 },
+          completion_tokens: 12,
+        },
+      });
+    },
+  });
+  const started = await manager.runWorker({
+    prompt: 'read the file',
+    reasoningEffort: 'high',
+    async: true,
+  });
+  assert.equal(started.reasoningEffort, 'high');
+  try {
+    await until(() => complete !== undefined);
+    const running = (await manager.listWorkers()).active[0];
+    assert.equal(running?.sessionId, started.sessionId);
+    assert.equal(running?.reasoningEffort, 'high');
+    assert.deepEqual(running?.usage, {
+      inputTokens: 100,
+      cachedInputTokens: 30,
+      outputTokens: 12,
+      totalTokens: 112,
+    });
+  } finally {
+    complete?.(directResponse('done'));
+  }
+  const finished = await manager.runWorker({ sessionId: started.sessionId, waitOnly: true });
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.reasoningEffort, 'high');
+  assert.deepEqual(finished.usage, {
+    inputTokens: 115,
+    cachedInputTokens: 30,
+    outputTokens: 19,
+    totalTokens: 134,
+  });
+  const recent = (await manager.listWorkers()).recent[0];
+  assert.deepEqual(recent?.usage, finished.usage);
+  assert.equal(recent?.reasoningEffort, 'high');
+});
+
+test('publishes Codex usage from a completed turn while the CLI process is still running', async (t) => {
+  const { cwd, paths, create } = setup(t);
+  fakeCodex(cwd);
+  const manager = create();
+  const start = await manager.runWorker({
+    prompt: 'report live usage',
+    reasoningEffort: 'low',
+    async: true,
+  });
+  const file = join(paths.workersDir, start.sessionId + '.json');
+  await until(() => JSON.parse(readFileSync(file, 'utf8')).usage.totalTokens === 20);
+  const running = (await manager.listWorkers()).active[0];
+  assert.equal(running?.status, 'running');
+  assert.equal(running?.reasoningEffort, 'low');
+  const usage = { inputTokens: 12, cachedInputTokens: 5, outputTokens: 8, totalTokens: 20 };
+  assert.deepEqual(running?.usage, usage);
+  const cancelled = await manager.cancelWorker(start.sessionId);
+  assert.equal(cancelled?.status, 'aborted');
+  assert.equal(cancelled?.reasoningEffort, 'low');
+  assert.deepEqual(cancelled?.usage, usage);
 });
 
 test('async workers support any/all waits, fallback without a verified owner, and produce one batch wake', async (t) => {
@@ -595,8 +688,7 @@ test('worker persists a heartbeat and redacted progress, and stops writing after
   assert.equal(first.ownerPid, process.pid);
   assert.ok(first.childPid && first.childPid !== process.pid);
   assert.ok(first.heartbeatAt);
-  assert.match(first.lastActivity ?? '', /^Working \[redacted\] x/);
-  assert.equal(first.lastActivity?.length, 160);
+  assert.equal(first.lastActivity, 'Working [redacted]...');
   assert.doesNotMatch(readFileSync(file, 'utf8'), new RegExp(SECRET));
   const heartbeatAt = first.heartbeatAt;
   await until(() => (record().heartbeatAt ?? 0) > heartbeatAt, 7000);
@@ -700,8 +792,7 @@ test('worker keeps only the latest 20 unique progress events and flushes them on
   for (const [index, event] of worker.progressEvents.entries()) {
     assert.equal(event.kind, 'command');
     assert.ok(Number.isSafeInteger(event.at) && event.at >= worker.createdAt);
-    assert.equal(event.summary.length, 120);
-    assert.ok(event.summary.startsWith(`执行命令: step-${index + 1} [redacted] x`));
+    assert.equal(event.summary, `执行命令: step-${index + 1} [redacted]...`);
   }
   assert.equal(worker.lastActivity, worker.progressEvents?.at(-1)?.summary);
   const raw = readFileSync(join(paths.workersDir, worker.sessionId + '.json'), 'utf8');

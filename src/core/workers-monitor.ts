@@ -14,8 +14,11 @@ import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isRecord, type PushEvent } from '../shared/protocol.ts';
 import {
+  isSubagentUsage,
   isWorkerProgressEvent,
   MAX_WORKER_PROGRESS_EVENTS,
+  MAX_WORKER_SUMMARIES,
+  REASONING_EFFORTS,
   redactSensitiveText,
   sanitizeWorkerPhase,
   sanitizeWorkerProgressSummary,
@@ -79,7 +82,8 @@ export function validStoredWorkerProgress(value: Record<string, unknown>): boole
     (value.conversationId === undefined || isConversationId(value.conversationId)) &&
     (value.currentPhase === undefined || typeof value.currentPhase === 'string') &&
     (value.progressEvents === undefined ||
-      (Array.isArray(value.progressEvents) && value.progressEvents.every(isWorkerProgressEvent)))
+      (Array.isArray(value.progressEvents) &&
+        value.progressEvents.every((event) => isWorkerProgressEvent(event, maxRecordBytes))))
   );
 }
 
@@ -320,6 +324,10 @@ export function workerSummary(
     permission,
     createdAt,
     finishedAt,
+    ...(worker.reasoningEffort !== undefined && REASONING_EFFORTS.includes(worker.reasoningEffort)
+      ? { reasoningEffort: worker.reasoningEffort }
+      : {}),
+    ...(isSubagentUsage(worker.usage) ? { usage: worker.usage } : {}),
     ...workerObservation(worker, options),
     ...workerProgressSummary(worker),
   };
@@ -481,10 +489,10 @@ export function createWorkersMonitor(
       (a, b) =>
         Number(b.status === 'running') - Number(a.status === 'running') ||
         Number(active(b)) - Number(active(a)) ||
-        b.createdAt - a.createdAt ||
+        (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt) ||
         a.id.localeCompare(b.id),
     );
-    snapshot = workers.slice(0, 20);
+    snapshot = workers.slice(0, MAX_WORKER_SUMMARIES);
     const key = JSON.stringify(snapshot.map(({ elapsedMs: _elapsedMs, ...rest }) => rest));
     if (key !== fingerprint) {
       fingerprint = key;

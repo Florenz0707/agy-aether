@@ -38,7 +38,12 @@ function parseResult(result: Record<string, unknown>) {
     text: typeof result.result === 'string' ? result.result : '',
     sessionId: typeof result.session_id === 'string' ? result.session_id : null,
   };
-  if (!isRecord(result.usage)) return parsed;
+  const usage = readResultUsage(result);
+  return usage ? { ...parsed, usage } : parsed;
+}
+
+function readResultUsage(result: Record<string, unknown>) {
+  if (!isRecord(result.usage)) return;
   const cachedInputTokens = readTokenCount(result.usage.cache_read_input_tokens) ?? 0;
   const inputTokens =
     (readTokenCount(result.usage.input_tokens) ?? 0) +
@@ -46,13 +51,10 @@ function parseResult(result: Record<string, unknown>) {
     (readTokenCount(result.usage.cache_creation_input_tokens) ?? 0);
   const outputTokens = readTokenCount(result.usage.output_tokens) ?? 0;
   return {
-    ...parsed,
-    usage: {
-      inputTokens,
-      cachedInputTokens,
-      outputTokens,
-      totalTokens: inputTokens + outputTokens,
-    },
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
   };
 }
 
@@ -141,7 +143,9 @@ function run(options: CliRunOptions, worker: boolean) {
       '{"mcpServers":{}}',
     );
   }
-  return invokeCli('claude', options, args, permission, parseOutput, parseProgress);
+  return invokeCli('claude', options, args, permission, parseOutput, parseProgress, {
+    readUsage: (event) => (event.type === 'result' ? readResultUsage(event) : undefined),
+  });
 }
 
 export const runClaudeAsk = (options: CliRunOptions) => run(options, false);

@@ -1,14 +1,27 @@
 import { isSemVer, isStableReleaseTag } from './semver.ts';
 import { evaluateHostCompatibility, VERIFIED_HOST_RANGE, type HostVersionInfo } from './compat.ts';
 import {
+  CONVERSATION_QUERY_LIMIT,
+  CONVERSATION_SEARCH_AFTER,
+  CONVERSATION_SEARCH_ANCHOR,
+  CONVERSATION_SEARCH_BEFORE,
+  CONVERSATION_SEARCH_LIMIT,
+  CONVERSATION_TURN_SUMMARY_LIMIT,
+  type ConversationSearchHit,
+  type ConversationSearchInput,
+} from './conversation-search.ts';
+import {
   isApiKey,
+  isSubagentUsage,
   isWorkerProgressEvent,
   isWorkerProgressText,
   MAX_WORKER_PHASE,
   MAX_WORKER_PROGRESS_EVENTS,
+  MAX_WORKER_SUMMARIES,
   isProviderMetadata,
   isSafeModel,
   isSafeProviderId,
+  REASONING_EFFORTS,
   SUBAGENT_PERMISSIONS,
   type CliBackendStatus,
   type DirectApiProvider,
@@ -297,6 +310,8 @@ export interface RpcResults {
   'workspace:detectEditors': WorkspaceEditor[];
   'workspace:openFile': { opened: true };
   'conversation:exportMarkdown': ExportMarkdownResult;
+  'conversation:search': { hits: ConversationSearchHit[] };
+  'conversation:turnSummaries': { summaries: string[] };
   'quota:get': QuotaSnapshot;
   'quota:refresh': QuotaSnapshot;
   'quota:report': QuotaSnapshot;
@@ -329,6 +344,8 @@ type Params = {
   'git:checkout': { workspacePath: string; branch: string };
   'workspace:openFile': OpenFileInput;
   'conversation:exportMarkdown': ExportMarkdownInput;
+  'conversation:search': ConversationSearchInput;
+  'conversation:turnSummaries': { conversationId: string };
   'quota:report': QuotaSnapshot;
   'partitions:save': ProjectPartitionsState;
   'subagents:saveProvider': SaveDirectApiProviderInput;
@@ -556,6 +573,8 @@ function isWorkerSummary(value: unknown): value is WorkerSummary {
     conversationId,
     currentPhase,
     progressEvents,
+    reasoningEffort,
+    usage,
     ...base
   } = value;
   return (
@@ -587,19 +606,22 @@ function isWorkerSummary(value: unknown): value is WorkerSummary {
     (!Object.hasOwn(value, 'elapsedMs') || count(elapsedMs)) &&
     (!Object.hasOwn(value, 'alive') || isBoolean(alive)) &&
     (!Object.hasOwn(value, 'conversationId') || isConversationId(conversationId)) &&
+    (!Object.hasOwn(value, 'reasoningEffort') ||
+      REASONING_EFFORTS.some((effort) => effort === reasoningEffort)) &&
+    (!Object.hasOwn(value, 'usage') || isSubagentUsage(usage)) &&
     (!Object.hasOwn(value, 'currentPhase') ||
       isWorkerProgressText(currentPhase, MAX_WORKER_PHASE)) &&
     (!Object.hasOwn(value, 'progressEvents') ||
       (Array.isArray(progressEvents) &&
         progressEvents.length <= MAX_WORKER_PROGRESS_EVENTS &&
-        progressEvents.every(isWorkerProgressEvent)))
+        progressEvents.every((event) => isWorkerProgressEvent(event))))
   );
 }
 
 function isWorkerList(value: unknown): value is WorkerSummary[] {
   return (
     arrayOf(value, isWorkerSummary) &&
-    value.length <= 20 &&
+    value.length <= MAX_WORKER_SUMMARIES &&
     new Set(value.map(({ id }) => id)).size === value.length
   );
 }
@@ -641,6 +663,36 @@ export function isExportMarkdownInput(value: unknown): value is ExportMarkdownIn
         (key === 'includeTools' && isBoolean(entry)),
     )
   );
+}
+
+export function isConversationSearchInput(value: unknown): value is ConversationSearchInput {
+  return fields<ConversationSearchInput>(value, {
+    conversationId: isConversationId,
+    query: (entry) =>
+      isString(entry) &&
+      entry.length <= CONVERSATION_QUERY_LIMIT &&
+      !!entry.trim() &&
+      !/\0/.test(entry),
+    scope: (entry) => entry === 'all' || entry === 'user' || entry === 'assistant',
+  });
+}
+
+export function isTurnSummariesInput(
+  value: unknown,
+): value is Params['conversation:turnSummaries'] {
+  return fields<Params['conversation:turnSummaries']>(value, { conversationId: isConversationId });
+}
+
+function isConversationSearchHit(value: unknown): value is ConversationSearchHit {
+  return fields<ConversationSearchHit>(value, {
+    turn: positiveCount,
+    role: (entry) => entry === '用户' || entry === 'AI',
+    before: (entry) => isString(entry) && entry.length <= CONVERSATION_SEARCH_BEFORE + 1,
+    match: (entry) => isString(entry) && !!entry.trim() && entry.length <= CONVERSATION_QUERY_LIMIT,
+    after: (entry) => isString(entry) && entry.length <= CONVERSATION_SEARCH_AFTER + 1,
+    anchorText: (entry) =>
+      isString(entry) && !!entry.trim() && entry.length <= CONVERSATION_SEARCH_ANCHOR,
+  });
 }
 
 function isWorkspaceEditor(value: unknown): value is WorkspaceEditor {
@@ -983,6 +1035,10 @@ export function decodeRequest(payload: string): RpcRequest | null {
       return isOpenFileInput(params) ? { id, method, params } : null;
     case 'conversation:exportMarkdown':
       return isExportMarkdownInput(params) ? { id, method, params } : null;
+    case 'conversation:search':
+      return isConversationSearchInput(params) ? { id, method, params } : null;
+    case 'conversation:turnSummaries':
+      return isTurnSummariesInput(params) ? { id, method, params } : null;
     case 'branch:resolveStep': {
       if (!isRecord(params) || !isConversationId(params.conversationId)) return null;
       const { conversationId } = params;
@@ -1213,6 +1269,23 @@ const resultChecks = {
       path: isPath,
       bytes: positiveCount,
       turns: positiveCount,
+    }),
+  'conversation:search': (value) =>
+    fields<RpcResults['conversation:search']>(value, {
+      hits: (entry) =>
+        Array.isArray(entry) &&
+        entry.length <= CONVERSATION_SEARCH_LIMIT &&
+        arrayOf(entry, isConversationSearchHit),
+    }),
+  'conversation:turnSummaries': (value) =>
+    fields<RpcResults['conversation:turnSummaries']>(value, {
+      summaries: (entry) =>
+        arrayOf(entry, isString) &&
+        entry.every(
+          (summary) =>
+            summary.length <= 2 * CONVERSATION_TURN_SUMMARY_LIMIT &&
+            Array.from(summary).length <= CONVERSATION_TURN_SUMMARY_LIMIT,
+        ),
     }),
   'quota:get': isQuotaSnapshot,
   'quota:refresh': isQuotaSnapshot,
