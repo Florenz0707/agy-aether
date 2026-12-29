@@ -1,11 +1,28 @@
-import type { RendererModule, RendererState } from './index.ts';
-import { chat, findUserStepAnchors, getUserMessageContent } from './selectors.ts';
+import { summarizeConversationTurn } from '../shared/conversation-search.ts';
+import type { RendererContext, RendererModule, RendererState } from './index.ts';
+import {
+  chat,
+  conversationScopeAttributes,
+  findActiveConversationId,
+  findAssistantResponseAnchors,
+  findNativeTurnOutline,
+  findUserStepAnchors,
+  getUserMessageContent,
+  readConversationMessageText,
+} from './selectors.ts';
+import { createTurnOutlineSearch } from './turn-outline-search.ts';
 import { attachTooltip, createButton, ensureUiKitStyle, type Tooltip } from './ui-kit.ts';
 
 const own = '[data-aether-ui]';
 const userTurn = [chat.userStep, chat.userMessage, chat.userBubble].join(', ');
 const hiddenView = "[hidden], [aria-hidden='true']";
 const minWidth = 760;
+const scopeAttributes = [...conversationScopeAttributes, 'aria-current', 'aria-selected'];
+const nativeHidden = 'data-aether-native-outline-hidden';
+const nativeNodes = `button, [${nativeHidden}]`;
+const turnIndexAttributes = ['data-turn-index', 'data-turn_index'] as const;
+const turnPlaceholder =
+  /^(?:(?:跳转(?:到|至)\s*)?第\s*\d+\s*轮(?:\s*[（(]?共\s*\d+\s*轮[）)]?)?|(?:jump to\s+)?turn\s*#?\d+(?:\s*(?:of|\/)\s*\d+)?|#?\d+)$/i;
 
 const css = `
   :host {
@@ -20,10 +37,15 @@ const css = `
   nav {
     display: grid;
     justify-items: center;
+    grid-template-rows: auto minmax(0, 1fr);
     max-block-size: 100%;
+    padding: 4px 2px;
+  }
+  [data-aether-ui="turn-outline-dots"] {
+    display: grid;
+    padding-inline: 2px;
     overflow: auto;
     scrollbar-width: none;
-    padding: 4px;
   }
   nav .aether-button[data-size="icon"] {
     pointer-events: auto;
@@ -33,7 +55,7 @@ const css = `
     color: var(--aether-ui-muted);
   }
   nav .aether-button:focus-visible { outline-offset: 0; }
-  nav .aether-button::after {
+  [data-aether-ui="turn-outline-dot"]::after {
     content: '';
     position: absolute;
     inline-size: 4px;
@@ -81,15 +103,35 @@ function changesTurns(record: MutationRecord) {
   );
 }
 
+function changesNativeOutline(record: MutationRecord) {
+  if (!hostChange(record) || elementOf(record.target)?.closest(`${userTurn}, ${chat.response}`))
+    return false;
+  return (
+    record.type === 'attributes' ||
+    [...record.addedNodes, ...record.removedNodes].some((node) => {
+      const element = elementOf(node);
+      return element?.matches(nativeNodes) || !!element?.querySelector(nativeNodes);
+    })
+  );
+}
+
 function summarize(anchor: Element) {
-  const content = getUserMessageContent(anchor) ?? anchor;
-  const visibleText =
-    'innerText' in content && typeof content.innerText === 'string'
-      ? content.innerText
-      : content.textContent;
-  const text = (visibleText ?? '').replace(/\s+/g, ' ').trim();
-  const characters = Array.from(text);
-  return characters.length > 60 ? `${characters.slice(0, 59).join('')}…` : text || '用户消息';
+  return summarizeConversationTurn(
+    readConversationMessageText(getUserMessageContent(anchor) ?? anchor, '用户'),
+  );
+}
+
+function nativeSummary(button: Element) {
+  for (const value of [
+    button.getAttribute('title'),
+    button.getAttribute('aria-label'),
+    button.textContent,
+  ]) {
+    if (!value || /^(?:智能体说|Agent says)\s*[:：]/i.test(value.trimStart())) continue;
+    const text = summarizeConversationTurn(value);
+    if (text && !turnPlaceholder.test(text)) return text;
+  }
+  return '';
 }
 
 interface Turn {
@@ -99,22 +141,53 @@ interface Turn {
   summary: string;
 }
 
-export function createTurnOutline(doc: Document): RendererModule {
+export function createTurnOutline(
+  doc: Document,
+  bridge?: RendererContext['bridge'],
+): RendererModule {
   const win = doc.defaultView;
+  const navigation = (win as (Window & { navigation?: EventTarget }) | null)?.navigation;
   const Observer = win?.MutationObserver;
   const motion = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
   const turns = new Map<Element, Turn>();
   let anchors: Element[] = [];
+  let native: ReturnType<typeof findNativeTurnOutline> = null;
+  let nativeStyle: HTMLStyleElement | undefined;
+  let nativeOnly = false;
+  let history: { count: number; summaries?: string[] } | undefined;
   let current: Turn | undefined;
   let view: Element | null = null;
+  let conversationId: string | null = null;
   let scrollport: Element | null = null;
   let host: HTMLElement | undefined;
   let track: HTMLElement | undefined;
   let overlays: HTMLElement | undefined;
+  let search: ReturnType<typeof createTurnOutlineSearch> | undefined;
   let events: AbortController | undefined;
   let viewObserver: MutationObserver | undefined;
   let discovery: MutationObserver | undefined;
   let resizeObserver: ResizeObserver | undefined;
+
+  function setNative(next: typeof native) {
+    if (native?.container !== next?.container) {
+      native?.container.removeAttribute(nativeHidden);
+      next?.container.setAttribute(nativeHidden, '');
+    }
+    native = next;
+    if (native && !nativeStyle) {
+      nativeStyle = doc.createElement('style');
+      nativeStyle.setAttribute('data-aether-ui', 'native-turn-outline-style');
+      nativeStyle.textContent = `
+        [${nativeHidden}], [${nativeHidden}] * {
+          visibility: hidden !important; opacity: 0 !important; pointer-events: none !important;
+        }
+      `;
+      (doc.head ?? doc.documentElement).append(nativeStyle);
+    } else if (!native) {
+      nativeStyle?.remove();
+      nativeStyle = undefined;
+    }
+  }
 
   function dropTurn(anchor: Element, turn: Turn) {
     turn.tooltip.destroy();
@@ -125,6 +198,10 @@ export function createTurnOutline(doc: Document): RendererModule {
   }
 
   function removeRail() {
+    history = undefined;
+    setNative(null);
+    search?.destroy();
+    search = undefined;
     for (const [anchor, turn] of turns) dropTurn(anchor, turn);
     host?.remove();
     host = undefined;
@@ -140,26 +217,39 @@ export function createTurnOutline(doc: Document): RendererModule {
     const style = doc.createElement('style');
     style.setAttribute('data-aether-ui', 'turn-outline-style');
     style.textContent = css;
-    track = doc.createElement('nav');
-    track.setAttribute('data-aether-ui', 'turn-outline-track');
-    track.setAttribute('aria-label', '对话轮次');
+    const nav = doc.createElement('nav');
+    nav.setAttribute('data-aether-ui', 'turn-outline-track');
+    nav.setAttribute('aria-label', '对话轮次');
+    track = doc.createElement('div');
+    track.setAttribute('data-aether-ui', 'turn-outline-dots');
     overlays = doc.createElement('div');
     overlays.setAttribute('data-aether-ui', 'turn-outline-tooltips');
-    root.append(style, track, overlays);
+    search = createTurnOutlineSearch(
+      doc,
+      root,
+      overlays,
+      () => ({ view, anchors, conversationId, scrollport }),
+      bridge,
+    );
+    nav.append(search.trigger, track);
+    root.append(style, nav, overlays);
     (doc.body ?? doc.documentElement).append(host);
     return { track, overlays };
   }
 
-  function addTurn(anchor: Element, container: HTMLElement) {
-    const summary = summarize(anchor);
+  function addTurn(anchor: Element, summary: string, container: HTMLElement) {
     const events = new AbortController();
     const { signal } = events;
     const { element: button } = createButton(doc, {
       variant: 'ghost',
       size: 'icon',
       signal,
-      onClick: () =>
-        anchor.scrollIntoView({ behavior: motion?.matches ? 'auto' : 'smooth', block: 'start' }),
+      onClick() {
+        const nativeButton = nativeOnly && native?.buttons.find((button) => button === anchor);
+        if (nativeButton) nativeButton.click();
+        else if (!nativeOnly)
+          anchor.scrollIntoView({ behavior: motion?.matches ? 'auto' : 'smooth', block: 'start' });
+      },
     });
     button.setAttribute('data-aether-ui', 'turn-outline-dot');
     for (const child of button.children)
@@ -185,6 +275,13 @@ export function createTurnOutline(doc: Document): RendererModule {
 
   function hideTooltips() {
     for (const turn of turns.values()) turn.tooltip.hide();
+    search?.hideTooltip();
+    search?.clearPulse();
+  }
+
+  function pauseEffects() {
+    hideTooltips();
+    search?.cancelLocation();
   }
 
   function syncViewport() {
@@ -196,6 +293,7 @@ export function createTurnOutline(doc: Document): RendererModule {
     if (host.hidden !== hidden) host.hidden = hidden;
     if (hidden) {
       hideTooltips();
+      search?.reset();
       return;
     }
     const left = `${Math.max(0, viewport.left + 3)}px`;
@@ -204,6 +302,7 @@ export function createTurnOutline(doc: Document): RendererModule {
     if (host.style.left !== left) host.style.left = left;
     if (host.style.top !== offset) host.style.top = offset;
     if (host.style.height !== height) host.style.height = height;
+    search?.position();
 
     const visibleStart = Math.max(top, scrollport?.getBoundingClientRect().top ?? top);
     // User steps are in document order. The last step past the top of the viewport owns the current turn.
@@ -215,7 +314,11 @@ export function createTurnOutline(doc: Document): RendererModule {
       if (anchor && anchor.getBoundingClientRect().top <= visibleStart + 48) low = middle + 1;
       else high = middle;
     }
-    const anchor = anchors[Math.max(0, low - 1)];
+    const anchor = nativeOnly
+      ? native?.buttons.find((button) =>
+          button.matches('[aria-current="true"], [aria-current="step"], [aria-selected="true"]'),
+        )
+      : anchors[Math.max(0, low - 1)];
     const next = anchor && turns.get(anchor);
     if (current === next) return;
     current?.button.removeAttribute('aria-current');
@@ -224,18 +327,27 @@ export function createTurnOutline(doc: Document): RendererModule {
   }
 
   function syncTurns() {
-    anchors =
-      view?.isConnected && !view.closest(hiddenView)
-        ? findUserStepAnchors(doc).filter((anchor) => !anchor.closest(hiddenView))
-        : [];
-    if (!view || anchors.length < 2) {
+    if (!view?.isConnected || view.closest(hiddenView)) {
+      anchors = [];
+      removeRail();
+      return;
+    }
+    anchors = findUserStepAnchors(doc).filter((anchor) => !anchor.closest(hiddenView));
+    setNative(findNativeTurnOutline(doc, view));
+    nativeOnly = !!native && native.buttons.length > anchors.length;
+    if (
+      !native &&
+      !anchors.length &&
+      !search?.isLocating() &&
+      !findAssistantResponseAnchors(doc).length
+    ) {
       removeRail();
       return;
     }
 
     scrollport = view;
     for (
-      let parent = anchors[0]?.parentElement;
+      let parent = (anchors[0] ?? view.querySelector(chat.response))?.parentElement;
       parent && parent !== view;
       parent = parent.parentElement
     ) {
@@ -246,19 +358,53 @@ export function createTurnOutline(doc: Document): RendererModule {
       }
     }
     const rail = track && overlays ? { track, overlays } : createRail();
-    const live = new Set(anchors);
+    const dotAnchors = nativeOnly && native ? native.buttons : anchors;
+    const mounted = new Map<number, string>();
+    if (nativeOnly) {
+      for (const anchor of anchors) {
+        const index = turnIndexAttributes
+          .map((attribute) => anchor.getAttribute(attribute))
+          .find((value) => value !== null);
+        if (index && /^\d+$/.test(index)) mounted.set(Number(index), summarize(anchor));
+      }
+    }
+    const visibleSummaries = dotAnchors.map((anchor, index) =>
+      nativeOnly ? mounted.get(index) || nativeSummary(anchor) : summarize(anchor),
+    );
+    const count = dotAnchors.length;
+    if (!nativeOnly || history?.count !== count) history = undefined;
+    if (
+      nativeOnly &&
+      conversationId &&
+      bridge &&
+      !history &&
+      visibleSummaries.some((summary) => !summary)
+    ) {
+      const request: { count: number; summaries?: string[] } = { count };
+      history = request;
+      void bridge.call('conversation:turnSummaries', { conversationId }).then(
+        ({ summaries }) => {
+          if (history !== request) return;
+          request.summaries = summaries;
+          syncTurns();
+        },
+        () => {},
+      );
+    }
+    const live = new Set(dotAnchors);
     for (const [anchor, turn] of turns) {
       if (!live.has(anchor)) dropTurn(anchor, turn);
     }
     let sibling: ChildNode | null = rail.track.firstElementChild;
-    anchors.forEach((anchor, index) => {
-      const turn = turns.get(anchor) ?? addTurn(anchor, rail.overlays);
-      const summary = summarize(anchor);
+    dotAnchors.forEach((anchor, index) => {
+      const turnLabel = `第 ${index + 1} 轮`;
+      const summary = visibleSummaries[index] || history?.summaries?.[index] || '用户输入';
+      const turn = turns.get(anchor) ?? addTurn(anchor, summary, rail.overlays);
       if (turn.summary !== summary) {
         turn.tooltip.update({ text: summary });
         turn.summary = summary;
       }
-      const label = `第 ${index + 1} 轮：${summary}`;
+      const label = `${turnLabel}：${summary}`;
       if (turn.button.getAttribute('aria-label') !== label)
         turn.button.setAttribute('aria-label', label);
       if (turn.button !== sibling) rail.track.insertBefore(turn.button, sibling);
@@ -269,18 +415,35 @@ export function createTurnOutline(doc: Document): RendererModule {
 
   function syncView() {
     const next = doc.querySelector(chat.conversation);
+    const id = next ? findActiveConversationId(doc) : null;
+    if (next !== view || id !== conversationId) {
+      history = undefined;
+      search?.reset();
+    }
+    conversationId = id;
     if (next !== view) {
       viewObserver?.disconnect();
       resizeObserver?.disconnect();
       view = next;
       scrollport = null;
       if (view) {
-        viewObserver?.observe(view, {
+        viewObserver?.observe(view.parentElement ?? view, {
           subtree: true,
           childList: true,
           characterData: true,
           attributes: true,
-          attributeFilter: ['data-testid', 'hidden', 'aria-hidden', 'data-pending', 'data-status'],
+          attributeFilter: [
+            'data-testid',
+            'hidden',
+            'aria-hidden',
+            'aria-label',
+            'aria-current',
+            'aria-selected',
+            'title',
+            ...turnIndexAttributes,
+            'data-pending',
+            'data-status',
+          ],
         });
         resizeObserver?.observe(view);
       }
@@ -303,6 +466,7 @@ export function createTurnOutline(doc: Document): RendererModule {
     resizeObserver?.disconnect();
     resizeObserver = undefined;
     view = null;
+    conversationId = null;
     scrollport = null;
     anchors = [];
     removeRail();
@@ -317,13 +481,25 @@ export function createTurnOutline(doc: Document): RendererModule {
     events = new AbortController();
     const { signal } = events;
     doc.addEventListener('scroll', onScroll, { capture: true, passive: true, signal });
-    win.addEventListener('resize', syncViewport, { passive: true, signal });
-    win.addEventListener('blur', hideTooltips, { signal });
-    doc.addEventListener('visibilitychange', hideTooltips, { signal });
+    win.addEventListener('resize', syncTurns, { passive: true, signal });
+    win.addEventListener('blur', pauseEffects, { signal });
+    win.addEventListener('popstate', syncView, { signal });
+    win.addEventListener('hashchange', syncView, { signal });
+    navigation?.addEventListener('currententrychange', syncView, { signal });
+    doc.addEventListener('visibilitychange', pauseEffects, { signal });
     if (win.ResizeObserver) resizeObserver = new win.ResizeObserver(syncViewport);
     if (Observer) {
       viewObserver = new Observer((records) => {
-        if (records.some(changesTurns)) syncTurns();
+        if (
+          records.some(
+            (record) =>
+              changesNativeOutline(record) ||
+              (hostChange(record) && native?.container.contains(record.target)) ||
+              (!!view && view.contains(record.target) && changesTurns(record)),
+          )
+        )
+          syncView();
+        if (records.some(hostChange)) search?.refresh();
       });
       discovery = new Observer((records) => {
         if (
@@ -332,7 +508,9 @@ export function createTurnOutline(doc: Document): RendererModule {
               hostChange(record) &&
               (!view?.isConnected ||
                 (record.type === 'attributes'
-                  ? !!elementOf(record.target)?.contains(view) ||
+                  ? (record.attributeName !== null &&
+                      scopeAttributes.includes(record.attributeName)) ||
+                    !!elementOf(record.target)?.contains(view) ||
                     elementOf(record.target)?.matches(chat.conversation)
                   : [...record.addedNodes, ...record.removedNodes].some(
                       (node) =>
@@ -349,7 +527,7 @@ export function createTurnOutline(doc: Document): RendererModule {
         subtree: true,
         childList: true,
         attributes: true,
-        attributeFilter: ['data-testid', 'hidden', 'aria-hidden'],
+        attributeFilter: ['data-testid', 'hidden', 'aria-hidden', ...scopeAttributes],
       });
     }
     syncView();

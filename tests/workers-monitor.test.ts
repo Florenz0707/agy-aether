@@ -11,8 +11,36 @@ import {
   type StoredWorker,
 } from '../src/core/workers-monitor.ts';
 import { decodePushEvent, type PushEvent } from '../src/shared/protocol.ts';
-import type { WorkerProgressEvent, WorkerSummary } from '../src/shared/subagents.ts';
+import {
+  MAX_WORKER_PROGRESS_SUMMARY,
+  MAX_WORKER_SUMMARIES,
+  sanitizeWorkerProgressSummary,
+  type WorkerProgressEvent,
+  type WorkerSummary,
+} from '../src/shared/subagents.ts';
 import { settleWatch, tempDir, until } from './helpers.ts';
+
+test('long worker summaries truncate at the last usable separator and leave room for an ellipsis', () => {
+  const complete = '已检查工作区并定位搜索结果文本重叠原因'.repeat(4);
+  const overrun = '待核对'.repeat(60);
+  for (const separator of [' ', '\n', ',', '，', ';', '；', '、', '。', '.', ':', '：', '|', '/']) {
+    assert.equal(
+      sanitizeWorkerProgressSummary(`${complete}${separator}${overrun}`),
+      `${complete}...`,
+    );
+  }
+  assert.equal(sanitizeWorkerProgressSummary(`${complete}，； ${overrun}`), `${complete}...`);
+  const budget = MAX_WORKER_PROGRESS_SUMMARY - 3;
+  assert.equal(sanitizeWorkerProgressSummary(`短词 ${overrun}`), '短词...');
+  assert.equal(sanitizeWorkerProgressSummary(overrun), overrun.slice(0, budget) + '...');
+  assert.equal(
+    sanitizeWorkerProgressSummary(`${'x'.repeat(budget)}/${overrun}`),
+    'x'.repeat(budget) + '...',
+  );
+  const splitEmoji = 'x'.repeat(budget - 1) + '😀more';
+  assert.equal(sanitizeWorkerProgressSummary(splitEmoji), 'x'.repeat(budget - 1) + '...');
+  assert.equal(sanitizeWorkerProgressSummary(' 简短\n 摘要 '), '简短 摘要');
+});
 
 function fixture(
   t: TestContext,
@@ -142,17 +170,59 @@ test('worker monitor reconciles dead children and deadlines and emits one notice
   assert.equal(notices.length, 2);
 });
 
-test('worker monitor retains 20 workers and prioritizes running workers', (t) => {
+test('worker monitor includes older conversations within the bounded snapshot and prioritizes running workers', (t) => {
   const { monitor, put } = fixture(t);
   put('older-running', { createdAt: 1 });
-  for (let i = 0; i < 22; i++) {
+  put('older-conversation', {
+    status: 'completed',
+    createdAt: 2,
+    finishedAt: 19,
+    conversationId: 'chat-older',
+  });
+  for (let i = 0; i < 100; i++) {
     put('completed-' + i, { status: 'completed', createdAt: i + 10, finishedAt: i + 20 });
   }
   const snapshot = monitor.listWorkers();
-  assert.equal(snapshot.length, 20);
+  assert.equal(snapshot.length, 102);
   assert.equal(snapshot[0]?.id, 'older-running');
-  assert.equal(snapshot[1]?.id, 'completed-21');
-  assert.equal(snapshot.at(-1)?.id, 'completed-3');
+  assert.equal(snapshot[1]?.id, 'completed-99');
+  assert.equal(snapshot.at(-1)?.id, 'older-conversation');
+  assert.ok(decodePushEvent({ event: 'subagents:workersUpdated', data: snapshot }));
+
+  for (let i = 100; i < MAX_WORKER_SUMMARIES + 2; i++) {
+    put('completed-' + i, { status: 'completed', createdAt: i + 10, finishedAt: i + 20 });
+  }
+  assert.equal(monitor.listWorkers().length, MAX_WORKER_SUMMARIES);
+});
+
+test('worker monitor publishes execution metadata on usage-only changes and in terminal summaries', async (t) => {
+  const { monitor, put, snapshots } = fixture(t);
+  const initial = put('metadata', {
+    reasoningEffort: 'high',
+    usage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0 },
+  });
+  assert.equal(monitor.listWorkers()[0]?.reasoningEffort, 'high');
+  assert.deepEqual(monitor.listWorkers()[0]?.usage, initial.usage);
+  const usage = { inputTokens: 100, cachedInputTokens: 25, outputTokens: 10, totalTokens: 110 };
+  put('metadata', { ...initial, usage });
+  assert.deepEqual(monitor.listWorkers()[0]?.usage, usage);
+  assert.equal(snapshots.length, 2);
+
+  const stopped = await monitor.cancelWorker('metadata');
+  assert.equal(stopped?.status, 'aborted');
+  assert.equal(stopped?.reasoningEffort, 'high');
+  assert.deepEqual(stopped?.usage, usage);
+  assert.deepEqual(snapshots.at(-1)?.[0]?.usage, usage);
+  assert.ok(decodePushEvent({ event: 'subagents:workersUpdated', data: snapshots.at(-1) }));
+
+  put('legacy');
+  put('malformed', { usage: { ...usage, outputTokens: -1 } });
+  for (const id of ['legacy', 'malformed']) {
+    const summary = monitor.listWorkers().find((worker) => worker.id === id);
+    assert.ok(summary);
+    assert.equal(Object.hasOwn(summary, 'usage'), false);
+    assert.equal(Object.hasOwn(summary, 'reasoningEffort'), false);
+  }
 });
 
 test('worker monitor cancels a detached child group and preserves the aborted record', async (t) => {
@@ -271,9 +341,13 @@ test('worker monitor publishes bounded, redacted progress and validates optional
     ...legacy,
     conversationId: 'conversation-a',
     currentPhase: ' 读文件\n',
-    progressEvents: [...progressEvents, { at: 22, kind: 'read', summary: 'new file' }],
+    progressEvents: [
+      ...progressEvents,
+      { at: 22, kind: 'read', summary: `new file, ${'x'.repeat(150)}` },
+    ],
   });
   notify('rename', 'legacy.json');
   await until(() => snapshots.length === 3);
-  assert.equal(snapshots.at(-1)?.[0]?.progressEvents?.at(-1)?.summary, 'new file');
+  assert.equal(snapshots.at(-1)?.[0]?.progressEvents?.at(-1)?.summary, 'new file...');
+  assert.ok(decodePushEvent({ event: 'subagents:workersUpdated', data: snapshots.at(-1) }));
 });

@@ -34,6 +34,7 @@ export interface CliRunOptions extends CliBackendOptions {
   onSpawn?: (pid: number) => void;
   onActivity?: (summary: string) => void;
   onProgress?: (event: WorkerProgressUpdate) => void;
+  onUsage?: (usage: SubagentUsage) => void;
 }
 
 export interface CliRunResult {
@@ -56,6 +57,7 @@ interface CliRecoveryOptions {
   parsePartial?: (raw: string) => CliOutput;
   recoverUsage?: (context: CliUsageRecoveryContext) => Promise<SubagentUsage>;
   readSessionId?: (event: Record<string, unknown>) => string | null;
+  readUsage?: (event: Record<string, unknown>) => SubagentUsage | undefined;
 }
 
 export class CliRunError extends Error {
@@ -181,8 +183,8 @@ function streamActivity(
       if (event && onProgress && parseProgress && stream === 'stdout') {
         const updates = parseProgress(event);
         for (const update of updates) {
-          const summary = sanitizeWorkerProgressSummary(redactCli(update.summary, env, true));
-          const phase = update.phase && sanitizeWorkerPhase(redactCli(update.phase, env, true));
+          const summary = sanitizeWorkerProgressSummary(redactCli(update.summary, env));
+          const phase = update.phase && sanitizeWorkerPhase(redactCli(update.phase, env));
           if (summary) onProgress({ kind: update.kind, summary, ...(phase ? { phase } : {}) });
         }
         if (updates.length) {
@@ -256,10 +258,12 @@ export async function invokeCli(
   let observedSessionId: string | null = null;
   const readSessionId = recovery?.readSessionId;
   const onOutput =
-    options.onActivity || options.onProgress || readSessionId
+    options.onActivity || options.onProgress || options.onUsage || readSessionId
       ? streamActivity(env, options, parseProgress, (event) => {
           const id = readSessionId?.(event);
           if (isCliSessionId(id)) observedSessionId = id;
+          const usage = options.onUsage && recovery?.readUsage?.(event);
+          if (usage && usage.totalTokens > 0) options.onUsage?.(usage);
         })
       : undefined;
   const startedAt = Date.now();

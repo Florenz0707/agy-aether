@@ -50,6 +50,7 @@ export interface DirectApiWorkerOptions extends DirectApiOptions {
   maxSteps?: number;
   commandTimeoutMs?: number;
   onProgress?: (event: WorkerProgressUpdate) => void;
+  onUsage?: (usage: SubagentUsage) => void;
 }
 
 export interface DirectApiWorkerResult extends DirectApiAnswer {
@@ -571,6 +572,7 @@ export async function runDirectApiWorker(
     totals.outputTokens += outputTokens;
     totals.cachedInputTokens += cachedInputTokens;
     totals.totalTokens += totalTokens;
+    if (totalTokens > 0 && !signal.aborted) options.onUsage?.({ ...totals });
     if (turn.text) {
       messages.push(safe(turn.text));
       report({ kind: 'output', phase: '生成结果', summary: '正在生成任务结果' });

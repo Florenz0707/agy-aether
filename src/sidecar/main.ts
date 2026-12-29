@@ -416,6 +416,10 @@ export function startSidecar(
           return workspace.openFile(request.params);
         case 'conversation:exportMarkdown':
           return workspace.exportMarkdown(request.params);
+        case 'conversation:search':
+          return workspace.searchConversation(request.params);
+        case 'conversation:turnSummaries':
+          return workspace.turnSummaries(request.params);
         case 'quota:get':
           return quota.get();
         case 'quota:refresh':

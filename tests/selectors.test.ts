@@ -6,6 +6,7 @@ import {
   findBackdropSurface,
   findComposerTelemetryAnchor,
   findComposerTelemetryPlacement,
+  findComposerWorkerPlacement,
   findEffectSurface,
   findSidebarStatusRows,
   i18nSidebarAction,
@@ -110,6 +111,57 @@ test('falls back to the model selector parent without computed styles and to the
   toolbar.append(editor);
   assert.equal(findComposerTelemetryPlacement(document)?.parent, toolbar);
   assert.equal(findComposerTelemetryPlacement(document)?.before, null);
+});
+
+test('finds the right composer permission control or the start of its voice and send group', () => {
+  const { document, doc } = rendererDom();
+  const toolbar = doc.createElement('div');
+  toolbar.setAttribute('data-testid', 'agent-input-toolbar');
+  const left = doc.createElement('div');
+  left.setAttribute('data-testid', 'composer-telemetry-anchor');
+  const model = doc.createElement('button');
+  model.setAttribute('data-testid', 'model-selector-trigger');
+  model.textContent = 'Gemini Fast';
+  left.append(model);
+  const right = doc.createElement('div');
+  const first = doc.createElement('div');
+  first.append(doc.createElement('button'));
+  const permission = doc.createElement('button');
+  const voice = doc.createElement('button');
+  voice.setAttribute('aria-label', '语音输入');
+  const send = doc.createElement('button');
+  send.setAttribute('data-testid', 'agent-input-send-button');
+  right.append(first, permission, voice, send);
+  toolbar.append(left, right);
+  doc.body.append(toolbar);
+
+  permission.textContent = '本地权限';
+  assert.deepEqual(findComposerWorkerPlacement(document), { parent: right, before: permission });
+  permission.textContent = '';
+  for (const label of [
+    '自动',
+    '始终询问',
+    '安全模式',
+    'Planning',
+    'Fast',
+    'Auto',
+    'Permission',
+    'Ask',
+    'Review',
+  ]) {
+    permission.setAttribute('aria-label', label);
+    assert.deepEqual(
+      findComposerWorkerPlacement(document),
+      { parent: right, before: permission },
+      label,
+    );
+  }
+  permission.setAttribute('hidden', '');
+  assert.deepEqual(findComposerWorkerPlacement(document), { parent: right, before: first });
+  send.remove();
+  assert.deepEqual(findComposerWorkerPlacement(document), { parent: right, before: first });
+  voice.remove();
+  assert.deepEqual(findComposerWorkerPlacement(document), { parent: left, before: null });
 });
 
 test('extracts the active conversation from native paths, hash routes, and query parameters', () => {

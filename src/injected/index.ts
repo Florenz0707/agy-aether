@@ -108,7 +108,7 @@ function startRenderer(host: Window) {
     'worker-progress': () => createWorkerProgressUi(context.document),
     'model-picker': () => createModelPicker(context.document),
     'git-branch-bar': () => createGitBranchBar(context.document),
-    'turn-outline': () => createTurnOutline(context.document),
+    'turn-outline': () => createTurnOutline(context.document, context.bridge),
     'file-context-menu': () => createFileContextMenu(context.document),
     'smooth-caret': () => createSmoothCaret(context.document),
     'ambient-backdrop': (activity) => createAmbientBackdrop(context.document, activity),

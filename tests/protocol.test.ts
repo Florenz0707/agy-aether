@@ -1,5 +1,9 @@
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { UNKNOWN_HOST_VERSION } from '../src/shared/compat.ts';
+import {
+  CONVERSATION_QUERY_LIMIT,
+  CONVERSATION_SEARCH_LIMIT,
+} from '../src/shared/conversation-search.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -46,6 +50,69 @@ const quota: QuotaSnapshot = {
   stale: false,
   offline: false,
 };
+
+test('conversation search RPC validates the scope, ID, query and bounded hit shape', () => {
+  const method = 'conversation:search';
+  const params = { conversationId: 'chat-a', query: 'needle [v1]', scope: 'all' };
+  const request = { id: 1, method, params };
+  for (const scope of ['all', 'user', 'assistant']) {
+    const call = { ...request, params: { ...params, scope } };
+    assert.deepEqual(decodeRequest(JSON.stringify(call)), call);
+  }
+  for (const invalid of [
+    { ...params, conversationId: '../../chat-a' },
+    { ...params, scope: 'AI' },
+    { ...params, scope: undefined },
+    { ...params, query: ' ' },
+    { ...params, query: '\0needle' },
+    { ...params, query: 'x'.repeat(CONVERSATION_QUERY_LIMIT + 1) },
+    { ...params, limit: 1 },
+  ]) {
+    assert.equal(decodeRequest(JSON.stringify({ ...request, params: invalid })), null);
+  }
+  const hit = {
+    turn: 4,
+    role: 'AI',
+    before: 'See ',
+    match: 'Needle [V1]',
+    after: '',
+    anchorText: 'See Needle [V1]',
+  };
+  assert.equal(isRpcResult(method, { hits: [] }), true);
+  assert.equal(isRpcResult(method, { hits: [hit, { ...hit, role: '用户' }] }), true);
+  for (const invalid of [
+    { ...hit, turn: 0 },
+    { ...hit, turn: 1.2 },
+    { ...hit, role: 'assistant' },
+    { ...hit, before: 'x'.repeat(37) },
+    { ...hit, match: '' },
+    { ...hit, after: 'x'.repeat(57) },
+    { ...hit, anchorText: '  ' },
+    { ...hit, anchorText: 'x'.repeat(81) },
+    { ...hit, extra: true },
+  ]) {
+    assert.equal(isRpcResult(method, { hits: [invalid] }), false);
+  }
+  assert.equal(
+    isRpcResult(method, { hits: Array(CONVERSATION_SEARCH_LIMIT + 1).fill(hit) }),
+    false,
+  );
+  assert.equal(isRpcResult(method, { hits: [hit], extra: true }), false);
+});
+
+test('turn summary RPC validates the conversation ID and per-turn summary shape', () => {
+  const method = 'conversation:turnSummaries';
+  const params = { conversationId: 'chat-a' };
+  const request = { id: 1, method, params };
+  assert.deepEqual(decodeRequest(JSON.stringify(request)), request);
+  for (const invalid of [{}, { conversationId: '../chat-a' }, { ...params, count: 5 }])
+    assert.equal(decodeRequest(JSON.stringify({ ...request, params: invalid })), null);
+  for (const summaries of [[], ['first', '', '🙂'.repeat(59) + '…']])
+    assert.equal(isRpcResult(method, { summaries }), true);
+  for (const summaries of [null, 'first', ['first', null], ['🙂'.repeat(61)]])
+    assert.equal(isRpcResult(method, { summaries }), false);
+  assert.equal(isRpcResult(method, { summaries: [], extra: true }), false);
+});
 const telemetry: TelemetrySnapshot = {
   conversationId: 'conversation_5',
   model: 'gemini',
@@ -531,6 +598,8 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
     runId: 'run-1',
     batchId: 'batch-1',
     role: '审查',
+    reasoningEffort: 'high',
+    usage: { inputTokens: 11, outputTokens: 5, cachedInputTokens: 0, totalTokens: 16 },
     heartbeatAt: 115,
     lastActivity: '正在读取文件',
     conversationId: 'conversation-1',
@@ -543,6 +612,7 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
   const event = { event: 'subagents:workersUpdated', data: [current] };
   assert.deepEqual(decodePushEvent(event), event);
   assert.equal(isRpcResult('subagents:listWorkers', [legacy]), true);
+  assert.equal(isRpcResult('subagents:listWorkers', [{ ...current, reasoningEffort: '' }]), true);
   assert.equal(isRpcResult('subagents:listWorkers', [current, current]), false);
   assert.equal(isRpcResult('subagents:cancelWorker', null), true);
   assert.equal(
@@ -553,6 +623,21 @@ test('worker RPCs and updates validate exact fields and accept legacy summaries'
     { id: '../worker' },
     { childPid: 123 },
     { status: 'stopped' },
+    { reasoningEffort: 'extreme' },
+    { reasoningEffort: undefined },
+    { reasoningEffort: 1 },
+    { usage: undefined },
+    { usage: null },
+    { usage: [11, 5, 0, 16] },
+    { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+    { usage: { ...current.usage, internal: 2 } },
+    ...[
+      { inputTokens: -1 },
+      { outputTokens: 0.5 },
+      { cachedInputTokens: Infinity },
+      { totalTokens: NaN },
+      { totalTokens: '16' },
+    ].map((fields) => ({ usage: { ...current.usage, ...fields } })),
     { heartbeatAt: null },
     { elapsedMs: -1 },
     { timeoutMs: 0 },

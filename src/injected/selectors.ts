@@ -1,6 +1,10 @@
 import { isModelStatusBadge, normalizeEffort, type NativeOption } from '../shared/model-picker.ts';
 
 import type { ActivityPhase } from '../shared/effects.ts';
+import {
+  normalizeConversationMessageText,
+  type ConversationSearchHit,
+} from '../shared/conversation-search.ts';
 import { isRecord, type MentionSuggestion } from '../shared/protocol.ts';
 import { isConversationId, isSafePartitionKey } from '../shared/telemetry.ts';
 
@@ -569,11 +573,11 @@ export function findTitlebarActions(
   return null;
 }
 
-const composerTelemetry = [
-  "[data-testid='composer-telemetry-anchor']",
+const composerToolbars = [
   "[data-testid='agent-input-toolbar']",
   "[data-testid='composer-toolbar']",
 ];
+const composerTelemetry = ["[data-testid='composer-telemetry-anchor']", ...composerToolbars];
 const composerCard = '.surface-composer-card';
 const modelSelectorTrigger = "[data-testid='model-selector-trigger']";
 const conversationAttributes = ['data-conversation-id', 'data-cascade-id', 'data-trajectory-id'];
@@ -653,6 +657,65 @@ export function findComposerTelemetryPlacement(
 
 export function findComposerTelemetryAnchor(root: Document): Element | null {
   return findComposerTelemetryPlacement(root)?.parent ?? null;
+}
+
+const composerPermission =
+  /本地权限|始终询问|每次询问|安全模式|\b(?:permissions?|always ask|ask every time|safe mode)\b/i;
+const composerExecutionMode =
+  /自动|规划|快速|问答|审查|\b(?:planning|fast|auto(?:matic)?|ask|review)\b/i;
+const composerVoiceOrSend = /语音|听写|发送|\b(?:send|voice|dictat(?:e|ion)|microphone)\b/i;
+
+export function findComposerWorkerPlacement(
+  root: Document,
+): { parent: Element; before: Node | null } | null {
+  const telemetry = findComposerTelemetryPlacement(root);
+  const explicit = findAnchor(root, composerToolbars);
+  const toolbar =
+    explicit?.closest(composerCard) ??
+    explicit ??
+    root.querySelector(composerCard) ??
+    telemetry?.parent;
+  if (!toolbar) return telemetry;
+
+  const controls = Array.from(toolbar.querySelectorAll(responseControlSelector)).filter(
+    (button) =>
+      !button.closest("[data-aether-ui], [hidden], [aria-hidden='true']") &&
+      button.checkVisibility?.({ visibilityProperty: true }) !== false,
+  );
+  const model = controls.findLastIndex((button) => button.matches(modelSelectorTrigger));
+  const rightControls = controls.slice(model + 1);
+  const labels = (button: Element) => [
+    button.textContent ?? '',
+    button.getAttribute('aria-label') ?? '',
+  ];
+  const permission =
+    rightControls.findLast((button) =>
+      labels(button).some((label) => composerPermission.test(label)),
+    ) ??
+    rightControls.findLast((button) =>
+      labels(button).some((label) => composerExecutionMode.test(label)),
+    );
+  if (permission?.parentElement) return { parent: permission.parentElement, before: permission };
+
+  const action = rightControls.findLast((button) =>
+    [
+      ...labels(button),
+      button.getAttribute('data-testid') ?? '',
+      button.getAttribute('title') ?? '',
+    ].some((label) => composerVoiceOrSend.test(label)),
+  );
+  if (!action?.parentElement) return telemetry;
+  let group = action;
+  while (
+    group.parentElement &&
+    group.parentElement !== toolbar &&
+    !group.parentElement.contains(controls[model] ?? telemetry?.parent ?? null)
+  )
+    group = group.parentElement;
+  let first = rightControls.find((button) => group.contains(button)) ?? action;
+  while (first !== group && first.parentElement && first.parentElement !== group)
+    first = first.parentElement;
+  return first.parentElement ? { parent: first.parentElement, before: first } : telemetry;
 }
 
 const thinkingContent = [
@@ -955,6 +1018,115 @@ export function findUserStepAnchors(root: Document): Element[] {
   );
 }
 
+const nativeOutlineSelector = [
+  '[data-testid*="outline" i]',
+  '[data-testid*="minimap" i]',
+  '[data-testid*="turn-nav" i]',
+  '[data-testid*="jump-to-turn" i]',
+  'nav[aria-label*="turn" i]',
+  'nav[aria-label*="轮次" i]',
+].join(', ');
+const outlineExcluded = [
+  readingProtected,
+  readingResponse,
+  userMessages,
+  chat.userMessageContent,
+  chat.composer,
+  ...composerTelemetry,
+  '.surface-composer',
+  composerCard,
+  chat.userMessageActions,
+  chat.systemToolbar,
+  responseToolbarSelector,
+  '[hidden], [aria-hidden="true"], [contenteditable="true"], form, header, [role="menubar"], [role="tablist"]',
+].join(', ');
+const outlineAction =
+  /\b(?:copy|thumbs?|like|dislike|branch|fork|send|stop|cancel|edit|revert|retry|regenerate|approve|reject|settings|menu|attach|close|more|expand|collapse)\b|复制|喜欢|分支|发送|停止|取消|编辑|重试|设置/;
+
+export function findNativeTurnOutline(
+  doc: Document,
+  view: Element,
+): { container: Element; buttons: HTMLButtonElement[] } | null {
+  if (view.ownerDocument !== doc || view.closest(outlineExcluded)) return null;
+  const scope = view.parentElement ?? view;
+  const belongsToView = (element: Element) => {
+    const conversation = element.closest(chat.conversation);
+    return !element.closest(outlineExcluded) && (!conversation || conversation === view);
+  };
+  const buttonsIn = (container: Element) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(belongsToView);
+  const topFirst = (a: HTMLButtonElement, b: HTMLButtonElement) =>
+    a.getBoundingClientRect().top - b.getBoundingClientRect().top;
+  const explicit = [
+    ...view.querySelectorAll(nativeOutlineSelector),
+    ...Array.from(scope.querySelectorAll(nativeOutlineSelector)).filter(
+      (element) => !view.contains(element) && !element.contains(view),
+    ),
+  ];
+  for (const container of explicit) {
+    if (
+      !belongsToView(container) ||
+      container.querySelector(
+        `${chat.conversation}, ${userMessages}, ${chat.response}, ${chat.composer}`,
+      )
+    )
+      continue;
+    const buttons = buttonsIn(container);
+    if (buttons.length) return { container, buttons: buttons.sort(topFirst) };
+  }
+
+  const viewport = view.getBoundingClientRect();
+  const visited = new Set<Element>();
+  for (const button of buttonsIn(scope)) {
+    for (
+      let container = button.parentElement;
+      container && container !== scope && !visited.has(container) && !container.contains(view);
+      container = container.parentElement
+    ) {
+      visited.add(container);
+      const rect = container.getBoundingClientRect();
+      const edge = Math.min(
+        Math.abs(rect.left - viewport.left),
+        Math.abs(rect.right - viewport.right),
+      );
+      if (
+        rect.width <= 0 ||
+        rect.width > 48 ||
+        edge > 40 ||
+        rect.bottom <= viewport.top ||
+        rect.top >= viewport.bottom
+      )
+        continue;
+      if (container.querySelector(outlineExcluded)) continue;
+      const buttons = buttonsIn(container).sort(topFirst);
+      if (buttons.length < 2) continue;
+      let previous: DOMRect | undefined;
+      if (
+        buttons.every((item) => {
+          const bounds = item.getBoundingClientRect();
+          const aligned =
+            !previous ||
+            (bounds.top >= previous.bottom - 1 &&
+              bounds.top > previous.top &&
+              Math.abs(bounds.left + bounds.right - previous.left - previous.right) <= 16);
+          previous = bounds;
+          return (
+            aligned &&
+            bounds.width > 0 &&
+            bounds.width <= 36 &&
+            bounds.height > 0 &&
+            bounds.height <= 32 &&
+            (item.innerText || '').trim().length <= 8 &&
+            !responseLabels(item)?.some((label) => outlineAction.test(label))
+          );
+        })
+      )
+        return { container, buttons };
+    }
+  }
+  return null;
+}
+
 export function findConversationScrollContainer(root: Document): HTMLElement | null {
   const conversation = root.querySelector(chat.conversation);
   if (!conversation) return null;
@@ -1018,6 +1190,61 @@ export function getUserMessageContent(node: Element) {
     ? (node as HTMLElement)
     : node.querySelector<HTMLElement>(chat.userBubble);
   return bubble?.querySelector<HTMLElement>(chat.markdown) ?? null;
+}
+
+const hiddenSearchContent = '[data-aether-ui], [hidden], [aria-hidden="true"], .sr-only';
+export const ignoredSearchContent = [
+  hiddenSearchContent,
+  'script, style, svg',
+  thinkingContent,
+  responseControlSelector,
+  responseToolbarSelector,
+  chat.userMessageActions,
+  chat.toolGroup,
+].join(', ');
+export const searchTextBlocks = 'div, p, br, li, blockquote, pre, tr, td, h1, h2, h3, h4, h5, h6';
+
+export function readConversationMessageText(
+  node: Element,
+  role?: ConversationSearchHit['role'],
+): string {
+  if (node.closest(hiddenSearchContent)) return '';
+  function read(element: Element): string {
+    if (element.matches(ignoredSearchContent)) return '';
+    if (!element.childNodes.length) return element.textContent ?? '';
+    return Array.from(element.childNodes, (child) => {
+      if (child.nodeType === 3) return (child as Text).data;
+      if (child.nodeType !== 1) return '';
+      const element = child as Element;
+      const text = read(element);
+      return (text || element.localName === 'br') && element.matches(searchTextBlocks)
+        ? ` ${text} `
+        : text;
+    }).join('');
+  }
+  return normalizeConversationMessageText(read(node), role);
+}
+
+export function findConversationSearchMessages(
+  root: Document,
+  view: Element,
+  userAnchors: readonly Element[],
+) {
+  const users = new Set(userAnchors);
+  const assistants = new Set(findAssistantResponseAnchors(root));
+  let turn = 0;
+  return Array.from(view.querySelectorAll(`${userMessages}, ${chat.response}`)).flatMap<{
+    anchor: Element;
+    turn: number;
+    role: ConversationSearchHit['role'];
+    content: Element;
+  }>((anchor) => {
+    if (users.has(anchor)) {
+      turn++;
+      return [{ anchor, turn, role: '用户', content: getUserMessageContent(anchor) ?? anchor }];
+    }
+    return assistants.has(anchor) ? [{ anchor, turn, role: 'AI', content: anchor }] : [];
+  });
 }
 
 export function isConversationStreaming(root: Document) {
