@@ -18,6 +18,7 @@ import {
   sidebarActionTriggers,
   sidebarConversationRows,
   sidebarDensityProjectRows,
+  sidebarMoreControls,
   sidebarProjectAttributes,
   sidebarProjectsHeading,
   sidebarSectionHeaders,
@@ -169,7 +170,7 @@ const css = `
   border-block-end: 1px solid var(--aether-partition-edge);
   margin-block-end: var(--aether-partition-card-gap, 7px);
 }
-${sidebarHierarchyScope} :is(${sidebarProjectSurface}) {
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not(:where(${sidebarMoreControls})) {
   font-size: 13px !important; font-weight: 500;
 }
 ${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not([data-aether-partition-pos]) {
@@ -181,7 +182,7 @@ ${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not([data-aether-partitio
 ${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is(div, a, button):not([data-aether-ui], [data-aether-partition-pos], :hover) {
   background-color: transparent !important;
 }
-${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is([data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], .truncate) {
+${sidebarHierarchyScope} :is(${sidebarProjectSurface}) :is([data-project-label], [data-testid='project-name'], [data-testid='workspace-name'], .truncate):not(:where(${sidebarMoreControls}, ${sidebarMoreControls} *)) {
   font-size: 13px !important;
 }
 ${sidebarHierarchyScope} :is(${sidebarConversationRows}),
@@ -215,6 +216,12 @@ ${sidebarHierarchyScope} :is(${sidebarConversationRows}) :is([data-testid*='conv
     border-inline-start: 1px solid color-mix(in srgb, var(--foreground, CanvasText) 12%, transparent);
     pointer-events: none;
   }
+}
+[data-aether-partition-member][data-aether-partition-pos] ${sidebarMoreControls}:not(:where(:is(${sidebarConversationRows}) *)) {
+  margin-inline-start: 16px;
+}
+[data-aether-partition-member][data-aether-partition-pos]${sidebarMoreControls} {
+  padding-inline-start: 16px;
 }
 [data-aether-partition-member][data-aether-partition-pos] :is(${sidebarConversationRows}),
 [data-aether-partition-member][data-aether-partition-pos]:is(${sidebarConversationRows}) {

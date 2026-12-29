@@ -1346,6 +1346,9 @@ test('settings shares the document toast above its scrim and restores background
   f.mutation({ type: 'childList', target: f.doc.body, addedNodes: [lateHostOverlay] });
   f.deliver();
   assert.equal(lateHostOverlay.hasAttribute('inert'), true);
+  assert.equal(app.getAttribute('data-aether-modal-inert'), '');
+  assert.equal(lateHostOverlay.getAttribute('data-aether-modal-inert'), '');
+  assert.equal(alreadyInert.hasAttribute('data-aether-modal-inert'), false);
   assert.equal(
     f.root().querySelector('.aether-settings-scrim')?.querySelector('dialog')?.getAttribute('open'),
     '',
@@ -1370,12 +1373,13 @@ test('settings shares the document toast above its scrim and restores background
   f.click('关闭设置');
   assert.equal(app.hasAttribute('inert'), false);
   assert.equal(lateHostOverlay.hasAttribute('inert'), false);
+  assert.equal(f.doc.querySelectorAll('[data-aether-modal-inert]').length, 0);
   assert.equal(alreadyInert.getAttribute('inert'), 'prior');
   assert.equal(f.doc.activeElement, trigger);
   assert.deepEqual(stack.children, [sessionToast]);
 });
 
-test('opening settings preserves the ambient glow and its diagnostic while the chat becomes inert', (t) => {
+test('opening settings preserves the effect surface and composer while the chat becomes inert', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
   t.after(f.close);
@@ -1384,6 +1388,9 @@ test('opening settings preserves the ambient glow and its diagnostic while the c
   app.id = 'root';
   const conversation = f.doc.createElement('main');
   conversation.setAttribute('data-testid', 'conversation-view');
+  const composer = f.doc.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-box');
+  conversation.append(composer);
   app.append(conversation);
   f.doc.body.append(app);
   const activity = createActivitySignal(f.document);
@@ -1401,16 +1408,21 @@ test('opening settings preserves the ambient glow and its diagnostic while the c
   f.trigger()?.click();
   assert.ok(f.host());
   assert.ok(app.hasAttribute('inert'));
+  assert.equal(app.getAttribute('data-aether-modal-inert'), '');
   assert.equal(glow.hasAttribute('inert'), false);
   assert.equal(ripple.hasAttribute('inert'), false);
 
   f.mutation({ type: 'attributes', target: app, attributeName: 'inert' });
   f.deliver();
   t.mock.timers.tick(32);
-  assert.equal(activity.getSnapshot().surface, null);
+  assert.equal(activity.getSnapshot().surface, conversation);
+  assert.equal(activity.getSnapshot().composer, composer);
   assert.equal(f.doc.querySelector('[data-aether-ui="ambient-glow"]'), glow);
-  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-ripple"]'), null);
+  assert.equal(f.doc.querySelector('[data-aether-ui="ambient-ripple"]'), ripple);
   assert.equal(collectUiDiagnostics(f.document, state.config).ambientGlow.mounted, true);
+  f.click('关闭设置');
+  assert.equal(app.hasAttribute('inert'), false);
+  assert.equal(f.doc.querySelector('[data-aether-modal-inert]'), null);
 });
 
 test('external subagent settings manage active workers with and without a conversation', async (t) => {
@@ -2529,20 +2541,28 @@ test('toggles draft persistence and clears saved drafts only after confirmation'
   f.trigger()?.click();
   f.click('工作流与分组');
   const toggle = f.control('草稿跨刷新 / 重启防丢', '[role="switch"]');
+  const limit = f.control('项目默认展示会话数', '[role="combobox"]');
+  const row = toggle.closest('.aether-settings-row');
+  const clear = toggle.parentElement?.querySelector('button[data-variant="secondary"]');
+  assert.ok(row && clear);
+  assert.equal(clear.innerText, '清空已保存草稿');
+  assert.equal(clear.getAttribute('data-size'), 'sm');
+  assert.equal(clear.nextSibling, toggle);
+  assert.equal(row.nextSibling, limit.closest('.aether-settings-row'));
   assert.equal(checked(toggle), true);
   toggle.click();
   f.assertRequest('config:patch', { workflow: { draftPersistence: false } });
   f.reply({ ...state.config, workflow: { ...state.config.workflow, draftPersistence: false } });
   await flush();
   assert.equal(checked(toggle), false);
-  f.click('清空已保存草稿');
+  clear.click();
   const confirmation = f.root().querySelector('.aether-popconfirm');
   assert.ok(confirmation);
   assert.match(confirmation.innerText, /清空已保存草稿？/);
   assert.ok(!f.requests.some(({ method }) => method === 'drafts:clear'));
   f.click('取消');
   assert.ok(!f.requests.some(({ method }) => method === 'drafts:clear'));
-  f.click('清空已保存草稿');
+  clear.click();
   const confirm = f.click('确认清空');
   f.assertRequest('drafts:clear');
   assert.equal(loading(confirm), 'true');

@@ -116,7 +116,8 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     clearTimeout(timer);
     timer = undefined;
     const now = Date.now();
-    const surface = findEffectSurface(doc);
+    const ignoredInert = new Set(doc.querySelectorAll('[data-aether-modal-inert]'));
+    const surface = findEffectSurface(doc, ignoredInert);
     const activeId = surface.isHome ? null : findActiveConversationId(doc);
     const viewChanged = conversationId !== activeId || wasHome !== surface.isHome;
     if (viewChanged) {
@@ -143,7 +144,7 @@ export function createActivitySignal(doc: Document): ActivitySignal {
     );
     completed = false;
     const composer = surface.element
-      ? (findEffectComposer(surface.element) ?? findEffectComposer(doc))
+      ? (findEffectComposer(surface.element, ignoredInert) ?? findEffectComposer(doc, ignoredInert))
       : null;
     const count = surface.element && !surface.isHome ? findUserStepAnchors(doc).length : 0;
     const turnsChanged = count !== userStepCount;

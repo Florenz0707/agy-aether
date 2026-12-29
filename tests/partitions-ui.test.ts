@@ -414,6 +414,18 @@ test('styles grouped headers, projects and conversations as three levels within 
   );
   assert.match(
     css,
+    /\.truncate\):not\(:where\(:is\(\[data-aether-sidebar-more\][^\n]*\) \*\)\) \{\s*font-size: 13px !important;/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-partition-pos\] :is\(\[data-aether-sidebar-more\][^\n]*\{\s*margin-inline-start: 16px;/,
+  );
+  assert.match(
+    css,
+    /\[data-aether-partition-pos\]:is\(\[data-aether-sidebar-more\][^\n]*\{\s*padding-inline-start: 16px;/,
+  );
+  assert.match(
+    css,
     /&::before \{[^}]*border-inline-start: 1px solid color-mix\(in srgb, var\(--foreground, CanvasText\) 12%, transparent\)/,
   );
   assert.match(

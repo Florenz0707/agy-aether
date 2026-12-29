@@ -1752,6 +1752,8 @@ const projectUuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const projectRoute = /(?:^|\/)(?:p|projects?)\/([^/]+)(?:\/|$)/i;
 const conversationRoute = /(?:^|\/)(?:c|conversations?|cascade)(?:\/|$)/i;
 export const sidebarConversationRows = conversationRows;
+export const sidebarMoreAttribute = 'data-aether-sidebar-more';
+export const sidebarMoreControls = `:is([${sidebarMoreAttribute}], .aether-button[data-aether-ui="project-limit-toggle"])`;
 export const sidebarSectionHeaders =
   "[data-testid='section-header'], [data-sidebar-section-drop-id='main-section-header'], [data-sidebar-section-drop-id='standalone']";
 export const sidebarProjectsHeading = "[data-sidebar-section-drop-id='main-section-header']";

@@ -231,7 +231,7 @@ test('off, single and dual modes mount to the composer shell and dock inside nar
   assert.equal(style(f.canvas()).height, '32px');
   assert.equal(style(f.canvas()).imageRendering, 'pixelated');
   const css = f.doc.querySelector('[data-aether-ui="mascot-rig-style"]')?.textContent ?? '';
-  assert.match(css, /bottom: 100%;[^}]*pointer-events: none/s);
+  assert.match(css, /bottom: 100%;[^}]*z-index: 3;[^}]*pointer-events: none/s);
   const spriteButton = '[data-aether-ui="mascot-rig"] button.aether-button' + spriteSelector;
   const surfaceRule = css.slice(css.indexOf(spriteButton + ',')).split('}')[0] ?? '';
   assert.ok(surfaceRule.startsWith(spriteButton + ','));
@@ -241,10 +241,7 @@ test('off, single and dual modes mount to the composer shell and dock inside nar
   assert.match(surfaceRule, /background: transparent !important;/);
   assert.match(surfaceRule, /border-color: transparent !important;/);
   assert.match(surfaceRule, /box-shadow: none !important;/);
-  assert.match(
-    css,
-    /html\[data-aether-telemetry-open\] \[data-aether-ui="mascot-rig"\] \{ z-index: 0 !important; \}/,
-  );
+  assert.doesNotMatch(css, /data-aether-telemetry-open/);
 
   f.update({ mode: 'dual', primary: 'crab', secondary: 'dragon' });
   assert.equal(f.sprites().length, 2);

@@ -108,7 +108,7 @@ function fixture() {
     const event = new Event('click');
     Object.defineProperty(event, 'target', { value: button });
     doc.dispatchEvent(event);
-    button.click();
+    button.dispatchEvent(new Event('click'));
   }
 
   function select(id: string) {
@@ -138,10 +138,51 @@ function fixture() {
   };
 }
 
-test('limits each project independently and honors custom and native controls until the limit changes', () => {
+function pagedProject(f: ReturnType<typeof fixture>, label: string) {
+  const project = f.project('/paged', 10);
+  const { rows, native, header } = project;
+  const extra = rows.slice(6);
+  for (const row of extra) row.remove();
+  native.textContent = label;
+  let expanded = false;
+  let moreClicks = 0;
+  Object.assign(native, {
+    click: () => f.hostClick(native),
+    getClientRects: () => (native.hasAttribute(limitHidden) ? [] : [native.rect]),
+  });
+  native.addEventListener('click', () => {
+    if (!expanded) moreClicks++;
+    expanded = !expanded;
+  });
+
+  return {
+    ...project,
+    get moreClicks() {
+      return moreClicks;
+    },
+    render() {
+      for (const row of extra) {
+        if (expanded) header.insertBefore(row, native);
+        else row.remove();
+      }
+      native.textContent = expanded ? '收起' : label;
+      f.mutation({
+        type: 'childList',
+        target: header,
+        addedNodes: expanded ? extra : [],
+        removedNodes: expanded ? [] : extra,
+      });
+      f.deliver();
+    },
+  };
+}
+
+test('limits projects independently and preserves each Aether toggle until the limit changes', () => {
   const f = fixture();
   const a = f.project('/a', 6);
   const b = f.project('/b', 5);
+  a.native.remove();
+  b.native.remove();
   const hiddenByPartition = a.rows[5];
   assert.ok(hiddenByPartition);
   hiddenByPartition.setAttribute(partitionHidden, '');
@@ -167,12 +208,6 @@ test('limits each project independently and honors custom and native controls un
   toggle.click();
   assert.equal(countHidden(a), 2);
 
-  f.hostClick(a.native);
-  assert.equal(countHidden(a), 0);
-  assert.equal(a.header.querySelector(toggleSelector), null);
-  a.native.textContent = '收起';
-  f.hostClick(a.native);
-  assert.equal(countHidden(a), 0);
   f.updateLimit(3);
   assert.equal(countHidden(a), 3);
   f.updateLimit(0);
@@ -180,8 +215,156 @@ test('limits each project independently and honors custom and native controls un
   assert.equal(countHidden(b), 0);
   assert.equal(hiddenByPartition.hasAttribute(partitionHidden), true);
   assert.equal(f.doc.querySelector(toggleSelector), null);
-  assert.equal(f.doc.querySelector("[data-aether-ui='sidebar-enhancements-style']"), null);
   f.ui.unmount();
+  assert.equal(f.doc.querySelector("[data-aether-ui='sidebar-enhancements-style']"), null);
+});
+
+test('uses one toggle for the native 6 + 4 sessions and restores the configured limit after either collapse', () => {
+  const f = fixture();
+  const project = pagedProject(f, '再显示 4 项');
+  const { header, rows, native } = project;
+
+  function check(visible: number, label: string) {
+    const toggles = header.querySelectorAll(toggleSelector);
+    assert.equal(toggles.length, 1);
+    const toggle = toggles[0];
+    assert.ok(toggle);
+    assert.equal(toggle.innerText, label);
+    assert.equal(toggle.previousSibling, rows[visible - 1]);
+    assert.deepEqual(
+      rows.filter((row) => row.isConnected && !row.hasAttribute(limitHidden)),
+      rows.slice(0, visible),
+    );
+    assert.equal(native.getAttribute(limitHidden), '');
+    return toggle;
+  }
+
+  f.updateLimit(4);
+  assert.equal(native.textContent, '再显示 4 项');
+  assert.equal(project.moreClicks, 0);
+  check(4, '展开其余 6 条').click();
+  check(6, '收起').click();
+  check(4, '展开其余 6 条').click();
+  assert.equal(project.moreClicks, 1);
+  project.render();
+  assert.equal(native.textContent, '收起');
+  check(10, '收起').click();
+  check(4, '展开其余 6 条');
+  assert.equal(project.moreClicks, 1);
+
+  check(4, '展开其余 6 条').click();
+  check(10, '收起');
+  native.click();
+  check(4, '展开其余 6 条');
+  project.render();
+  assert.equal(native.textContent, '再显示 4 项');
+  check(4, '展开其余 6 条').click();
+  assert.equal(project.moreClicks, 2);
+  project.render();
+  check(10, '收起').click();
+
+  f.updateLimit(0);
+  assert.equal(header.querySelector(toggleSelector), null);
+  assert.equal(native.hasAttribute(limitHidden), false);
+  assert.ok(rows.every((row) => !row.hasAttribute(limitHidden)));
+  f.updateLimit(4);
+  check(4, '展开其余 6 条');
+  f.state.config.enabled = false;
+  f.ui.update(f.state);
+  assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
+  assert.equal(native.hasAttribute(limitHidden), false);
+  assert.ok(rows.every((row) => !row.hasAttribute(limitHidden)));
+});
+
+test('loads a native page once when the configured limit exceeds the six mounted sessions', () => {
+  const f = fixture();
+  const project = pagedProject(f, 'Show 4 more');
+  f.updateLimit(8);
+  assert.equal(project.moreClicks, 1);
+  f.mutation({ type: 'attributes', target: project.native, attributeName: 'aria-expanded' });
+  f.deliver();
+  assert.equal(project.moreClicks, 1);
+  project.render();
+  assert.deepEqual(
+    project.rows.map((row) => row.getAttribute(limitHidden)),
+    [null, null, null, null, null, null, null, null, '', ''],
+  );
+  assert.equal(project.native.getAttribute(limitHidden), '');
+  const toggles = f.doc.querySelectorAll(toggleSelector);
+  assert.equal(toggles.length, 1);
+  assert.equal(toggles[0]?.innerText, '展开其余 2 条');
+  assert.equal(toggles[0]?.previousSibling, project.rows[7]);
+  f.ui.unmount();
+  assert.equal(f.doc.querySelector('[data-aether-ui]'), null);
+  assert.equal(project.native.hasAttribute(limitHidden), false);
+  assert.ok(project.rows.every((row) => !row.hasAttribute(limitHidden)));
+});
+
+test('counts localized native labels and offers expansion when the hidden count is unknown', () => {
+  const f = fixture();
+  const { header, native } = f.project('/paged', 6);
+  native.setAttribute('aria-label', '显示更多');
+  native.textContent = '显示更多 (4)';
+  f.updateLimit(4);
+  const toggle = header.querySelector(toggleSelector);
+  assert.ok(toggle);
+  assert.equal(toggle.innerText, '展开其余 6 条');
+  native.textContent = '';
+  f.mutation({
+    type: 'childList',
+    target: native,
+    removedNodes: [f.doc.createTextNode('显示更多 (4)')],
+  });
+  f.deliver();
+  assert.equal(toggle.innerText, '展开其余 2+ 条');
+  f.updateLimit(6);
+  assert.equal(header.querySelector(toggleSelector)?.innerText, '展开更多');
+  f.ui.unmount();
+});
+
+test('styles native more and less controls with the host default and cleans up reused or removed buttons', () => {
+  const f = fixture();
+  const { native: chinese } = f.project('/a', 3);
+  const { native: english } = f.project('/b', 3);
+  const marker = 'data-aether-sidebar-more';
+  chinese.textContent = '再显示 3 项';
+  english.textContent = 'Show 3 more';
+  f.updateLimit(0);
+  assert.equal(chinese.getAttribute(marker), '');
+  assert.equal(english.getAttribute(marker), '');
+  const css =
+    f.doc.querySelector("[data-aether-ui='sidebar-enhancements-style']")?.textContent ?? '';
+  assert.match(
+    css,
+    /:is\(\[data-aether-sidebar-more\], \.aether-button\[data-aether-ui="project-limit-toggle"\]\) \{\s*font-size: 11px !important; font-weight: 400 !important;\s*color: var\(--muted-foreground, GrayText\);\s*padding-block: 3px; min-block-size: 22px;/,
+  );
+  assert.match(css, /:is\(:hover, :focus-visible\) \{ color: var\(--foreground, CanvasText\);/);
+
+  chinese.textContent = '收起';
+  english.textContent = 'Show less';
+  f.mutation({ type: 'childList', target: chinese, addedNodes: [f.doc.createTextNode('收起')] });
+  f.deliver();
+  assert.equal(chinese.getAttribute(marker), '');
+  assert.equal(english.getAttribute(marker), '');
+  chinese.textContent = '设置';
+  english.remove();
+  f.mutation({ type: 'childList', target: f.sidebar, removedNodes: [english] });
+  f.deliver();
+  assert.equal(chinese.getAttribute(marker), null);
+  assert.equal(english.getAttribute(marker), null);
+  chinese.setAttribute('aria-label', '再显示 3 项');
+  f.mutation({ type: 'attributes', target: chinese, attributeName: 'aria-label' });
+  f.deliver();
+  assert.equal(chinese.getAttribute(marker), '');
+  f.state.config.enabled = false;
+  f.ui.update(f.state);
+  assert.equal(chinese.getAttribute(marker), null);
+  f.state.config.enabled = true;
+  f.ui.update(f.state);
+  assert.equal(chinese.getAttribute(marker), '');
+  f.ui.unmount();
+  assert.equal(chinese.getAttribute(marker), null);
+  assert.equal(f.doc.querySelector("[data-aether-ui='sidebar-enhancements-style']"), null);
 });
 
 test('protects translated virtual rows even when the host omits data-index', () => {
@@ -204,6 +387,7 @@ test('protects translated virtual rows even when the host omits data-index', () 
 test('limits indexed conversation blocks only while partitions lay them out in normal flow', () => {
   const f = fixture();
   const project = f.project('/virtual', 6, true);
+  project.native.textContent = '收起';
   const blocks = project.rows.map((row) => row.parentElement);
   f.updateLimit(4);
   assert.equal(f.doc.querySelector(toggleSelector), null);
@@ -221,21 +405,24 @@ test('limits indexed conversation blocks only while partitions lay them out in n
   }
 
   setFlow(true);
-  const toggle = project.native.parentElement?.querySelector(toggleSelector);
+  const toggle = blocks[3]?.querySelector(toggleSelector);
   assert.ok(toggle);
   assert.equal(toggle.innerText, '展开其余 2 条');
+  assert.equal(project.native.getAttribute(limitHidden), 'flow');
   assert.deepEqual(
     blocks.map((block) => block?.getAttribute(limitHidden)),
     [null, null, null, null, 'flow', 'flow'],
   );
   toggle.click();
   assert.equal(toggle.innerText, '收起');
+  assert.equal(toggle.parentElement, blocks[5]);
   assert.ok(blocks.every((block) => !block?.hasAttribute(limitHidden)));
   toggle.click();
   assert.equal(blocks.at(-1)?.hasAttribute(limitHidden), true);
 
   setFlow(false);
   assert.equal(f.doc.querySelector(toggleSelector), null);
+  assert.equal(project.native.hasAttribute(limitHidden), false);
   assert.ok(blocks.every((block) => !block?.hasAttribute(limitHidden)));
   f.ui.unmount();
 });
@@ -243,6 +430,7 @@ test('limits indexed conversation blocks only while partitions lay them out in n
 test('expands native controls once per project, including a virtual project, and honors native collapse', () => {
   const f = fixture();
   const a = f.project('/virtual', 6, true);
+  a.native.textContent = 'Show 3 more';
   let clicks = 0;
   a.native.addEventListener('click', () => clicks++);
   f.updateLimit(4);
