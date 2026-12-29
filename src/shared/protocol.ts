@@ -49,7 +49,7 @@ import {
   type TurnToolCall,
 } from './telemetry.ts';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 export const BINDING = '__aetherBridge';
 
 type DeepPartial<T> = T extends object ? { [K in keyof T]?: DeepPartial<T[K]> } : T;
