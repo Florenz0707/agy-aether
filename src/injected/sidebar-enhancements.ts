@@ -13,6 +13,8 @@ import {
   getSidebarProjectKeys,
   sessionAnchorAttributes,
   sidebarConversationRows,
+  sidebarMoreAttribute,
+  sidebarMoreControls,
   sidebarProjectAttributes,
   sidebarSectionHeaders,
 } from './selectors.ts';
@@ -26,7 +28,7 @@ const selected =
   "[data-selected='true'], [aria-current='page'], [aria-current='true'], [aria-selected='true']";
 const unavailable = "[hidden], [aria-hidden='true'], [data-aether-partition-hidden]";
 const more =
-  /^(?:(?:show|see|load) more(?: conversations?)?|显示更多(?:会话)?|查看更多(?:会话)?)(?:\s*[(（]\d+[)）])?$/i;
+  /^(?:show\s+\d+\s+more|再显示\s*\d+\s*项|(?:(?:show|see|load) more(?: conversations?)?|显示更多(?:会话)?|查看更多(?:会话)?)(?:\s*[(（]\d+[)）])?)$/i;
 const less = /^(?:(?:show|see) less|collapse(?: conversations?)?|收起(?:会话)?)$/i;
 const working: ReadonlySet<ActivityPhase> = new Set([
   'thinking',
@@ -55,7 +57,10 @@ function hostChange(record: MutationRecord) {
   );
 }
 
-function controlKind(button: Element) {
+function readControl(
+  button: Element,
+): { kind: 'more'; count: number | null } | { kind: 'less' } | null {
+  let uncountedMore = false;
   for (const value of [
     button.getAttribute('aria-label'),
     button.getAttribute('title'),
@@ -66,13 +71,16 @@ function controlKind(button: Element) {
         ?.trim()
         .replace(/[.…]+$/, '')
         .trimEnd() ?? '';
-    if (more.test(label)) return 'more';
-    if (less.test(label)) return 'less';
+    if (more.test(label)) {
+      const count = label.match(/\d+/)?.[0];
+      if (count !== undefined) return { kind: 'more', count: Number(count) };
+      uncountedMore = true;
+    } else if (!uncountedMore && less.test(label)) return { kind: 'less' };
   }
-  return null;
+  return uncountedMore ? { kind: 'more', count: null } : null;
 }
 
-function listProjects(container: Element) {
+function listProjects(container: Element, buttons: ReadonlySet<HTMLElement>) {
   const headers = findSidebarProjectItems(container);
   const virtualList = findSidebarVirtualList(container, headers);
   const projects = headers.map((header): Project => ({
@@ -132,9 +140,7 @@ function listProjects(container: Element) {
       : ownerOf(row);
     owner?.rows.push(row);
   }
-  for (const button of container.querySelectorAll<HTMLElement>(hostButton)) {
-    if (button.closest(own) || button.closest(sidebarConversationRows) || !controlKind(button))
-      continue;
+  for (const button of buttons) {
     const owner = ownerOf(button);
     if (owner && !owner.indexBlock?.contains(button)) owner.controls.push(button);
   }
@@ -195,14 +201,15 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
   const win = doc.defaultView;
   const Observer = win?.MutationObserver;
   const hiddenRows = new Set<Element>();
-  const overrides = new Map<string, 'expanded' | 'collapsed' | 'native'>();
+  const overrides = new Map<string, 'expanded' | 'collapsed'>();
   const automaticallyExpanded = new Set<string>();
   const toggles = new Map<
     string,
     { button: HTMLButtonElement; label: Element; events: AbortController }
   >();
-  let limit = 0;
+  let limit: number | null = null;
   let sidebar: Element | null = null;
+  let nativeControls = new Set<HTMLElement>();
   let controls = new Map<HTMLElement, string>();
   let automaticClick: HTMLElement | null = null;
   let style: HTMLStyleElement | undefined;
@@ -220,6 +227,17 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     }
   }
 
+  function markNativeControls(next: Set<HTMLElement>) {
+    for (const button of nativeControls) {
+      if (!next.has(button)) button.removeAttribute(sidebarMoreAttribute);
+    }
+    for (const button of next) {
+      if (button.getAttribute(sidebarMoreAttribute) !== '')
+        button.setAttribute(sidebarMoreAttribute, '');
+    }
+    nativeControls = next;
+  }
+
   function dropToggle(key: string) {
     const toggle = toggles.get(key);
     toggle?.events.abort();
@@ -227,7 +245,7 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     toggles.delete(key);
   }
 
-  function updateToggle(key: string, anchor: Element, expanded: boolean, remaining: number) {
+  function updateToggle(key: string, anchor: Element, expanded: boolean, text: string) {
     const parent = anchor.parentElement;
     if (!parent) return;
     let toggle = toggles.get(key);
@@ -253,7 +271,6 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
       toggles.set(key, toggle);
     }
     const { button, label } = toggle;
-    const text = expanded ? '收起' : `展开其余 ${remaining} 条`;
     if (label.textContent !== text) label.textContent = text;
     if (button.getAttribute('aria-expanded') !== String(expanded))
       button.setAttribute('aria-expanded', String(expanded));
@@ -264,10 +281,19 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
   }
 
   function syncSidebar() {
+    const projectLimit = limit;
+    if (projectLimit === null) return;
     sidebar = findSidebarProjectContainer(doc);
-    const { projects, virtualList } = sidebar
-      ? listProjects(sidebar)
-      : { projects: [], virtualList: null };
+    const buttons = new Set(
+      Array.from(sidebar?.querySelectorAll<HTMLElement>(hostButton) ?? []).filter(
+        (button) => !button.closest(`${own}, ${sidebarConversationRows}`) && readControl(button),
+      ),
+    );
+    markNativeControls(buttons);
+    const { projects, virtualList } =
+      sidebar && projectLimit
+        ? listProjects(sidebar, buttons)
+        : { projects: [], virtualList: null };
     const nextHidden = new Set<Element>();
     const nextToggles = new Set<string>();
     const nextControls = new Map<HTMLElement, string>();
@@ -281,19 +307,20 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
         !(row.matches(flowItem) && row.matches(`${hostButton}, a[href]`))
       );
     }
+    function canClick(button: HTMLElement) {
+      return (
+        !button.closest(unavailable) &&
+        !button.matches(":disabled, [aria-disabled='true']") &&
+        (button.hasAttribute(limitHidden) || button.getClientRects?.().length !== 0)
+      );
+    }
     for (const project of projects) {
       const key = project.keys[0];
       if (!key) continue;
       for (const button of project.controls) nextControls.set(button, key);
-      const override = overrides.get(key);
-      if (override === 'native') continue;
-      if (limit === -1) {
+      if (projectLimit === -1) {
         const button = project.controls.find(
-          (item) =>
-            controlKind(item) === 'more' &&
-            !item.closest(unavailable) &&
-            item.getClientRects?.().length !== 0 &&
-            !item.matches(":disabled, [aria-disabled='true']"),
+          (item) => readControl(item)?.kind === 'more' && canClick(item),
         );
         if (button && !automaticallyExpanded.has(key)) expand.push({ key, button });
         continue;
@@ -302,23 +329,39 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
       const rows = project.rows.filter(
         (row) => canLimit(row) && !row.closest("[hidden], [aria-hidden='true']"),
       );
-      const remaining = rows.length - limit;
-      if (limit <= 0 || remaining <= 0) continue;
-      const expanded = override === 'expanded';
-      const anchor =
-        project.controls.findLast((control) => canLimit(control) && canAnchor(control)) ??
-        (project.indexBlock && !expanded ? rows.slice(0, limit) : rows).findLast(canAnchor);
+      const nativeMore = project.controls.find(
+        (button) => !button.closest(unavailable) && readControl(button)?.kind === 'more',
+      );
+      if (!nativeMore) automaticallyExpanded.delete(key);
+      const expanded = overrides.get(key) === 'expanded';
+      const anchor = (expanded ? rows : rows.slice(0, projectLimit)).findLast(canAnchor);
       if (!anchor) continue;
+      for (const button of project.controls) nextHidden.add(button);
+      if (rows.length <= projectLimit && !nativeMore) continue;
+      if (
+        nativeMore &&
+        (expanded || rows.length < projectLimit) &&
+        !automaticallyExpanded.has(key) &&
+        canClick(nativeMore)
+      ) {
+        expand.push({ key, button: nativeMore });
+      }
       if (!expanded) {
-        for (const row of rows.slice(limit)) {
+        for (const row of rows.slice(projectLimit)) {
           const block = row.closest(flowItem);
           nextHidden.add(
             block?.querySelectorAll(sidebarConversationRows).length === 1 ? block : row,
           );
         }
       }
+      const control = nativeMore && readControl(nativeMore);
+      const nativeCount = control?.kind === 'more' ? control.count : 0;
+      const remaining = Math.max(0, rows.length - projectLimit) + (nativeCount ?? 0);
+      const label = remaining
+        ? `展开其余 ${remaining}${nativeCount === null ? '+' : ''} 条`
+        : '展开更多';
       nextToggles.add(key);
-      updateToggle(key, anchor, expanded, remaining);
+      updateToggle(key, anchor, expanded, expanded ? '收起' : label);
     }
     setHidden(nextHidden);
     for (const key of toggles.keys()) {
@@ -340,24 +383,28 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
   function nativeClick(event: Event) {
     const target = event.target as Node | null;
     const button = target && elementOf(target)?.closest<HTMLElement>(hostButton);
-    if (!button || button === automaticClick || button.closest(own) || !controlKind(button)) return;
+    if (!button || button === automaticClick || button.closest(own)) return;
     const key = controls.get(button);
-    if (!key) return;
-    overrides.set(key, 'native');
+    const control = key && readControl(button);
+    if (!key || !control) return;
+    if (limit === -1 || control.kind === 'more') automaticallyExpanded.add(key);
+    if (limit === -1) return;
+    overrides.set(key, control.kind === 'less' ? 'collapsed' : 'expanded');
     syncSidebar();
   }
 
-  function setLimit(value: number) {
+  function setLimit(value: number | null) {
     if (value === limit) return;
     limit = value;
     overrides.clear();
     automaticallyExpanded.clear();
-    if (limit === 0) {
+    if (limit === null) {
       sidebarObserver?.disconnect();
       sidebarObserver = undefined;
       doc.removeEventListener('click', nativeClick, true);
       sidebar = null;
       controls.clear();
+      markNativeControls(new Set());
       setHidden(new Set());
       for (const key of toggles.keys()) dropToggle(key);
       style?.remove();
@@ -372,7 +419,13 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
         [data-aether-partition-flow] [${limitHidden}='flow']:is(${flowItem}, ${flowItem} *) {
           display: none !important;
         }
-        [data-aether-ui="project-limit-toggle"] { display: flex; min-block-size: 20px; margin-inline-start: 8px; }
+        ${sidebarMoreControls} {
+          font-size: 11px !important; font-weight: 400 !important;
+          color: var(--muted-foreground, GrayText);
+          padding-block: 3px; min-block-size: 22px;
+        }
+        ${sidebarMoreControls}:is(:hover, :focus-visible) { color: var(--foreground, CanvasText); }
+        [data-aether-ui="project-limit-toggle"] { display: flex; margin-inline-start: 8px; }
       `;
       (doc.head ?? doc.documentElement).append(style);
       doc.addEventListener('click', nativeClick, true);
@@ -525,7 +578,7 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
   }
 
   function update({ config }: RendererState) {
-    setLimit(config.enabled ? config.workflow.sidebarProjectLimit : 0);
+    setLimit(config.enabled ? config.workflow.sidebarProjectLimit : null);
     setBadge(config.enabled && config.workflow.taskbarUnreadBadge);
   }
 
@@ -533,7 +586,7 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     mount: update,
     update,
     unmount() {
-      setLimit(0);
+      setLimit(null);
       setBadge(false);
     },
   };

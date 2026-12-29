@@ -119,9 +119,6 @@ const css = `
   border: 1px solid var(--aether-ui-border); border-radius: 10px;
   background: var(--aether-ui-popover); box-shadow: var(--aether-ui-shadow);
 }
-html:has([data-aether-ui="git-branch-popover"]) [data-aether-ui="mascot-rig"] {
-  z-index: 0 !important;
-}
 [data-aether-ui="git-branch-header"] { display: flex; align-items: center; justify-content: space-between; }
 [data-aether-ui="git-branch-meta"], [data-aether-ui="git-branch-occupied-label"],
 [data-aether-ui="git-branch-empty"] { color: var(--aether-ui-muted); font-size: 11px; }

@@ -4,6 +4,31 @@ import { createActivitySignal } from '../src/injected/activity-signal.ts';
 import { ACTIVITY_SLEEP_MS, ACTIVITY_TYPING_HOLD_MS } from '../src/shared/effects.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
 
+test('finds the document composer under settings inertness while respecting other inert roots', (t) => {
+  const { doc, document, window } = rendererDom();
+  window.history.replaceState({}, '', '/c/current');
+  const app = doc.createElement('div');
+  app.setAttribute('inert', '');
+  app.setAttribute('data-aether-modal-inert', '');
+  const conversation = doc.createElement('main');
+  conversation.setAttribute('data-testid', 'conversation-view');
+  const inactive = doc.createElement('div');
+  inactive.setAttribute('inert', '');
+  const inactiveComposer = doc.createElement('div');
+  inactiveComposer.setAttribute('data-testid', 'agent-input-box');
+  inactive.append(inactiveComposer);
+  conversation.append(inactive);
+  const composer = doc.createElement('div');
+  composer.setAttribute('data-testid', 'agent-input-box');
+  app.append(conversation, composer);
+  doc.body.append(app);
+
+  const activity = createActivitySignal(document);
+  t.after(activity.dispose);
+  assert.equal(activity.getSnapshot().surface, conversation);
+  assert.equal(activity.getSnapshot().composer, composer);
+});
+
 test('composer and inline editing keep a typing hold and page activity delays and interrupts sleep', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const dom = rendererDom();

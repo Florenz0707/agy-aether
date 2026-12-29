@@ -341,10 +341,12 @@ test('opens the portal with summary, filters branches and disables worktree-occu
   trigger.rect = { ...trigger.rect, top: 20, bottom: 42 };
   f.window.dispatchEvent(new Event('resize'));
   assert.equal(popover.style.top, '50px');
+  const css = f.find('style')?.textContent ?? '';
   assert.match(
-    f.find('style')?.textContent ?? '',
-    /html:has\(\[data-aether-ui="git-branch-popover"\]\) \[data-aether-ui="mascot-rig"\] \{\s*z-index: 0/,
+    css,
+    /\[data-aether-ui="git-branch-popover"\] \{\s*position: fixed; z-index: 10000;/,
   );
+  assert.doesNotMatch(css, /mascot-rig/);
   assert.equal(f.find('repo')?.innerText, 'repo');
   assert.equal(f.find('meta')?.innerText, '新增 1 · 更改 1 · 删除 1 · 已暂存 1 · ↑1 ↓2');
   assert.equal(f.find('row')?.getAttribute('aria-current'), 'true');

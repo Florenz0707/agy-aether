@@ -39,9 +39,6 @@ const css = `
   color: var(--aether-ui-fg); background: var(--aether-ui-card);
   box-shadow: 0 10px 28px rgb(0 0 0 / .18); font-size: 12px;
 }
-html:has([data-aether-ui="worker-progress-popover"]) [data-aether-ui="mascot-rig"] {
-  z-index: 0 !important;
-}
 [data-aether-ui="worker-progress-popover"] h2,
 [data-aether-ui="worker-progress-popover"] p { margin: 0 0 6px; overflow-wrap: anywhere; }
 [data-aether-ui="worker-progress-popover"] h2 { font-size: 14px; }

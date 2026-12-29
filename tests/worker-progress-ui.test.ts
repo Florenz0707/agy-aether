@@ -137,6 +137,12 @@ test('renders the latest 20 events and confirms cancellation for the selected wo
   assert.equal(trigger?.innerText, '2 个子任务运行中 · 1m12s');
   trigger?.click();
   assert.equal(f.find('popover')?.parentNode, f.doc.body);
+  const css = f.find('style')?.textContent ?? '';
+  assert.match(
+    css,
+    /\[data-aether-ui="worker-progress-popover"\] \{\s*position: fixed; z-index: 9999;/,
+  );
+  assert.doesNotMatch(css, /mascot-rig/);
   const activeMeta = f.find('meta')?.innerText ?? '';
   assert.equal(activeMeta, '已运行 1m12s · 活跃中');
   assert.doesNotMatch(activeMeta, /超时上限/);

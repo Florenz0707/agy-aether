@@ -647,13 +647,14 @@ export function createSettingsModal(doc: Document): RendererModule {
     function row(
       label: string,
       control: HTMLElement,
-      options?: { trailing?: HTMLElement; hint?: string },
+      options?: { leading?: HTMLElement; trailing?: HTMLElement; hint?: string },
     ) {
       const info = element('div', '', 'aether-settings-row-info');
       info.append(element('span', label));
       if (options?.hint) info.append(element('p', options.hint, 'aether-settings-meta'));
       const line = element('div', '', 'aether-settings-row');
       const controls = element('div', '', 'aether-settings-actions');
+      if (options?.leading) controls.append(options.leading);
       controls.append(control);
       if (options?.trailing) controls.append(options.trailing);
       line.append(info, controls);
@@ -722,7 +723,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         value: T;
         onChange: (value: T) => void;
       }) => { element: HTMLElement; getValue: () => T | undefined; setValue: (value: T) => void },
-      hint?: string,
+      rowOptions?: Parameters<typeof row>[2],
     ) {
       const control = create({
         ariaLabel: label,
@@ -733,16 +734,16 @@ export function createSettingsModal(doc: Document): RendererModule {
         },
       });
       const save = bind(read, control.getValue, control.setValue, patch);
-      return row(label, control.element, hint ? { hint } : undefined);
+      return row(label, control.element, rowOptions);
     }
 
     function toggle(
       label: string,
       read: (config: AetherConfig) => boolean,
       patch: (value: boolean) => ConfigPatch,
-      hint?: string,
+      rowOptions?: Parameters<typeof row>[2],
     ) {
-      return setting(label, read, patch, (options) => createSwitch(doc, options), hint);
+      return setting(label, read, patch, (options) => createSwitch(doc, options), rowOptions);
     }
 
     function segmented<T extends string>(
@@ -757,7 +758,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         read,
         patch,
         (options) => createSegmented(doc, { ...options, options: choices }),
-        hint,
+        hint ? { hint } : undefined,
       );
     }
 
@@ -1554,9 +1555,12 @@ export function createSettingsModal(doc: Document): RendererModule {
       );
     }
 
-    const clearDrafts = action(
-      '清空已保存草稿',
-      () => {
+    const clearDrafts = createButton(doc, {
+      label: '清空已保存草稿',
+      variant: 'secondary',
+      size: 'sm',
+      signal,
+      onClick() {
         confirmAction({
           anchor: clearDrafts.element,
           title: '清空已保存草稿？',
@@ -1573,8 +1577,7 @@ export function createSettingsModal(doc: Document): RendererModule {
           },
         });
       },
-      'ghost',
-    );
+    });
     sections.get('workflow')?.panel.append(
       group(
         toggle(
@@ -1596,8 +1599,8 @@ export function createSettingsModal(doc: Document): RendererModule {
           '草稿跨刷新 / 重启防丢',
           (config) => config.workflow.draftPersistence,
           (draftPersistence) => ({ workflow: { draftPersistence } }),
+          { leading: clearDrafts.element },
         ),
-        clearDrafts.element,
         select(
           '项目默认展示会话数',
           (config) => String(config.workflow.sidebarProjectLimit),
@@ -2218,7 +2221,9 @@ export function createSettingsModal(doc: Document): RendererModule {
           '美化侧栏状态图标',
           (config) => config.effects.sidebarStatusIcons,
           (sidebarStatusIcons) => ({ effects: { sidebarStatusIcons } }),
-          '为进行中、等待审批或提问、子智能体、未读与出错状态显示轻量图标，空闲会话保留原生时间。',
+          {
+            hint: '为进行中、等待审批或提问、子智能体、未读与出错状态显示轻量图标，空闲会话保留原生时间。',
+          },
         ),
         previews.sidebar,
       ),
@@ -2495,6 +2500,7 @@ export function createSettingsModal(doc: Document): RendererModule {
         )
           continue;
         sibling.setAttribute('inert', '');
+        sibling.setAttribute('data-aether-modal-inert', '');
         inertSiblings.add(sibling);
       }
     }
@@ -2557,7 +2563,10 @@ export function createSettingsModal(doc: Document): RendererModule {
         confirmation?.close();
         toasts.destroy();
         siblingsObserver?.disconnect();
-        for (const sibling of inertSiblings) sibling.removeAttribute('inert');
+        for (const sibling of inertSiblings) {
+          sibling.removeAttribute('inert');
+          sibling.removeAttribute('data-aether-modal-inert');
+        }
         dialog.removeAttribute('open');
         host.remove();
         if (restoreFocus) {
