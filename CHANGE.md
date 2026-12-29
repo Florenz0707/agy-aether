@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 文档
+
+- 新增 [docs/plan/m8-plan.md](docs/plan/m8-plan.md)（M8 详细执行计划），拆解 M8.1–M8.4 四个独立切片（分组粘连/Git 浮窗偏移/子智能体胶囊/轮次目录居中与搜索重排精修、桌宠 2.5 动态子宠与附件跃落陪伴、设置跨组搜索与流式静默轻提醒、拖放文件夹建项目与代码/大文件粘贴转引用），并同步更新 [docs/roadmap.md](docs/roadmap.md) 与 [AGENTS.md](AGENTS.md) 索引。
+
 ---
 
 ## [v0.5.0] - 2026-12-29
