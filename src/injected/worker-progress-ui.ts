@@ -369,19 +369,12 @@ export function createWorkerProgressUi(doc: Document): RendererModule {
     const first = workers[0];
     if (!first) return;
     const elapsed = (worker: WorkerSummary) => formatWorkerElapsed(now - worker.createdAt);
-    const phase = first.currentPhase?.trim();
     setText(
       label,
       first.status !== 'running'
         ? `${backend[first.kind]} · 空闲中`
         : workers.length === 1
-          ? [
-              backend[first.kind],
-              `运行中 ${elapsed(first)}`,
-              phase && !/^(?:运行中|running)$/i.test(phase) ? phase : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')
+          ? `${backend[first.kind]} · 运行中 ${elapsed(first)}`
           : `${workers.length} 个子任务运行中 · ${formatWorkerElapsed(now - (anchorCreatedAt ?? first.createdAt))}`,
     );
     const worker = findSelected();
@@ -400,7 +393,12 @@ export function createWorkerProgressUi(doc: Document): RendererModule {
         : worker.alive !== false && age <= WORKER_HEARTBEAT_INTERVAL_MS
           ? '活跃中'
           : `${formatWorkerElapsed(age)} 前活跃`;
-    setText(meta, `已运行 ${elapsed(worker)} · ${heartbeat}`);
+    const phase = worker.currentPhase?.trim();
+    const runningMeta = `已运行 ${elapsed(worker)} · ${heartbeat}`;
+    setText(
+      meta,
+      phase && !/^(?:运行中|running)$/i.test(phase) ? `${runningMeta} · ${phase}` : runningMeta,
+    );
   }
 
   function stopTimer() {

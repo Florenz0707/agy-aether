@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ActivitySignal, ActivitySnapshot } from '../src/injected/activity-signal.ts';
 import type { RendererState } from '../src/injected/index.ts';
+import { sidebarLimitChange } from '../src/injected/selectors.ts';
 import { createSidebarEnhancements } from '../src/injected/sidebar-enhancements.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { rendererDom } from './renderer-dom-stub.ts';
@@ -389,6 +390,10 @@ test('limits indexed conversation blocks only while partitions lay them out in n
   const project = f.project('/virtual', 6, true);
   project.native.textContent = '收起';
   const blocks = project.rows.map((row) => row.parentElement);
+  const visibility: number[] = [];
+  f.doc.addEventListener(sidebarLimitChange, () => {
+    visibility.push(blocks.filter((block) => block?.hasAttribute(limitHidden)).length);
+  });
   f.updateLimit(4);
   assert.equal(f.doc.querySelector(toggleSelector), null);
   assert.ok(blocks.every((block) => !block?.hasAttribute(limitHidden)));
@@ -424,6 +429,7 @@ test('limits indexed conversation blocks only while partitions lay them out in n
   assert.equal(f.doc.querySelector(toggleSelector), null);
   assert.equal(project.native.hasAttribute(limitHidden), false);
   assert.ok(blocks.every((block) => !block?.hasAttribute(limitHidden)));
+  assert.deepEqual(visibility, [2, 0, 2, 0]);
   f.ui.unmount();
 });
 

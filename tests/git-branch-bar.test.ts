@@ -32,10 +32,32 @@ const status: GitStatusSnapshot = {
   behind: 2,
 };
 const branches: GitBranchInfo[] = [
-  { name: 'main', current: true, worktreePath: null, isOtherWorktree: false },
+  {
+    name: 'main',
+    current: true,
+    worktreePath: null,
+    isOtherWorktree: false,
+    added: 40,
+    modified: 0,
+    deleted: 0,
+    dirtyCount: 40,
+  },
   { name: 'feat/alpha', current: false, worktreePath: null, isOtherWorktree: false },
-  { name: 'feat/beta', current: false, worktreePath: '/work/linked copy', isOtherWorktree: true },
+  {
+    name: 'feat/beta',
+    current: false,
+    worktreePath: '/work/linked copy',
+    isOtherWorktree: true,
+    added: 12,
+    modified: 0,
+    deleted: 2,
+    dirtyCount: 14,
+  },
 ];
+
+const statusSelector = '[data-aether-ui="git-branch-status"]';
+const blockSelector = '[data-aether-ui="git-branch-block"]';
+const tooltipSelector = '[role="tooltip"]';
 
 function fixture(t: TestContext, workspacePath: string | null = '/work/repo') {
   const dom = rendererDom();
@@ -218,13 +240,21 @@ test('mounts a frosted capsule with ordered indicators and updates the mascot in
     ['added', 'modified', 'modified', 'modified', 'deleted'],
   );
   const tip = (text: string) => {
-    assert.equal(trigger.getAttribute('aria-label'), text);
-    trigger.dispatchEvent(new Event('mouseenter'));
+    assert.ok(trigger.getAttribute('aria-label')?.endsWith(' · ' + text));
+    const strip = f.find('status');
+    assert.ok(strip);
+    strip.dispatchEvent(new Event('mouseenter'));
     t.mock.timers.tick(350);
-    assert.equal(f.doc.querySelector('[role="tooltip"]')?.innerText, text);
-    trigger.dispatchEvent(new Event('mouseleave'));
+    assert.equal(f.doc.querySelector(tooltipSelector)?.innerText, text);
+    strip.dispatchEvent(new Event('mouseleave'));
   };
-  tip(`repo · ${branch} · 新增 1 · 更改 90 · 删除 1`);
+  for (const name of ['trigger', 'label', 'icon', 'chevron']) {
+    f.find(name)?.dispatchEvent(new Event('mouseenter'));
+    t.mock.timers.tick(350);
+    assert.equal(f.doc.querySelector(tooltipSelector), null, name);
+    f.find(name)?.dispatchEvent(new Event('mouseleave'));
+  }
+  tip('新增 1 · 更改 90 · 删除 1');
   assert.equal(f.composer.getAttribute('data-aether-git-anchor'), '');
   const css = f.find('style')?.textContent ?? '';
   assert.match(css, /position: absolute; bottom: calc\(100% \+ 6px\); left: 12px; z-index: 4/);
@@ -294,7 +324,7 @@ test('mounts a frosted capsule with ordered indicators and updates the mascot in
   assert.equal(f.find('clean'), null);
   assert.equal(f.find('clean-dot'), null);
   assert.equal(trigger.innerText, 'main');
-  tip('repo · main · 工作区干净');
+  tip('新增 0 · 更改 0 · 删除 0');
   assert.equal(insets.at(-1), '129');
   assert.equal(insets.length, 4);
 
@@ -322,12 +352,21 @@ test('mounts a frosted capsule with ordered indicators and updates the mascot in
   assert.equal(f.requests.length, 5);
 });
 
-test('opens the portal with summary, filters branches and disables worktree-occupied rows with a tooltip', async (t) => {
+test('opens a compact branch toolbar and shows change strips beside every branch', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
   f.reply('git:status', status);
   await flush();
+  const collapsedStrip = f.find('status');
+  assert.ok(collapsedStrip);
+  collapsedStrip.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(f.doc.querySelector(tooltipSelector)?.innerText, '新增 1 · 更改 1 · 删除 1');
   await f.open();
+  assert.equal(f.doc.querySelector(tooltipSelector), null);
+  collapsedStrip.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(f.doc.querySelector(tooltipSelector), null);
   assert.equal(f.find('popover')?.parentNode, f.doc.body);
   const trigger = f.find('trigger');
   const popover = f.find('popover');
@@ -347,49 +386,189 @@ test('opens the portal with summary, filters branches and disables worktree-occu
     /\[data-aether-ui="git-branch-popover"\] \{\s*position: fixed; z-index: 10000;/,
   );
   assert.doesNotMatch(css, /mascot-rig/);
-  assert.equal(f.find('repo')?.innerText, 'repo');
-  assert.equal(f.find('meta')?.innerText, '新增 1 · 更改 1 · 删除 1 · 已暂存 1 · ↑1 ↓2');
-  assert.equal(f.find('row')?.getAttribute('aria-current'), 'true');
-  assert.match(f.find('row')?.innerText ?? '', /✓main/);
-  assert.equal(f.doc.activeElement, f.find('search'));
+  assert.equal(f.find('repo'), null);
+  assert.equal(f.find('meta'), null);
+  const header = f.find('header');
+  const search = f.find('search');
+  const refresh = f.find('refresh');
+  assert.ok(header && search && refresh);
+  assert.equal(popover.firstElementChild, header);
+  assert.deepEqual(header.children, [search, refresh]);
+  assert.equal(f.doc.activeElement, search);
+  assert.match(
+    css,
+    /git-branch-header"\] \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto; align-items: center;/,
+  );
+  assert.match(
+    css,
+    /git-branch-search"\]\.aether-input \{[^}]*block-size: 26px; min-block-size: 26px; padding: 2px 8px; font-size: 12px; border-radius: 7px;/,
+  );
+  assert.match(
+    css,
+    /git-branch-refresh"\]\.aether-button \{[^}]*inline-size: 26px; block-size: 26px;/,
+  );
+  assert.match(css, /@layer theme \{\s*\[data-aether-ui="git-branch-search"/);
+  const focusRule =
+    css.match(/git-branch-search"\]\.aether-input:is\(:focus, :focus-visible\) \{([^}]+)/)?.[1] ??
+    '';
+  for (const declaration of [
+    'outline: none',
+    'box-shadow: none',
+    '--tw-ring-shadow: 0 0 #0000',
+    '--tw-ring-offset-shadow: 0 0 #0000',
+    'border-color: var(--aether-ui-accent)',
+  ])
+    assert.ok(focusRule.includes(declaration), declaration);
+  assert.match(
+    css,
+    /@media \(forced-colors: active\) \{\s*\[data-aether-ui="git-branch-search"[^}]*outline: 2px solid Highlight/,
+  );
+  assert.match(
+    css,
+    /git-branch-row"\]\.aether-button \{[^}]*inline-size: 100%; grid-template-columns: minmax\(0, 1fr\); justify-items: stretch;/,
+  );
+  assert.match(
+    css,
+    /git-branch-row"\] \.aether-button-label,\s*\[data-aether-ui="git-branch-row-content"\] \{ inline-size: 100%;/,
+  );
+  assert.match(css, /git-branch-row"\]\[aria-current="true"\] \{\s*background:/);
+  assert.match(
+    css,
+    /git-branch-row-label"\] \{[^}]*display: flex; flex: 1; min-inline-size: 0; align-items: baseline; gap: var\(--aether-git-occupied-gap, 12px\);/,
+  );
+  assert.match(css, /git-branch-occupied-label"\] \{ white-space: nowrap; \}/);
+  assert.equal(f.find('check'), null);
+  const rows = f.find('list')?.querySelectorAll('[data-aether-ui="git-branch-row"]');
+  assert.ok(rows);
+  assert.deepEqual(
+    rows.map((row) => row.getAttribute('aria-current')),
+    ['true', null, null],
+  );
+  assert.deepEqual(
+    rows.map((row) =>
+      row
+        .querySelector(statusSelector)
+        ?.querySelectorAll(blockSelector)
+        .map((block) => block.getAttribute('data-kind')),
+    ),
+    [
+      ['added', 'modified', 'deleted'],
+      ['clean', 'clean', 'clean'],
+      ['added', 'added', 'deleted'],
+    ],
+  );
+  const currentStrip = rows[0]?.querySelector(statusSelector);
+  const cleanStrip = rows[1]?.querySelector(statusSelector);
+  assert.ok(currentStrip && cleanStrip);
+  for (const [strip, text] of [
+    [currentStrip, '新增 1 · 更改 1 · 删除 1'],
+    [cleanStrip, '新增 0 · 更改 0 · 删除 0'],
+  ] as const) {
+    strip.dispatchEvent(new Event('mouseenter'));
+    t.mock.timers.tick(350);
+    assert.equal(f.doc.querySelector(tooltipSelector)?.innerText, text);
+    strip.dispatchEvent(new Event('mouseleave'));
+  }
   const occupied = f.find('occupied');
   assert.ok(occupied);
   assert.match(occupied.innerText, /feat\/betaWorktree 占用/);
+  const occupiedStrip = occupied.querySelector(statusSelector);
+  const occupiedLabel = f.find('occupied-label');
+  assert.ok(occupiedStrip && occupiedLabel);
+  assert.equal(occupiedLabel.parentElement?.firstElementChild?.innerText, 'feat/beta');
+  assert.equal(occupiedLabel.parentElement?.nextSibling, occupiedStrip);
   assert.equal(occupied.querySelector('button')?.disabled, true);
   occupied.querySelector('button')?.click();
   assert.equal(
     f.requests.some(({ method }) => method === 'git:checkout'),
     false,
   );
+  occupiedStrip.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(f.doc.querySelector(tooltipSelector), null);
   occupied.dispatchEvent(new Event('mouseenter'));
   t.mock.timers.tick(350);
   assert.equal(f.doc.querySelector('[role="tooltip"]')?.innerText, '/work/linked copy');
 
-  const search = f.find('search');
-  assert.ok(search);
+  refresh.click();
+  assert.deepEqual(
+    f.requests.slice(-2).map(({ method }) => method),
+    ['git:status', 'git:listBranches'],
+  );
+  f.reply('git:status', { ...status, staged: 2, deleted: 12, dirtyCount: 14 });
+  await flush();
+  assert.deepEqual(
+    currentStrip.querySelectorAll(blockSelector).map((block) => block.getAttribute('data-kind')),
+    ['added', 'modified', 'deleted', 'deleted'],
+  );
+  assert.equal(currentStrip.isConnected, true);
   search.value = 'ALPHA';
   search.dispatchEvent(new Event('input'));
   assert.equal(f.find('row')?.innerText, 'feat/alpha');
   assert.equal(f.find('occupied'), null);
   assert.equal(f.doc.querySelector('[role="tooltip"]'), null);
-  f.find('refresh')?.click();
-  assert.deepEqual(
-    f.requests.slice(-2).map(({ method }) => method),
-    ['git:status', 'git:listBranches'],
-  );
-  f.reply('git:status', { ...status, staged: 2, deleted: 2, dirtyCount: 4 });
   f.reply('git:listBranches', { branches });
   await flush();
-  assert.equal(f.find('meta')?.innerText, '新增 1 · 更改 1 · 删除 2 · 已暂存 2 · ↑1 ↓2');
   assert.equal(search.value, 'ALPHA');
 
   f.key({ key: 'Escape' });
   assert.equal(f.find('popover'), null);
   assert.equal(f.find('trigger')?.getAttribute('aria-expanded'), 'false');
   assert.equal(f.doc.activeElement, f.find('trigger'));
+  collapsedStrip.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(f.doc.querySelector(tooltipSelector)?.innerText, '新增 1 · 更改 1 · 删除 12');
   await f.open();
   f.doc.dispatchEvent(new Event('pointerdown'));
   assert.equal(f.find('popover'), null);
+});
+
+test('locks the opened panel above the trigger and renders cached branches on reopen', async (t) => {
+  const f = fixture(t);
+  f.reply('git:status', status);
+  await flush();
+  const trigger = f.find('trigger');
+  assert.ok(trigger);
+  trigger.rect = { left: 80, right: 200, top: 425, bottom: 450, width: 120, height: 25 };
+  trigger.click();
+  const panel = f.find('popover');
+  assert.ok(panel);
+  assert.equal(f.find('empty')?.innerText, '正在读取分支…');
+  assert.equal(panel.style.top, 'auto');
+  assert.equal(panel.style.left, '80px');
+  assert.equal(panel.style.bottom, '383px');
+
+  trigger.rect = { left: 91, right: 310, top: 445, bottom: 470, width: 219, height: 25 };
+  Object.assign(panel, { scrollHeight: 460 });
+  f.reply('git:status', { ...status, branch: 'feat/alpha', added: 100, dirtyCount: 102 });
+  f.reply('git:listBranches', { branches });
+  await flush();
+  assert.equal(f.find('label')?.innerText, 'feat/alpha');
+  assert.equal(panel.style.left, '80px');
+  assert.equal(panel.style.bottom, '383px');
+  assert.equal(panel.style.top, 'auto');
+  f.window.dispatchEvent(new Event('scroll'));
+  assert.equal(panel.style.left, '91px');
+  assert.equal(panel.style.bottom, '363px');
+
+  trigger.click();
+  trigger.click();
+  assert.equal(f.find('row')?.getAttribute('aria-label'), 'main');
+  assert.equal(f.find('empty'), null);
+  const reopened = f.find('popover');
+  assert.ok(reopened);
+  assert.equal(reopened.style.left, '91px');
+  assert.equal(reopened.style.bottom, '363px');
+  f.reply('git:status', status);
+  f.reply('git:listBranches', { branches: branches.slice(0, 1) });
+  await flush();
+  assert.equal(f.find('occupied'), null);
+  assert.equal(reopened.style.left, '91px');
+  assert.equal(reopened.style.bottom, '363px');
+  assert.match(
+    f.find('style')?.textContent ?? '',
+    /box-sizing: border-box; scrollbar-gutter: stable;/,
+  );
 });
 
 test('shows pending checkout, reports failures inline, and updates the branch with a success toast', async (t) => {

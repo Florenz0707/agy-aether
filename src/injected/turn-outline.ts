@@ -2,9 +2,11 @@ import { summarizeConversationTurn } from '../shared/conversation-search.ts';
 import type { RendererContext, RendererModule, RendererState } from './index.ts';
 import {
   chat,
+  conversationComposerSelector,
   conversationScopeAttributes,
   findActiveConversationId,
   findAssistantResponseAnchors,
+  findConversationComposer,
   findNativeTurnOutline,
   findUserStepAnchors,
   getUserMessageContent,
@@ -17,6 +19,8 @@ const own = '[data-aether-ui]';
 const userTurn = [chat.userStep, chat.userMessage, chat.userBubble].join(', ');
 const hiddenView = "[hidden], [aria-hidden='true']";
 const minWidth = 760;
+const railWidth = 22;
+const tooltipMaxWidth = '--_aether-turn-tooltip-max-width';
 const scopeAttributes = [...conversationScopeAttributes, 'aria-current', 'aria-selected'];
 const nativeHidden = 'data-aether-native-outline-hidden';
 const nativeNodes = `button, [${nativeHidden}]`;
@@ -28,16 +32,36 @@ const css = `
   :host {
     position: fixed;
     z-index: 2;
-    inline-size: 22px;
+    inline-size: ${railWidth}px;
     display: grid;
+    grid-template-rows: minmax(0, 1fr);
     align-items: center;
     pointer-events: none;
   }
   :host([hidden]) { display: none; }
+  [data-aether-ui="turn-outline-tooltips"] {
+    position: fixed; inset: 0; pointer-events: none;
+  }
+  [data-aether-ui="turn-outline-tooltips"] .aether-tooltip {
+    max-inline-size: var(
+      --aether-turn-tooltip-max-width,
+      var(--_aether-turn-tooltip-max-width, min(180px, calc(100vw - 48px)))
+    );
+    box-sizing: border-box;
+  }
+  [data-aether-ui="turn-outline-tooltips"] .aether-tooltip > span:first-child {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  }
   nav {
     display: grid;
     justify-items: center;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    box-sizing: border-box;
     max-block-size: 100%;
     padding: 4px 2px;
   }
@@ -159,6 +183,7 @@ export function createTurnOutline(
   let view: Element | null = null;
   let conversationId: string | null = null;
   let scrollport: Element | null = null;
+  let composer: Element | null = null;
   let host: HTMLElement | undefined;
   let track: HTMLElement | undefined;
   let overlays: HTMLElement | undefined;
@@ -202,6 +227,7 @@ export function createTurnOutline(
     setNative(null);
     search?.destroy();
     search = undefined;
+    syncComposer(null);
     for (const [anchor, turn] of turns) dropTurn(anchor, turn);
     host?.remove();
     host = undefined;
@@ -231,10 +257,10 @@ export function createTurnOutline(
       () => ({ view, anchors, conversationId, scrollport }),
       bridge,
     );
-    nav.append(search.trigger, track);
+    nav.append(track);
     root.append(style, nav, overlays);
     (doc.body ?? doc.documentElement).append(host);
-    return { track, overlays };
+    return { track, overlays, search };
   }
 
   function addTurn(anchor: Element, summary: string, container: HTMLElement) {
@@ -254,6 +280,8 @@ export function createTurnOutline(
     button.setAttribute('data-aether-ui', 'turn-outline-dot');
     for (const child of button.children)
       child.setAttribute('data-aether-ui', 'turn-outline-control');
+    button.addEventListener('mouseenter', syncViewport, { signal });
+    button.addEventListener('focus', syncViewport, { signal });
     const tooltip = attachTooltip(doc, button, {
       text: summary,
       placement: 'right',
@@ -285,10 +313,21 @@ export function createTurnOutline(
   }
 
   function syncViewport() {
-    if (!host || !view || !win) return;
+    if (!host || !overlays || !view || !win) return;
     const viewport = view.getBoundingClientRect();
     const top = Math.max(0, viewport.top);
-    const bottom = Math.min(win.innerHeight, viewport.bottom);
+    let bottom = Math.min(win.innerHeight, viewport.bottom);
+    if (!composer?.isConnected) syncComposer();
+    const input = composer?.getBoundingClientRect();
+    if (
+      input &&
+      input.height > 0 &&
+      input.top > top + 80 &&
+      input.height < viewport.height * 0.7 &&
+      input.right > viewport.left &&
+      input.left < viewport.right
+    )
+      bottom = Math.min(bottom, input.top);
     const hidden = win.innerWidth < minWidth || viewport.width < 240 || bottom <= top;
     if (host.hidden !== hidden) host.hidden = hidden;
     if (hidden) {
@@ -296,15 +335,49 @@ export function createTurnOutline(
       search?.reset();
       return;
     }
-    const left = `${Math.max(0, viewport.left + 3)}px`;
+    const railLeft = Math.max(0, viewport.left + 3);
+    const railRight = railLeft + railWidth;
+    const scrollBounds = scrollport === view ? viewport : scrollport?.getBoundingClientRect();
+    const visibleStart = Math.max(top, scrollBounds?.top ?? top);
+    const visibleEnd = Math.min(bottom, scrollBounds?.bottom ?? bottom);
+    let contentLeft = viewport.right;
+    function consider(
+      node: Element,
+      rect = node.getBoundingClientRect(),
+      start = visibleStart,
+      end = visibleEnd,
+    ) {
+      if (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.left > railRight + 24 &&
+        rect.left < contentLeft &&
+        rect.bottom > start &&
+        rect.top < end &&
+        !node.closest(hiddenView) &&
+        node.checkVisibility?.({ visibilityProperty: true }) !== false
+      )
+        contentLeft = rect.left;
+    }
+    for (const anchor of anchors) consider(getUserMessageContent(anchor) ?? anchor);
+    for (const anchor of findAssistantResponseAnchors(doc))
+      if (view.contains(anchor)) consider(anchor);
+    if (composer && input) consider(composer, input, 0, win.innerHeight);
+
+    const available = Math.floor(contentLeft - (railRight + 8) - 6);
+    const width =
+      contentLeft < viewport.right && available >= 48 ? `${Math.min(available, 220)}px` : '';
+    if (overlays.style.getPropertyValue(tooltipMaxWidth) !== width) {
+      if (width) overlays.style.setProperty(tooltipMaxWidth, width);
+      else overlays.style.removeProperty(tooltipMaxWidth);
+    }
+    const left = `${railLeft}px`;
     const offset = `${top}px`;
     const height = `${bottom - top}px`;
     if (host.style.left !== left) host.style.left = left;
     if (host.style.top !== offset) host.style.top = offset;
     if (host.style.height !== height) host.style.height = height;
-    search?.position();
 
-    const visibleStart = Math.max(top, scrollport?.getBoundingClientRect().top ?? top);
     // User steps are in document order. The last step past the top of the viewport owns the current turn.
     let low = 0;
     let high = anchors.length;
@@ -326,8 +399,20 @@ export function createTurnOutline(
     current = next;
   }
 
+  function syncComposer(next = view && findConversationComposer(view)) {
+    if (composer === next) return;
+    composer = next;
+    resizeObserver?.disconnect();
+    if (view) resizeObserver?.observe(view);
+    if (composer && composer !== view) resizeObserver?.observe(composer);
+  }
+
   function syncTurns() {
-    if (!view?.isConnected || view.closest(hiddenView)) {
+    if (
+      !view?.isConnected ||
+      view.closest(hiddenView) ||
+      view.checkVisibility?.({ visibilityProperty: true }) === false
+    ) {
       anchors = [];
       removeRail();
       return;
@@ -339,7 +424,7 @@ export function createTurnOutline(
       !native &&
       !anchors.length &&
       !search?.isLocating() &&
-      !findAssistantResponseAnchors(doc).length
+      !findAssistantResponseAnchors(doc).some((anchor) => !anchor.closest(hiddenView))
     ) {
       removeRail();
       return;
@@ -357,7 +442,8 @@ export function createTurnOutline(
         break;
       }
     }
-    const rail = track && overlays ? { track, overlays } : createRail();
+    syncComposer();
+    const rail = track && overlays && search ? { track, overlays, search } : createRail();
     const dotAnchors = nativeOnly && native ? native.buttons : anchors;
     const mounted = new Map<number, string>();
     if (nativeOnly) {
@@ -395,7 +481,10 @@ export function createTurnOutline(
     for (const [anchor, turn] of turns) {
       if (!live.has(anchor)) dropTurn(anchor, turn);
     }
+    const { trigger } = rail.search;
     let sibling: ChildNode | null = rail.track.firstElementChild;
+    let middleDot: HTMLButtonElement | null = null;
+    const middle = Math.floor(count / 2);
     dotAnchors.forEach((anchor, index) => {
       const turnLabel = `第 ${index + 1} 轮`;
       const summary = visibleSummaries[index] || history?.summaries?.[index] || '用户输入';
@@ -407,9 +496,13 @@ export function createTurnOutline(
       const label = `${turnLabel}：${summary}`;
       if (turn.button.getAttribute('aria-label') !== label)
         turn.button.setAttribute('aria-label', label);
+      if (index === middle) middleDot = turn.button;
+      if (sibling === trigger) sibling = trigger.nextSibling;
       if (turn.button !== sibling) rail.track.insertBefore(turn.button, sibling);
       sibling = turn.button.nextSibling;
     });
+    if (trigger.parentNode !== rail.track || trigger.nextSibling !== middleDot)
+      rail.track.insertBefore(trigger, middleDot);
     syncViewport();
   }
 
@@ -426,6 +519,7 @@ export function createTurnOutline(
       resizeObserver?.disconnect();
       view = next;
       scrollport = null;
+      composer = null;
       if (view) {
         viewObserver?.observe(view.parentElement ?? view, {
           subtree: true,
@@ -468,6 +562,7 @@ export function createTurnOutline(
     view = null;
     conversationId = null;
     scrollport = null;
+    composer = null;
     anchors = [];
     removeRail();
   }
@@ -520,14 +615,37 @@ export function createTurnOutline(
                           !!(node as Element).querySelector(chat.conversation)),
                     ))),
           )
-        )
+        ) {
           syncView();
+          return;
+        }
+        if (
+          records.some((record) => {
+            if (!hostChange(record)) return false;
+            const target = elementOf(record.target);
+            return (
+              (record.type === 'attributes' &&
+                (target?.matches(conversationComposerSelector) ||
+                  (composer && target?.contains(composer)))) ||
+              [...record.addedNodes, ...record.removedNodes].some((node) => {
+                const element = elementOf(node);
+                return (
+                  element?.matches(conversationComposerSelector) ||
+                  element?.querySelector(conversationComposerSelector)
+                );
+              })
+            );
+          })
+        ) {
+          syncComposer();
+          syncViewport();
+        }
       });
       discovery.observe(doc.body ?? doc.documentElement, {
         subtree: true,
         childList: true,
         attributes: true,
-        attributeFilter: ['data-testid', 'hidden', 'aria-hidden', ...scopeAttributes],
+        attributeFilter: ['data-testid', 'class', 'hidden', 'aria-hidden', ...scopeAttributes],
       });
     }
     syncView();

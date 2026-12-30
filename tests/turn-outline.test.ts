@@ -11,6 +11,7 @@ import { BINDING, decodeRequest, type RpcRequest } from '../src/shared/protocol.
 import { rendererDom } from './renderer-dom-stub.ts';
 
 const railSelector = "[data-aether-ui='turn-outline']";
+const trackSelector = "[data-aether-ui='turn-outline-dots']";
 const dotSelector = "[data-aether-ui='turn-outline-dot']";
 const searchSelector = "[data-aether-ui='turn-outline-search']";
 const pulseAttribute = 'data-aether-turn-search-hit';
@@ -20,6 +21,16 @@ const nativeStyle = '[data-aether-ui="native-turn-outline-style"]';
 function fixture(withHistory = false) {
   const dom = rendererDom();
   const { doc } = dom;
+  const titlebar = doc.createElement('header');
+  titlebar.setAttribute('data-testid', 'titlebar');
+  titlebar.rect.bottom = 44;
+  const actions = doc.createElement('div');
+  actions.setAttribute('data-testid', 'titlebar-actions');
+  const settings = doc.createElement('button');
+  settings.setAttribute('data-aether-ui', 'settings-trigger');
+  actions.append(settings);
+  titlebar.append(actions);
+  doc.body.append(titlebar);
   const view = doc.createElement('section');
   view.setAttribute('data-testid', 'conversation-view');
   view.setAttribute('data-conversation-id', 'chat-a');
@@ -111,15 +122,20 @@ function fixture(withHistory = false) {
     bridge,
     requests,
     summaryRequests,
+    actions,
+    settings,
     view,
     addTurn,
     addReply,
     nativeRail,
     rail: () => doc.querySelector(railSelector),
+    track: () => doc.querySelector(railSelector)?.shadowRoot?.querySelector(trackSelector),
     dots: () => doc.querySelector(railSelector)?.shadowRoot?.querySelectorAll(dotSelector) ?? [],
     search: () => doc.querySelector(railSelector)?.shadowRoot?.querySelector(searchSelector),
     panel: () =>
-      doc.querySelector(railSelector)?.shadowRoot?.querySelector("[role='dialog']") ?? null,
+      doc
+        .querySelector(railSelector)
+        ?.shadowRoot?.querySelector('[data-aether-ui="turn-outline-search-panel"]') ?? null,
   };
 }
 
@@ -260,13 +276,33 @@ test('shows search starting with one turn and renders accessible, plain-text sum
   assert.equal(f.dots().length, 1);
   const search = f.search();
   assert.ok(search);
-  assert.equal(search.parentElement?.firstElementChild, search);
+  assert.deepEqual(f.track()?.children, [search, ...f.dots()]);
+  assert.deepEqual(f.actions.children, [f.settings]);
+  assert.equal(f.doc.querySelector(searchSelector), null);
   assert.equal(search.getAttribute('data-variant'), 'ghost');
   assert.equal(search.getAttribute('data-size'), 'icon');
   assert.equal(search.getAttribute('aria-label'), '搜索对话内容');
+  const root = f.rail()?.shadowRoot;
   const css =
-    f.rail()?.shadowRoot?.querySelector('[data-aether-ui="turn-outline-search-style"]')
-      ?.textContent ?? '';
+    root?.querySelector('[data-aether-ui="turn-outline-search-style"]')?.textContent ?? '';
+  const triggerRule =
+    root
+      ?.querySelector('[data-aether-ui="turn-outline-style"]')
+      ?.textContent.match(/nav \.aether-button\[data-size="icon"\] \{([^}]+)/)?.[1] ?? '';
+  for (const declaration of [
+    'inline-size: 14px',
+    'block-size: 18px',
+    'min-block-size: 0',
+    'color: var(--aether-ui-muted)',
+  ])
+    assert.ok(triggerRule.includes(`${declaration};`), declaration);
+  assert.ok(search.querySelector('svg'));
+  assert.match(css, /turn-outline-search"\] svg \{[^}]+inline-size: 13px; block-size: 13px;/);
+  assert.match(css, /:host\(\[data-search-open\]\) \{ z-index: 10000; \}/);
+  assert.match(
+    css,
+    /turn-outline-search-panel"\]\s*\{[^}]+box-sizing: border-box; scrollbar-gutter: stable;/,
+  );
   const resultRule =
     css.match(
       /\[data-aether-ui="turn-outline-search-result"\]\.aether-button\s*\{([^}]+)\}/,
@@ -281,15 +317,20 @@ test('shows search starting with one turn and renders accessible, plain-text sum
   ])
     assert.ok(resultRule.includes(`${declaration};`), declaration);
   assert.match(css, /turn-outline-search-results"\]\s*\{[^}]+gap: 4px;/);
+  assert.match(css, /turn-outline-search-results"\]\s*\{[^}]+scrollbar-gutter: stable;/);
   assert.match(css, /turn-outline-search-snippet"\]\s*\{[^}]+overflow-wrap: anywhere;/);
   search.dispatchEvent(new Event('mouseenter'));
   t.mock.timers.tick(350);
-  assert.equal(f.rail()?.shadowRoot?.querySelector("[role='tooltip']")?.innerText, '搜索对话内容');
+  const searchTip = root?.querySelector("[role='tooltip']");
+  assert.equal(searchTip?.innerText, '搜索对话内容');
+  assert.equal(searchTip?.getAttribute('data-side'), 'right');
+  assert.equal(searchTip?.parentElement?.getAttribute('data-aether-ui'), 'turn-outline-tooltips');
   search.dispatchEvent(new Event('mouseleave'));
   const long = '<b>' + '问'.repeat(70);
   const second = f.addTurn(long, 180);
   const [firstDot, secondDot] = f.dots();
   assert.ok(firstDot && secondDot);
+  assert.deepEqual(f.track()?.children, [firstDot, search, secondDot]);
   assert.equal(firstDot.getAttribute('aria-label'), '第 1 轮：第一轮 问题');
   assert.equal(firstDot.getAttribute('aria-current'), 'true');
   const summary = '<b>' + '问'.repeat(56) + '…';
@@ -315,6 +356,129 @@ test('shows search starting with one turn and renders accessible, plain-text sum
   assert.equal(f.rail(), null);
 });
 
+test('fits dot tooltips beside visible conversation content and clamps summaries to three lines', (t) => {
+  const f = fixture();
+  t.after(f.ui.unmount);
+  Object.assign(f.view.rect, { left: 100, right: 1000, width: 900, bottom: 700, height: 700 });
+  const { content } = f.addTurn('A user message', 100);
+  Object.assign(content.rect, { left: 283, top: 100, bottom: 140 });
+  const { anchor: reply } = f.addReply('A visible reply');
+  Object.assign(reply.rect, { left: 248.75, top: 150, bottom: 300 });
+  const { anchor: wrapper } = f.addReply('A full-width reply wrapper');
+  Object.assign(wrapper.rect, { left: 100, top: 300, bottom: 400 });
+  const { anchor: hidden } = f.addReply('A hidden reply');
+  Object.assign(hidden.rect, { left: 220, top: 400, bottom: 450 });
+  hidden.setAttribute('aria-hidden', 'true');
+  const composer = f.doc.createElement('div');
+  composer.setAttribute('data-testid', 'composer-card');
+  Object.assign(composer.rect, { left: 270, right: 800, top: 600, bottom: 700 });
+  const input = f.doc.createElement('textarea');
+  input.setAttribute('data-testid', 'agent-input-box');
+  composer.append(input);
+  f.doc.body.append(composer);
+  f.ui.update(f.state);
+
+  const root = f.rail()?.shadowRoot;
+  const overlays = root?.querySelector('[data-aether-ui="turn-outline-tooltips"]');
+  const [dot] = f.dots();
+  assert.ok(overlays && dot);
+  const css = root?.querySelector('[data-aether-ui="turn-outline-style"]')?.textContent ?? '';
+  assert.match(
+    css,
+    /turn-outline-tooltips"\] \.aether-tooltip \{\s*max-inline-size: var\(\s*--aether-turn-tooltip-max-width,\s*var\(--_aether-turn-tooltip-max-width, min\(180px, calc\(100vw - 48px\)\)\)\s*\);\s*box-sizing: border-box;/,
+  );
+  const summaryRule = css.match(/\.aether-tooltip > span:first-child \{([^}]+)\}/)?.[1] ?? '';
+  for (const declaration of [
+    'display: -webkit-box;',
+    '-webkit-box-orient: vertical;',
+    '-webkit-line-clamp: 3;',
+    'overflow: hidden;',
+    'overflow-wrap: anywhere;',
+    'line-height: 1.4;',
+  ])
+    assert.ok(summaryRule.includes(declaration), declaration);
+
+  const width = () => overlays.style.getPropertyValue('--_aether-turn-tooltip-max-width');
+  assert.equal(width(), '109px');
+  assert.equal(overlays.style.getPropertyValue('--aether-turn-tooltip-max-width'), '');
+  Object.assign(reply.rect, { top: 720, bottom: 770 });
+  const measuredWidths: string[] = [];
+  t.mock.method(dot, 'getBoundingClientRect', () => {
+    measuredWidths.push(width());
+    return dot.rect;
+  });
+  dot.dispatchEvent(new Event('mouseenter'));
+  assert.deepEqual(measuredWidths, ['131px']);
+  dot.dispatchEvent(new Event('mouseleave'));
+
+  content.rect.left = 500;
+  composer.rect.left = 500;
+  dot.dispatchEvent(new Event('focus'));
+  assert.deepEqual(measuredWidths, ['131px', '220px']);
+
+  content.rect.left = 186;
+  const scroll = new Event('scroll');
+  Object.defineProperty(scroll, 'target', { value: f.view });
+  f.doc.dispatchEvent(scroll);
+  assert.equal(width(), '');
+});
+
+test('styles search filters and input focus within the search panel', (t) => {
+  const f = fixture();
+  t.after(f.ui.unmount);
+  f.addTurn('A user message', 100);
+  f.ui.update(f.state);
+  f.search()?.click();
+  assert.ok(f.panel()?.querySelector('.aether-segmented'));
+  assert.ok(f.panel()?.querySelector('.aether-input'));
+  const css =
+    f.rail()?.shadowRoot?.querySelector('[data-aether-ui="turn-outline-search-style"]')
+      ?.textContent ?? '';
+  const panel = '[data-aether-ui="turn-outline-search-panel"]';
+  const [normal = '', forced = ''] = css.split('@media (forced-colors: active) {');
+  const selected = '.aether-segmented-option[aria-checked="true"]';
+  const hover = '.aether-segmented-option[aria-checked="false"]:enabled:hover';
+  const focus = '.aether-input:is(:focus, :focus-visible)';
+  for (const [source, selector, declarations] of [
+    [
+      normal,
+      '.aether-segmented',
+      ['background: transparent;', 'border-color: transparent;', 'padding: 0;'],
+    ],
+    [
+      normal,
+      selected,
+      [
+        'background: color-mix(in srgb, var(--aether-ui-fg) 8%, transparent);',
+        'color: var(--aether-ui-fg);',
+        'box-shadow: none;',
+      ],
+    ],
+    [normal, hover, ['background: color-mix(in srgb, var(--aether-ui-fg) 4%, transparent);']],
+    [normal, '.aether-input', ['border: 1px solid var(--aether-ui-border);']],
+    [
+      normal,
+      focus,
+      [
+        'outline: none;',
+        'box-shadow: none;',
+        '--tw-ring-shadow: 0 0 #0000;',
+        '--tw-ring-offset-shadow: 0 0 #0000;',
+        'border-color: var(--aether-ui-accent);',
+      ],
+    ],
+    [
+      forced,
+      selected,
+      ['forced-color-adjust: none;', 'background: Highlight;', 'color: HighlightText;'],
+    ],
+    [forced, focus, ['outline: 2px solid Highlight;']],
+  ] as const) {
+    const rule = source.split(`${panel} ${selector} {`)[1]?.split('}')[0] ?? '';
+    for (const declaration of declarations) assert.ok(rule.includes(declaration), declaration);
+  }
+});
+
 test('scrolls to turns, reacts to viewport movement and respects reduced motion', (t) => {
   const f = fixture();
   t.after(f.ui.unmount);
@@ -337,6 +501,164 @@ test('scrolls to turns, reacts to viewport movement and respects reduced motion'
   assert.equal(firstDot.hasAttribute('aria-current'), false);
   assert.equal(secondDot.getAttribute('aria-current'), 'true');
   assert.equal(f.frames.size, 0);
+});
+
+test('centers the dot track in the visible reading area above an outer composer card', (t) => {
+  const f = fixture();
+  t.after(f.ui.unmount);
+  Object.assign(f.view.rect, { top: 80, bottom: 840, height: 760 });
+  const card = f.doc.createElement('div');
+  card.setAttribute('data-testid', 'composer-card');
+  Object.assign(card.rect, { top: 620, bottom: 780, height: 160 });
+  const input = f.doc.createElement('textarea');
+  input.setAttribute('data-testid', 'agent-input-box');
+  Object.assign(input.rect, { top: 670, bottom: 725, height: 55 });
+  card.append(input);
+  f.doc.body.append(card);
+  f.addTurn('one turn', 200);
+  f.ui.update(f.state);
+  const rail = f.rail();
+  assert.ok(rail);
+  const css =
+    rail.shadowRoot?.querySelector('[data-aether-ui="turn-outline-style"]')?.textContent ?? '';
+  const track = rail.shadowRoot?.querySelector('[data-aether-ui="turn-outline-track"]');
+  const tooltips = rail.shadowRoot?.querySelector('[data-aether-ui="turn-outline-tooltips"]');
+  assert.equal(track?.parentNode, rail.shadowRoot);
+  assert.equal(tooltips?.parentNode, rail.shadowRoot);
+  assert.match(
+    css,
+    /:host \{[^}]*display: grid;\s*grid-template-rows: minmax\(0, 1fr\);\s*align-items: center;/,
+  );
+  assert.match(
+    css,
+    /turn-outline-tooltips"\] \{\s*position: fixed; inset: 0; pointer-events: none;/,
+  );
+  assert.equal(rail.style.top, '80px');
+  assert.equal(rail.style.height, '540px');
+  const observer = f.resizeObservers.find(({ target }) => target === (card as unknown as Node));
+  assert.ok(observer);
+  card.rect.top = 580;
+  observer.callback();
+  assert.equal(rail.style.height, '500px');
+  Object.assign(card.rect, { top: 200, bottom: 790, height: 590 });
+  observer.callback();
+  assert.equal(rail.style.height, '720px');
+  Object.assign(card.rect, { top: 150, bottom: 230, height: 80 });
+  observer.callback();
+  assert.equal(rail.style.height, '720px');
+  const replacement = f.doc.createElement('div');
+  replacement.setAttribute('data-testid', 'composer-card');
+  Object.assign(replacement.rect, { top: 600, bottom: 740, height: 140 });
+  replacement.append(input);
+  f.doc.body.append(replacement);
+  card.remove();
+  const scroll = new Event('scroll');
+  Object.defineProperty(scroll, 'target', { value: f.view });
+  f.doc.dispatchEvent(scroll);
+  assert.equal(rail.style.height, '520px');
+  f.view.rect.top = -24;
+  replacement.remove();
+  f.mutation({ type: 'childList', target: f.doc.body, removedNodes: [replacement] });
+  f.deliver();
+  assert.equal(rail.style.top, '0px');
+  assert.equal(rail.style.height, '800px');
+});
+
+test('keeps the search centered as turns are added and removed', (t) => {
+  const f = fixture();
+  t.after(f.ui.unmount);
+  f.addReply('An assistant message without a mounted user turn');
+  f.ui.update(f.state);
+  const search = f.search();
+  const track = f.track();
+  assert.ok(search && track);
+  assert.deepEqual(track.children, [search]);
+
+  const first = f.addTurn('One', 20);
+  const [firstDot] = f.dots();
+  assert.ok(firstDot);
+  assert.deepEqual(track.children, [search, firstDot]);
+  assert.equal(firstDot.getAttribute('aria-current'), 'true');
+
+  const second = f.addTurn('Two', 180);
+  const [, secondDot] = f.dots();
+  assert.ok(secondDot);
+  assert.deepEqual(track.children, [firstDot, search, secondDot]);
+
+  f.addTurn('Three', 320);
+  const [, , thirdDot] = f.dots();
+  assert.ok(thirdDot);
+  assert.deepEqual(track.children, [firstDot, search, secondDot, thirdDot]);
+
+  const fourth = f.addTurn('Four', 460);
+  const [, , , fourthDot] = f.dots();
+  assert.ok(fourthDot);
+  assert.deepEqual(track.children, [firstDot, secondDot, search, thirdDot, fourthDot]);
+
+  function removeTurn({ anchor }: ReturnType<typeof f.addTurn>) {
+    anchor.remove();
+    f.mutation({ type: 'childList', target: f.view, removedNodes: [anchor] });
+    f.deliver();
+  }
+
+  removeTurn(second);
+  assert.deepEqual(track.children, [firstDot, search, thirdDot, fourthDot]);
+  assert.equal(f.dots()[0], firstDot);
+  assert.equal(firstDot.getAttribute('aria-current'), 'true');
+  assert.equal(thirdDot.getAttribute('aria-label'), '第 2 轮：Three');
+
+  removeTurn(fourth);
+  removeTurn(first);
+  assert.deepEqual(track.children, [search, thirdDot]);
+  assert.equal(f.dots()[0], thirdDot);
+  assert.equal(thirdDot.getAttribute('aria-current'), 'true');
+});
+
+test('hides tooltips and resets open search when the rail is hidden', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.ui.unmount);
+  f.addTurn('one turn', 20);
+  f.ui.update(f.state);
+  const rail = f.rail();
+  const search = f.search();
+  const [dot] = f.dots();
+  const root = rail?.shadowRoot;
+  assert.ok(rail && search && dot && root);
+
+  search.click();
+  const input = f.panel()?.querySelector('input');
+  assert.ok(input);
+  input.value = 'one';
+  input.dispatchEvent(new Event('input'));
+  dot.dispatchEvent(new Event('mouseenter'));
+  search.dispatchEvent(new Event('mouseenter'));
+  t.mock.timers.tick(350);
+  assert.equal(root.querySelectorAll('[role="tooltip"]').length, 2);
+  assert.equal(rail.hasAttribute('data-search-open'), true);
+
+  f.window.innerWidth = 700;
+  f.window.dispatchEvent(new Event('resize'));
+  assert.equal(rail.hidden, true);
+  assert.equal(f.panel(), null);
+  assert.equal(input.value, '');
+  assert.equal(root.querySelectorAll('[role="tooltip"]').length, 0);
+  assert.equal(rail.hasAttribute('data-search-open'), false);
+  assert.equal(search.getAttribute('aria-expanded'), 'false');
+
+  f.window.innerWidth = 1200;
+  f.window.dispatchEvent(new Event('resize'));
+  assert.equal(rail.hidden, false);
+  search.click();
+  assert.ok(f.panel());
+
+  f.view.setAttribute('hidden', '');
+  f.mutation({ type: 'attributes', target: f.view, attributeName: 'hidden' });
+  f.deliver();
+  assert.equal(f.rail(), null);
+  assert.equal(root.querySelector(searchSelector), null);
+  assert.equal(root.querySelector('[data-aether-ui="turn-outline-search-panel"]'), null);
+  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), [f.settings]);
 });
 
 test('updates edited and removed turns, follows a replaced conversation, and removes styles and tooltips on stop', () => {
@@ -394,7 +716,7 @@ test('updates edited and removed turns, follows a replaced conversation, and rem
   f.state.config.workflow.turnOutline = false;
   f.ui.update(f.state);
   assert.equal(f.rail(), null);
-  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), []);
+  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), [f.settings]);
 
   f.state.config.workflow.turnOutline = true;
   f.ui.update(f.state);
@@ -406,7 +728,7 @@ test('updates edited and removed turns, follows a replaced conversation, and rem
   assert.ok(root.querySelector("[role='tooltip']"));
   f.ui.unmount();
   assert.equal(root.querySelector("[role='tooltip']"), null);
-  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), []);
+  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), [f.settings]);
   assert.equal(
     f.observers.some((observer) => observer.active),
     false,
@@ -457,7 +779,8 @@ test('debounces literal case-insensitive searches across rendered turns and filt
     input!.value = value;
     input!.dispatchEvent(new Event('input'));
   }
-  assert.equal(count(), '输入关键词搜索');
+  assert.equal(input.getAttribute('placeholder'), '输入关键词');
+  assert.equal(count(), '');
   type('discarded');
   t.mock.timers.tick(80);
   type('<b>[v1]');
@@ -495,9 +818,54 @@ test('debounces literal case-insensitive searches across rendered turns and filt
   assert.ok(clear && !clear.hidden);
   clear.click();
   assert.equal(input.value, '');
-  assert.equal(count(), '输入关键词搜索');
+  assert.equal(count(), '');
   assert.equal(clear.hidden, true);
   assert.equal(f.doc.activeElement, input);
+});
+
+test('keeps the search panel anchored as filters and result heights change', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  t.after(f.ui.unmount);
+  f.addTurn('needle from user', 20);
+  f.addReply('needle from AI');
+  f.addTurn('another needle from user', 100);
+  f.ui.update(f.state);
+  const search = f.search();
+  assert.ok(search);
+  Object.assign(search.rect, { left: 32, right: 46, top: 760, bottom: 778 });
+  search.click();
+  const panel = f.panel();
+  const input = panel?.querySelector('input');
+  const clear = panel?.querySelector('[aria-label="清除关键词"]');
+  const [all, users, ai] = panel?.querySelectorAll('[role="radio"]') ?? [];
+  assert.ok(panel && input && clear && all && users && ai);
+
+  const results = () => panel.querySelectorAll('[role="option"]').length;
+  const measure = t.mock.method(panel, 'getBoundingClientRect', () => ({
+    ...panel.rect,
+    height: 100 + 100 * results(),
+  }));
+  const assertAnchor = (count: number) => {
+    assert.equal(results(), count);
+    assert.equal(panel.style.left, '54px');
+    assert.equal(panel.style.top, '432px');
+    assert.equal('maxHeight' in panel.style && panel.style.maxHeight, '360px');
+    assert.equal(measure.mock.callCount(), 0);
+  };
+
+  input.value = 'needle';
+  input.dispatchEvent(new Event('input'));
+  t.mock.timers.tick(120);
+  assertAnchor(3);
+  users.click();
+  assertAnchor(2);
+  ai.click();
+  assertAnchor(1);
+  all.click();
+  assertAnchor(3);
+  clear.click();
+  assertAnchor(0);
 });
 
 test('positions the search within the viewport and locates hits with keyboard or pointer', (t) => {
@@ -509,15 +877,25 @@ test('positions the search within the viewport and locates hits with keyboard or
   f.ui.update(f.state);
   const search = f.search();
   assert.ok(search);
-  search.rect.left = 1160;
-  search.rect.right = 1174;
-  search.rect.top = 760;
+  Object.assign(search.rect, { left: 32, right: 46, top: 300, bottom: 318 });
   search.click();
   const panel = f.panel();
   const input = panel?.querySelector('input');
   assert.ok(panel && input);
+  assert.equal(panel.parentNode, f.rail()?.shadowRoot);
+  assert.equal(panel.style.left, '54px');
+  assert.equal(panel.style.top, '300px');
+  assert.equal('maxHeight' in panel.style && panel.style.maxHeight, '492px');
+  Object.assign(search.rect, { left: 1160, right: 1174, top: 760, bottom: 778 });
+  f.window.dispatchEvent(new Event('resize'));
   assert.equal(panel.style.left, '752px');
-  assert.equal(panel.style.top, '492px');
+  assert.equal(panel.style.top, '432px');
+  assert.equal('maxHeight' in panel.style && panel.style.maxHeight, '360px');
+  Object.assign(search.rect, { left: 32, right: 46, top: 1, bottom: 19 });
+  f.track()?.dispatchEvent(new Event('scroll'));
+  assert.equal(panel.style.left, '54px');
+  assert.equal(panel.style.top, '8px');
+  assert.equal('maxHeight' in panel.style && panel.style.maxHeight, '784px');
   f.pointer(input, 'pointerdown');
   assert.ok(f.panel());
   input.value = 'needle';
@@ -582,7 +960,7 @@ test('search clears pending queries, listeners and any pulse on navigation, disa
 
   closeAndCheck(() => {
     assert.equal(f.key({ key: 'Escape' }).defaultPrevented, true);
-    assert.equal(f.doc.activeElement, f.search());
+    assert.equal(f.rail()?.shadowRoot?.activeElement, f.search());
   });
   closeAndCheck(() => f.pointer(f.doc.body, 'pointerdown'));
   closeAndCheck(() => {
@@ -613,7 +991,7 @@ test('search clears pending queries, listeners and any pulse on navigation, disa
   f.ui.update(f.state);
   assert.equal(f.rail(), null);
   assert.equal(target.anchor.hasAttribute(pulseAttribute), false);
-  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), []);
+  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), [f.settings]);
   assert.equal(f.key({ key: 'Escape' }).defaultPrevented, false);
   result.click();
   assert.equal(target.scrolls.length, 2);
@@ -622,7 +1000,7 @@ test('search clears pending queries, listeners and any pulse on navigation, disa
   f.ui.update(f.state);
   closeAndCheck(f.ui.unmount);
   assert.ok(f.observers.every((observer) => !observer.active));
-  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), []);
+  assert.deepEqual(f.doc.querySelectorAll('[data-aether-ui]'), [f.settings]);
   assert.equal(f.frames.size, 0);
 });
 

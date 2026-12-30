@@ -76,16 +76,24 @@ function fixture(workers: WorkerSummary[]) {
 }
 
 test('the trigger and portal belong to the current conversation, including while the host switches', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 80_000 });
   const f = fixture([
-    worker({ conversationId: 'chat-a', currentPhase: '改文件' }),
+    worker({
+      conversationId: 'chat-a',
+      currentPhase: '改文件',
+      progressEvents: [{ at: 75_000, kind: 'phase', summary: '执行命令' }],
+    }),
     worker({ id: 'orphan' }),
   ]);
   t.after(f.unmount);
   const trigger = f.find('trigger');
   assert.equal(trigger?.parentNode, f.toolbar);
-  assert.match(trigger?.innerText ?? '', /Codex · 运行中 .* · 改文件/);
+  assert.equal(trigger?.innerText, 'Codex · 运行中 1m12s');
   trigger?.click();
   assert.ok(f.find('popover'));
+  assert.match(f.find('meta')?.innerText ?? '', / · 改文件$/);
+  assert.equal(f.find('kind')?.innerText, '阶段');
+  assert.equal(f.find('summary')?.innerText, '执行命令');
   f.find('cancel')?.click();
   assert.ok(f.find('confirm'));
   f.switchTo('chat-b');

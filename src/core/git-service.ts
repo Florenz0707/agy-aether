@@ -102,7 +102,7 @@ export function createGitService(run: RunGit = runGit) {
     return path ? directory(path) : null;
   }
 
-  async function branchesAt(repo: string) {
+  async function branchRefsAt(repo: string) {
     const [branchOutput, worktrees] = await Promise.all([
       run(['branch', '--format=%(HEAD)%09%(refname:short)%09%(refname)'], repo),
       run(['worktree', 'list', '--porcelain', '-z'], repo),
@@ -132,6 +132,30 @@ export function createGitService(run: RunGit = runGit) {
       .sort((a, b) => Number(b.current) - Number(a.current) || a.name.localeCompare(b.name));
   }
 
+  async function readStatus(repo: string) {
+    return parseStatus(
+      repo,
+      await run(['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'], repo),
+    );
+  }
+
+  async function branchesAt(repo: string) {
+    const branches = await branchRefsAt(repo);
+    return Promise.all(
+      branches.map(async (branch) => {
+        const path = branch.current ? repo : branch.worktreePath;
+        const snapshot = path ? await readStatus(path).catch(() => null) : null;
+        const {
+          added = 0,
+          modified = 0,
+          deleted = 0,
+          dirtyCount = 0,
+        } = snapshot?.branch === branch.name && !snapshot.detached ? snapshot : {};
+        return { ...branch, added, modified, deleted, dirtyCount };
+      }),
+    );
+  }
+
   async function status(workspacePath: string, force = false) {
     const cwd = await directory(workspacePath);
     const running = pending.get(cwd);
@@ -139,17 +163,11 @@ export function createGitService(run: RunGit = runGit) {
     const cached = cache.get(cwd);
     if (!force && cached && cached.expires > Date.now()) return cached.snapshot;
     const reading = root(cwd)
-      .then(async (repo) =>
+      .then((repo) =>
         repo
-          ? parseStatus(
-              repo,
-              await run(
-                ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'],
-                repo,
-              ).catch(() => {
-                throw new Error('无法读取 Git 状态，请刷新后重试');
-              }),
-            )
+          ? readStatus(repo).catch(() => {
+              throw new Error('无法读取 Git 状态，请刷新后重试');
+            })
           : null,
       )
       .then((snapshot) => {
@@ -182,7 +200,7 @@ export function createGitService(run: RunGit = runGit) {
     if (switching.has(repo)) throw new Error('正在切换分支，请稍后重试');
     switching.add(repo);
     try {
-      const target = (await branchesAt(repo)).find(({ name }) => name === branch);
+      const target = (await branchRefsAt(repo)).find(({ name }) => name === branch);
       if (!target) throw new Error('本地分支不存在');
       if (target.isOtherWorktree && target.worktreePath)
         throw new Error('分支已被其他 Worktree 占用（' + basename(target.worktreePath) + '）');
