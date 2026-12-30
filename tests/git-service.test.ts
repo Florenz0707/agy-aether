@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createGitService } from '../src/core/git-service.ts';
-import { tempDir } from './helpers.ts';
+import { tempDir, until } from './helpers.ts';
 
 function repository(t: TestContext) {
   const dir = realpathSync(tempDir(t));
@@ -114,7 +121,7 @@ test('classifies each porcelain record once using both index and worktree status
 });
 
 test('marks a branch in another worktree, rejects it privately and switches to a local branch', async (t) => {
-  const { dir, git, service } = repository(t);
+  const { dir, file, git, service } = repository(t);
   const external = realpathSync(tempDir(t));
   const worktree = join(external, 'linked copy');
   git('branch', 'busy');
@@ -123,13 +130,54 @@ test('marks a branch in another worktree, rejects it privately and switches to a
   git('worktree', 'add', worktree, 'busy');
   const alias = join(external, 'alias');
   symlinkSync(worktree, alias, 'dir');
+  writeFileSync(file, 'modified\n');
+  writeFileSync(join(dir, 'untracked.txt'), 'main\n');
+  unlinkSync(join(worktree, 'file.txt'));
+  writeFileSync(join(worktree, 'untracked.txt'), 'linked\n');
 
   assert.deepEqual((await service.listBranches(dir)).branches, [
-    { name: 'main', current: true, isOtherWorktree: false, worktreePath: null },
-    { name: 'busy', current: false, isOtherWorktree: true, worktreePath: worktree },
-    { name: 'feature/local', current: false, isOtherWorktree: false, worktreePath: null },
+    {
+      name: 'main',
+      current: true,
+      isOtherWorktree: false,
+      worktreePath: null,
+      added: 1,
+      modified: 1,
+      deleted: 0,
+      dirtyCount: 2,
+    },
+    {
+      name: 'busy',
+      current: false,
+      isOtherWorktree: true,
+      worktreePath: worktree,
+      added: 1,
+      modified: 0,
+      deleted: 1,
+      dirtyCount: 2,
+    },
+    {
+      name: 'feature/local',
+      current: false,
+      isOtherWorktree: false,
+      worktreePath: null,
+      added: 0,
+      modified: 0,
+      deleted: 0,
+      dirtyCount: 0,
+    },
   ]);
-  assert.equal((await service.listBranches(alias)).branches[0]?.isOtherWorktree, false);
+  const linked = (await service.listBranches(alias)).branches[0];
+  assert.deepEqual(linked, {
+    name: 'busy',
+    current: true,
+    isOtherWorktree: false,
+    worktreePath: null,
+    added: 1,
+    modified: 0,
+    deleted: 1,
+    dirtyCount: 2,
+  });
   await assert.rejects(service.checkout(dir, 'busy'), (error: Error) => {
     assert.match(error.message, /Worktree 占用（linked copy）/);
     assert.ok(!error.message.includes(external));
@@ -143,6 +191,42 @@ test('marks a branch in another worktree, rejects it privately and switches to a
   assert.equal((await service.status(dir))?.branch, 'feature/local');
   assert.equal((await service.checkout(dir, 'feature/local')).status.branch, 'feature/local');
   await assert.rejects(service.checkout(dir, 'missing'), /本地分支不存在/);
+});
+
+test('reads occupied worktrees concurrently and reports an unreadable worktree as clean', async (t) => {
+  const dir = realpathSync(tempDir(t));
+  const linked = join(dir, 'missing worktree');
+  let releaseMain!: (output: string) => void;
+  const mainStatus = new Promise<string>((resolve) => {
+    releaseMain = resolve;
+  });
+  let linkedStarted = false;
+  const service = createGitService(async ([command], cwd) => {
+    if (command === 'rev-parse') return dir + '\n';
+    if (command === 'branch') return '*\tmain\trefs/heads/main\n \tbusy\trefs/heads/busy\n';
+    if (command === 'worktree') return `worktree ${linked}\0branch refs/heads/busy\0\0`;
+    if (cwd === dir) return mainStatus;
+    assert.equal(cwd, linked);
+    linkedStarted = true;
+    throw new Error('worktree is unavailable');
+  });
+  const listing = service.listBranches(dir);
+  await until(() => linkedStarted);
+  releaseMain('# branch.head main\0? new.txt\0');
+  const { branches } = await listing;
+  assert.deepEqual(
+    branches.map(({ name, added, modified, deleted, dirtyCount }) => [
+      name,
+      added,
+      modified,
+      deleted,
+      dirtyCount,
+    ]),
+    [
+      ['main', 1, 0, 0, 1],
+      ['busy', 0, 0, 0, 0],
+    ],
+  );
 });
 
 test('rejects checkout conflicts while preserving the active branch and uncommitted file', async (t) => {

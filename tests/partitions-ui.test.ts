@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createActivitySignal } from '../src/injected/activity-signal.ts';
 import { createBridge } from '../src/injected/bridge.ts';
 import { collectUiDiagnostics } from '../src/injected/file-context-menu.ts';
 import type { RendererState } from '../src/injected/index.ts';
 import { createPartitionsUi, getPartitionsDiagnostics } from '../src/injected/partitions-ui.ts';
+import { createSidebarEnhancements } from '../src/injected/sidebar-enhancements.ts';
 import {
   findSidebarProjectContainer,
   findSidebarProjectItems,
@@ -363,7 +365,7 @@ test('styles grouped headers, projects and conversations as three levels within 
 
   const css = f.doc.querySelector("[data-aether-ui='partition-styles']")?.textContent ?? '';
   const sizing = css.match(
-    /\[data-aether-partition-pos\],\s*\[data-aether-partition-flow\] > \[data-aether-flow-item\]\[data-aether-partition-pos\]\s*\{([^}]+)\}/,
+    /\[data-aether-partition-pos\]:not\(\[data-aether-partition-pos\] \*\),\s*\[data-aether-partition-flow\] > \[data-aether-flow-item\]\[data-aether-partition-pos\]\s*\{([^}]+)\}/,
   )?.[1];
   assert.ok(sizing);
   assert.doesNotMatch(sizing, /border-inline-start:/);
@@ -426,7 +428,7 @@ test('styles grouped headers, projects and conversations as three levels within 
   );
   assert.match(
     css,
-    /&::before \{[^}]*border-inline-start: 1px solid color-mix\(in srgb, var\(--foreground, CanvasText\) 12%, transparent\)/,
+    /\[data-aether-ui='partition-guide'\] \{[^}]*inline-size: 1px;[^}]*border-end-start-radius: 1px;/,
   );
   assert.match(
     css,
@@ -1129,6 +1131,93 @@ function virtualFixture({
   };
 }
 
+test('keeps the card edge and continuous guide on the visible rows when the limit toggle moves', (t) => {
+  const f = virtualFixture();
+  const activity = createActivitySignal(f.document);
+  const sidebar = createSidebarEnhancements(f.document, activity);
+  t.after(() => {
+    sidebar.unmount();
+    activity.dispose();
+    f.close();
+  });
+  const position = 'data-aether-partition-pos';
+  const toggleSelector = '[data-aether-ui="project-limit-toggle"]';
+  const first = f.marketChat.querySelector('[data-testid="conversation-row-sidebar"]');
+  assert.ok(first);
+  const middle = f.doc.createElement('div');
+  const last = f.doc.createElement('a');
+  const hidden = f.doc.createElement('div');
+  const ariaHidden = f.doc.createElement('div');
+  for (const [index, row] of [first, middle, last, hidden, ariaHidden].entries()) {
+    row.setAttribute('data-testid', 'conversation-row-sidebar');
+    Object.assign(row.rect, { left: 20, top: 100 + index * 30, height: 24 });
+  }
+  hidden.setAttribute('hidden', '');
+  ariaHidden.setAttribute('aria-hidden', 'true');
+  last.setAttribute('href', '/conversation/last');
+  f.marketChat.append(middle, hidden);
+  f.list.insertBefore(last, f.showLess);
+  f.list.insertBefore(ariaHidden, f.showLess);
+  f.showLess.setAttribute('hidden', '');
+  f.mount({ attach: false });
+  f.state.config.workflow.sidebarProjectLimit = 1;
+  f.state.config.workflow.taskbarUnreadBadge = false;
+  sidebar.update(f.state);
+
+  const toggle = f.doc.querySelector(toggleSelector);
+  const guide = f.toolbar().querySelector('[data-aether-ui="partition-guide"]');
+  assert.ok(toggle && guide);
+  assert.equal(toggle.innerText, '展开其余 2 条');
+  assert.equal(toggle.parentElement, f.marketChat);
+  assert.equal(toggle.getAttribute(position), 'last');
+  assert.equal(f.marketChat.getAttribute(position), 'middle');
+  assert.equal(last.getAttribute(position), null);
+  assert.equal(guide.style.top, '100px');
+  assert.equal(guide.style.height, '12px');
+  assert.equal(f.header('beta').getAttribute(position), 'single');
+
+  toggle.click();
+  assert.equal(toggle.innerText, '收起');
+  assert.equal(toggle.parentElement, f.list);
+  assert.equal(toggle.previousSibling, last);
+  assert.equal(last.getAttribute(position), 'middle');
+  assert.equal(toggle.getAttribute(position), 'last');
+  assert.equal(ariaHidden.getAttribute(position), null);
+  assert.equal(guide.style.height, '72px');
+  assert.equal(f.toolbar().querySelectorAll('[data-aether-ui="partition-guide"]').length, 1);
+  toggle.click();
+  assert.equal(toggle.parentElement, f.marketChat);
+  assert.equal(toggle.getAttribute(position), 'last');
+  assert.equal(last.getAttribute(position), null);
+  assert.equal(guide.style.height, '12px');
+
+  f.state.config.workflow.sidebarProjectLimit = 0;
+  sidebar.update(f.state);
+  assert.equal(f.doc.querySelector(toggleSelector), null);
+  assert.equal(last.getAttribute(position), 'last');
+  assert.equal(guide.style.height, '72px');
+  const css = f.doc.querySelector('[data-aether-ui="partition-styles"]')?.textContent ?? '';
+  assert.match(
+    css,
+    /:has\(\[data-aether-partition-pos='last'\]\)[^{]+\{[^}]+margin-block-end: var\(--aether-partition-card-gap, 7px\);/,
+  );
+  assert.match(css, /project-limit-toggle"\]\.aether-button\s*\{\s*padding-block-end: 7px;/);
+});
+
+test('marks an expanded group header as single when every project is hidden', (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.b.setAttribute('aria-hidden', 'true');
+  f.mount();
+  assert.equal(f.b.getAttribute('data-aether-partition-pos'), null);
+  assert.equal(f.header('alpha').getAttribute('data-aether-partition-pos'), 'single');
+  f.b.removeAttribute('aria-hidden');
+  f.mutation({ type: 'attributes', target: f.b, attributeName: 'aria-hidden' });
+  f.deliver();
+  assert.equal(f.b.getAttribute('data-aether-partition-pos'), 'last');
+  assert.equal(f.header('alpha').getAttribute('data-aether-partition-pos'), 'first');
+});
+
 test('groups Antigravity virtual project blocks through the menu, context menu and drag without moving host nodes', async (t) => {
   const f = virtualFixture();
   t.after(f.close);
@@ -1180,7 +1269,7 @@ test('groups Antigravity virtual project blocks through the menu, context menu a
   assert.equal(alpha.getAttribute('data-aether-partition-pos'), 'first');
   assert.deepEqual(
     marketBlock.map((item) => item.getAttribute('data-aether-partition-pos')),
-    ['middle', 'middle', 'middle', 'last'],
+    ['middle', 'middle', 'last', null],
   );
   assert.equal(f.aether.item.getAttribute('data-aether-partition-pos'), null);
   assert.ok(f.marketChat.matches('[data-aether-partition-member][data-aether-partition-pos]'));
@@ -1408,7 +1497,7 @@ test('starts flow before the host commits the expanded range even when some slot
   assert.equal(list.style.getPropertyValue('min-block-size'), '');
   const css = f.doc.querySelector("[data-aether-ui='partition-styles']")?.textContent ?? '';
   assert.match(css, /\[data-aether-partition-flow\] \{[^}]*height: auto !important/);
-  assert.match(css, /\[data-aether-flow-item\] \{[^}]*transform: none !important/);
+  assert.match(css, /\[data-aether-flow-item\]:not\([^\n]+\) \{[^}]*transform: none !important/);
   assert.equal(list.hasAttribute(flowAttribute), true);
   assert.deepEqual(sidebar.children, [list]);
   assert.equal(f.toolbar().parentElement, list);

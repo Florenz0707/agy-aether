@@ -1980,7 +1980,10 @@ const projectRoute = /(?:^|\/)(?:p|projects?)\/([^/]+)(?:\/|$)/i;
 const conversationRoute = /(?:^|\/)(?:c|conversations?|cascade)(?:\/|$)/i;
 export const sidebarConversationRows = conversationRows;
 export const sidebarMoreAttribute = 'data-aether-sidebar-more';
-export const sidebarMoreControls = `:is([${sidebarMoreAttribute}], .aether-button[data-aether-ui="project-limit-toggle"])`;
+export const sidebarLimitHidden = 'data-aether-limit-hidden';
+export const sidebarLimitToggle = '[data-aether-ui="project-limit-toggle"]';
+export const sidebarLimitChange = 'aether:sidebar-limit-change';
+export const sidebarMoreControls = `:is([${sidebarMoreAttribute}], .aether-button${sidebarLimitToggle})`;
 export const sidebarSectionHeaders =
   "[data-testid='section-header'], [data-sidebar-section-drop-id='main-section-header'], [data-sidebar-section-drop-id='standalone']";
 export const sidebarProjectsHeading = "[data-sidebar-section-drop-id='main-section-header']";
@@ -2641,6 +2644,15 @@ export function findEffectComposer(root: ParentNode, ignoredInertRoots?: Readonl
   return findComposerAnchor(root, ignoredInertRoots);
 }
 
+const composerContainers =
+  "[data-testid='composer-card'], [data-testid='composer-container'], [data-testid='composer']";
+export const conversationComposerSelector = `${effectComposerAnchorSelector}, ${composerContainers}`;
+
+export function findConversationComposer(view: Element) {
+  const composer = findEffectComposer(view) ?? findEffectComposer(view.ownerDocument);
+  return composer?.closest(`${composerShell}, ${composerContainers}`) ?? composer;
+}
+
 function findComposerAnchor(root: ParentNode, visibility?: EffectAnchorVisibility) {
   const visible = (node: Element) => {
     if (node.closest(effectSidebars)) return false;
@@ -2652,9 +2664,7 @@ function findComposerAnchor(root: ParentNode, visibility?: EffectAnchorVisibilit
   return (
     firstEffectAnchor(input, [composerShell, composerCard], visible, visibility) ??
     input.closest(`${composerShell}, ${composerCard}`) ??
-    input.closest(
-      "[data-testid='composer-card'], [data-testid='composer-container'], [data-testid='composer']",
-    ) ??
+    input.closest(composerContainers) ??
     (input.matches("textarea, input, [contenteditable='true']") ? input.parentElement : input)
   );
 }

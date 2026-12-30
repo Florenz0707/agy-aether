@@ -255,6 +255,10 @@ export interface GitBranchInfo {
   current: boolean;
   worktreePath: string | null;
   isOtherWorktree: boolean;
+  added?: number;
+  modified?: number;
+  deleted?: number;
+  dirtyCount?: number;
 }
 
 export interface GitCheckoutResult {
@@ -938,12 +942,22 @@ function isGitStatus(value: unknown): value is GitStatusSnapshot {
 }
 
 function isGitBranch(value: unknown): value is GitBranchInfo {
-  return fields<GitBranchInfo>(value, {
-    name: isPath,
-    current: isBoolean,
-    worktreePath: (entry) => entry === null || isWorkspacePath(entry),
-    isOtherWorktree: isBoolean,
-  });
+  if (!isRecord(value)) return false;
+  const { added, modified, deleted, dirtyCount, ...branch } = value;
+  return (
+    fields<GitBranchInfo>(branch, {
+      name: isPath,
+      current: isBoolean,
+      worktreePath: (entry) => entry === null || isWorkspacePath(entry),
+      isOtherWorktree: isBoolean,
+    }) &&
+    (!Object.hasOwn(value, 'added') || count(added)) &&
+    (!Object.hasOwn(value, 'modified') || count(modified)) &&
+    (!Object.hasOwn(value, 'deleted') || count(deleted)) &&
+    (!Object.hasOwn(value, 'dirtyCount') || count(dirtyCount)) &&
+    (!(count(added) && count(modified) && count(deleted) && count(dirtyCount)) ||
+      added + modified + deleted === dirtyCount)
+  );
 }
 
 export function decodeRequest(payload: string): RpcRequest | null {

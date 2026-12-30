@@ -13,6 +13,8 @@ import {
   getSidebarProjectKeys,
   sessionAnchorAttributes,
   sidebarConversationRows,
+  sidebarLimitChange,
+  sidebarLimitHidden as limitHidden,
   sidebarMoreAttribute,
   sidebarMoreControls,
   sidebarProjectAttributes,
@@ -21,7 +23,6 @@ import {
 import { AETHER_UI_CSS, createButton } from './ui-kit.ts';
 
 const own = '[data-aether-ui]';
-const limitHidden = 'data-aether-limit-hidden';
 const flowItem = '[data-aether-flow-item]';
 const hostButton = "button, [role='button']";
 const selected =
@@ -216,15 +217,23 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
   let sidebarObserver: MutationObserver | undefined;
 
   function setHidden(next: Set<Element>) {
+    let changed = false;
     for (const row of hiddenRows) {
-      if (!next.has(row)) row.removeAttribute(limitHidden);
+      if (!next.has(row)) {
+        row.removeAttribute(limitHidden);
+        changed = true;
+      }
     }
     hiddenRows.clear();
     for (const row of next) {
       const value = row.closest(flowItem) ? 'flow' : '';
-      if (row.getAttribute(limitHidden) !== value) row.setAttribute(limitHidden, value);
+      if (row.getAttribute(limitHidden) !== value) {
+        row.setAttribute(limitHidden, value);
+        changed = true;
+      }
       hiddenRows.add(row);
     }
+    return changed;
   }
 
   function markNativeControls(next: Set<HTMLElement>) {
@@ -247,7 +256,7 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
 
   function updateToggle(key: string, anchor: Element, expanded: boolean, text: string) {
     const parent = anchor.parentElement;
-    if (!parent) return;
+    if (!parent) return false;
     let toggle = toggles.get(key);
     if (!toggle) {
       const events = new AbortController();
@@ -272,12 +281,20 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     }
     const { button, label } = toggle;
     if (label.textContent !== text) label.textContent = text;
-    if (button.getAttribute('aria-expanded') !== String(expanded))
-      button.setAttribute('aria-expanded', String(expanded));
+    const changed = button.getAttribute('aria-expanded') !== String(expanded);
+    if (changed) button.setAttribute('aria-expanded', String(expanded));
 
-    if (anchor.matches(flowItem)) {
-      if (button.parentElement !== anchor) anchor.append(button);
-    } else if (anchor.nextSibling !== button) parent.insertBefore(button, anchor.nextSibling);
+    if (
+      anchor.matches(flowItem) &&
+      !anchor.matches(`${sidebarConversationRows}, ${hostButton}, a[href]`)
+    ) {
+      if (button.parentElement === anchor) return changed;
+      anchor.append(button);
+    } else {
+      if (anchor.nextSibling === button) return changed;
+      parent.insertBefore(button, anchor.nextSibling);
+    }
+    return true;
   }
 
   function syncSidebar() {
@@ -298,14 +315,12 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
     const nextToggles = new Set<string>();
     const nextControls = new Map<HTMLElement, string>();
     const expand: { key: string; button: HTMLElement }[] = [];
+    let changed = false;
     function canLimit(row: Element) {
       return row.closest(flowItem) || (!virtualList?.contains(row) && !inVirtualRow(row, sidebar));
     }
     function canAnchor(row: Element) {
-      return (
-        !row.parentElement?.matches(hostButton) &&
-        !(row.matches(flowItem) && row.matches(`${hostButton}, a[href]`))
-      );
+      return !row.parentElement?.matches(`${hostButton}, a[href]`);
     }
     function canClick(button: HTMLElement) {
       return (
@@ -361,11 +376,14 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
         ? `展开其余 ${remaining}${nativeCount === null ? '+' : ''} 条`
         : '展开更多';
       nextToggles.add(key);
-      updateToggle(key, anchor, expanded, expanded ? '收起' : label);
+      if (updateToggle(key, anchor, expanded, expanded ? '收起' : label)) changed = true;
     }
-    setHidden(nextHidden);
+    if (setHidden(nextHidden)) changed = true;
     for (const key of toggles.keys()) {
-      if (!nextToggles.has(key)) dropToggle(key);
+      if (!nextToggles.has(key)) {
+        dropToggle(key);
+        changed = true;
+      }
     }
     controls = nextControls;
     for (const { key, button } of expand) {
@@ -378,6 +396,7 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
         automaticClick = null;
       }
     }
+    if (changed) doc.dispatchEvent(new Event(sidebarLimitChange));
   }
 
   function nativeClick(event: Event) {
@@ -405,10 +424,11 @@ export function createSidebarEnhancements(doc: Document, activity: ActivitySigna
       sidebar = null;
       controls.clear();
       markNativeControls(new Set());
-      setHidden(new Set());
+      const changed = setHidden(new Set()) || toggles.size > 0;
       for (const key of toggles.keys()) dropToggle(key);
       style?.remove();
       style = undefined;
+      if (changed) doc.dispatchEvent(new Event(sidebarLimitChange));
       return;
     }
     if (!style) {

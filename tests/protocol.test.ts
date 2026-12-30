@@ -1023,7 +1023,17 @@ test('validates Git paths, branch names, and RPC results without accepting extra
     worktreePath: '/work/linked',
     isOtherWorktree: true,
   };
-  assert.equal(isRpcResult('git:listBranches', { branches: [branch] }), true);
+  const validBranch = (entry: unknown) => isRpcResult('git:listBranches', { branches: [entry] });
+  const changes = { added: 2, modified: 1, deleted: 0, dirtyCount: 3 };
+  assert.equal(validBranch(branch), true);
+  assert.equal(validBranch({ ...branch, added: 2 }), true);
+  assert.equal(validBranch({ ...branch, ...changes }), true);
+  for (const key of Object.keys(changes)) {
+    for (const invalid of [-1, 0.5, '1', undefined, Number.MAX_SAFE_INTEGER + 1])
+      assert.equal(validBranch({ ...branch, ...changes, [key]: invalid }), false, key);
+  }
+  assert.equal(validBranch({ ...branch, ...changes, dirtyCount: 2 }), false);
+  assert.equal(validBranch({ ...branch, ...changes, ahead: 1 }), false);
   assert.equal(
     isRpcResult('git:listBranches', { branches: [{ ...branch, worktreePath: 'relative' }] }),
     false,

@@ -36,6 +36,7 @@ import {
 const ownUi = '[data-aether-ui]';
 const kitSelector = 'style[data-aether-ui="ui-kit-style"]';
 const edgeGap = 10;
+const panelGap = 8;
 const triggerLeft = 12;
 const maxWidth = 260;
 const maxWidthPercent = 48;
@@ -64,6 +65,20 @@ const observedAttributes = [
 function matchesSubtree(element: Element, selector: string) {
   return element.matches(selector) || !!element.querySelector(selector);
 }
+
+const searchFocus = `
+  [data-aether-ui="git-branch-search"].aether-input:is(:focus, :focus-visible) {
+    outline: none !important; box-shadow: none !important;
+    --tw-ring-shadow: 0 0 #0000 !important; --tw-ring-offset-shadow: 0 0 #0000 !important;
+    border-color: var(--aether-ui-accent) !important;
+  }
+  @media (forced-colors: active) {
+    [data-aether-ui="git-branch-search"].aether-input:is(:focus, :focus-visible) {
+      outline: 2px solid Highlight !important; outline-offset: 2px;
+      border-color: Highlight !important;
+    }
+  }
+`;
 const css = `
 [${composerGitAnchorAttribute}] { position: relative; }
 [data-aether-ui="git-branch-trigger"].aether-button {
@@ -91,8 +106,7 @@ const css = `
 [data-aether-ui="git-branch-trigger"] svg { flex: none; }
 [data-aether-ui="git-branch-capsule"] [data-aether-ui="git-branch-icon"] { color: var(--aether-ui-accent); }
 [data-aether-ui="git-branch-label"] { font-weight: 500; }
-[data-aether-ui="git-branch-label"], [data-aether-ui="git-branch-repo"],
-[data-aether-ui="git-branch-name"] {
+[data-aether-ui="git-branch-label"], [data-aether-ui="git-branch-name"] {
   min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 [data-aether-ui="git-branch-chevron"] { opacity: 0.58; }
@@ -115,17 +129,34 @@ const css = `
 [data-aether-ui="git-branch-block"][data-kind="clean"] { background: light-dark(#c5cbd6, #4b5263); }
 [data-aether-ui="git-branch-popover"] {
   position: fixed; z-index: 10000; inline-size: min(320px, calc(100vw - 16px));
+  box-sizing: border-box; scrollbar-gutter: stable;
   display: grid; gap: 6px; overflow: auto; padding: 10px;
   border: 1px solid var(--aether-ui-border); border-radius: 10px;
   background: var(--aether-ui-popover); box-shadow: var(--aether-ui-shadow);
 }
-[data-aether-ui="git-branch-header"] { display: flex; align-items: center; justify-content: space-between; }
-[data-aether-ui="git-branch-meta"], [data-aether-ui="git-branch-occupied-label"],
+[data-aether-ui="git-branch-header"] {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px;
+}
+[data-aether-ui="git-branch-search"].aether-input {
+  box-sizing: border-box; inline-size: 100%; min-inline-size: 0;
+  block-size: 26px; min-block-size: 26px; padding: 2px 8px; font-size: 12px; border-radius: 7px;
+}
+[data-aether-ui="git-branch-refresh"].aether-button {
+  box-sizing: border-box; inline-size: 26px; block-size: 26px; min-block-size: 26px; padding: 0;
+}
+@layer theme { ${searchFocus} }
+${searchFocus}
+[data-aether-ui="git-branch-occupied-label"],
 [data-aether-ui="git-branch-empty"] { color: var(--aether-ui-muted); font-size: 11px; }
-[data-aether-ui="git-branch-meta"] { margin: 0; font-variant-numeric: tabular-nums; }
-[data-aether-ui="git-branch-list"] { min-block-size: 0; max-block-size: 208px; overflow: auto; }
-[data-aether-ui="git-branch-row"].aether-button { inline-size: 100%; justify-items: start; }
-[data-aether-ui="git-branch-row"] .aether-button-label { max-inline-size: 100%; min-inline-size: 0; }
+[data-aether-ui="git-branch-list"] { min-block-size: 0; max-block-size: 208px; overflow: auto; scrollbar-gutter: stable; }
+[data-aether-ui="git-branch-row"].aether-button {
+  box-sizing: border-box; inline-size: 100%; grid-template-columns: minmax(0, 1fr); justify-items: stretch;
+}
+[data-aether-ui="git-branch-row"] .aether-button-label,
+[data-aether-ui="git-branch-row-content"] { inline-size: 100%; min-inline-size: 0; }
+[data-aether-ui="git-branch-row-label"] {
+  display: flex; flex: 1; min-inline-size: 0; align-items: baseline; gap: var(--aether-git-occupied-gap, 12px);
+}
 [data-aether-ui="git-branch-row"][aria-current="true"] {
   background: color-mix(in srgb, var(--aether-ui-fg) 8%, var(--aether-ui-card));
 }
@@ -138,15 +169,16 @@ const css = `
   [data-aether-ui="git-branch-block"], [data-aether-ui="git-branch-divider"] {
     outline: 1px solid ButtonText; outline-offset: -1px;
   }
-  [data-aether-ui="git-branch-row"][aria-current="true"] { border-color: Highlight; }
+  [data-aether-ui="git-branch-row"][aria-current="true"] {
+    background: Highlight; color: HighlightText; forced-color-adjust: none;
+  }
 }
 `;
 
 const changeKinds = ['added', 'modified', 'deleted'] as const;
+type Changes = Pick<GitStatusSnapshot, (typeof changeKinds)[number]>;
 
-export function allocateChangeBlocks(
-  changes: Pick<GitStatusSnapshot, (typeof changeKinds)[number]>,
-) {
+export function allocateChangeBlocks(changes: Changes) {
   const groups = changeKinds.map((kind) => ({
     kind,
     count: changes[kind],
@@ -171,7 +203,7 @@ export function allocateChangeBlocks(
   return groups.flatMap(({ kind, blocks }) => Array.from({ length: blocks }, () => kind));
 }
 
-function changeSummary({ added, modified, deleted }: GitStatusSnapshot) {
+function changeSummary({ added = 0, modified = 0, deleted = 0 }: Partial<Changes>) {
   return `新增 ${added} · 更改 ${modified} · 删除 ${deleted}`;
 }
 
@@ -196,7 +228,6 @@ export function createGitBranchBar(doc: Document): RendererModule {
   let previousAnchor: string | null | undefined;
   let scope: Scope | undefined;
   let trigger: ReturnType<typeof createButton> | undefined;
-  let triggerTip: Tooltip | undefined;
   let style: HTMLStyleElement | undefined;
   let kitStyle: HTMLStyleElement | undefined;
   let panel: ReturnType<typeof createPanel> | undefined;
@@ -204,6 +235,7 @@ export function createGitBranchBar(doc: Document): RendererModule {
   let lastFocusRefresh = -Infinity;
   let streaming = false;
   let href: string | undefined;
+  const branchCache = new Map<string, GitBranchInfo[]>();
 
   function node<K extends keyof HTMLElementTagNameMap>(tag: K, name: string, text = '') {
     const element = doc.createElement(tag);
@@ -237,25 +269,68 @@ export function createGitBranchBar(doc: Document): RendererModule {
   }
 
   const label = node('span', 'label');
-  const statusView = node('span', 'status');
-  const blocks = node('span', 'blocks');
-  statusView.setAttribute('aria-hidden', 'true');
-  statusView.append(blocks);
-  let renderedKinds = '';
+  const triggerStatus = createChangeStrip();
+
+  function createChangeStrip() {
+    const element = node('span', 'status');
+    const blocks = node('span', 'blocks');
+    element.setAttribute('aria-hidden', 'true');
+    element.append(blocks);
+    let renderedKinds = '';
+    let tip: Tooltip | undefined;
+    let tipText: string | undefined;
+
+    function destroyTooltip() {
+      tip?.destroy();
+      tip = undefined;
+      tipText = undefined;
+    }
+
+    return {
+      element,
+      blocks,
+      destroyTooltip,
+      update({ added = 0, modified = 0, deleted = 0 }: Partial<Changes>, showTooltip: boolean) {
+        const changes = { added, modified, deleted };
+        const kinds =
+          added || modified || deleted
+            ? allocateChangeBlocks(changes)
+            : ['clean', 'clean', 'clean'];
+        const nextKinds = kinds.join();
+        if (nextKinds !== renderedKinds) {
+          renderedKinds = nextKinds;
+          blocks.replaceChildren(
+            ...kinds.map((kind) => {
+              const block = node('span', 'block');
+              block.setAttribute('data-kind', kind);
+              return block;
+            }),
+          );
+        }
+        if (!showTooltip) destroyTooltip();
+        else {
+          const text = changeSummary(changes);
+          if (!tip) tip = attachTooltip(doc, element, { text });
+          else if (tipText !== text) tip.update({ text });
+          tipText = text;
+        }
+      },
+    };
+  }
 
   function close(restoreFocus = false) {
     if (!panel) return;
     panel.destroy();
     panel = undefined;
     trigger?.element.setAttribute('aria-expanded', 'false');
+    if (scope?.snapshot) triggerStatus.update(scope.snapshot, true);
     if (restoreFocus && trigger?.element.isConnected)
       trigger.element.focus({ preventScroll: true });
   }
 
   function hideTrigger() {
     close();
-    triggerTip?.destroy();
-    triggerTip = undefined;
+    triggerStatus.destroyTooltip();
     resizeObserver?.disconnect();
     trigger?.element.remove();
     if (!composer) return;
@@ -293,7 +368,7 @@ export function createGitBranchBar(doc: Document): RendererModule {
             Math.min(
               maxWidth,
               (anchor.width * maxWidthPercent) / 100 || maxWidth,
-              63 + label.textContent.length * 7 + (blocks.childElementCount * 6 - 2),
+              63 + label.textContent.length * 7 + (triggerStatus.blocks.childElementCount * 6 - 2),
             ));
     setInset(composer, String(Math.ceil(Math.max(0, right) + edgeGap)));
   }
@@ -328,27 +403,12 @@ export function createGitBranchBar(doc: Document): RendererModule {
       resizeObserver?.observe(element);
     }
     setText(label, status.branch);
-    const kinds = status.dirtyCount ? allocateChangeBlocks(status) : ['clean', 'clean', 'clean'];
-    const nextKinds = kinds.join();
-    if (nextKinds !== renderedKinds) {
-      renderedKinds = nextKinds;
-      blocks.replaceChildren(
-        ...kinds.map((kind) => {
-          const block = node('span', 'block');
-          block.setAttribute('data-kind', kind);
-          return block;
-        }),
-      );
-    }
+    triggerStatus.update(status, !panel);
     if (element.parentNode !== anchor) anchor.append(element);
     syncInset();
-    const text = `${status.repoName} · ${status.branch} · ${status.dirtyCount ? changeSummary(status) : '工作区干净'}`;
-    if (element.getAttribute('aria-label') !== text) {
-      element.setAttribute('aria-label', text);
-      triggerTip?.update({ text });
-    }
-    triggerTip ??= attachTooltip(doc, element, { text });
-    panel?.updateStatus(status);
+    const text = `${status.repoName} · ${status.branch} · ${changeSummary(status)}`;
+    if (element.getAttribute('aria-label') !== text) element.setAttribute('aria-label', text);
+    panel?.updateLocks();
   }
 
   function refresh(current: Scope, force = false) {
@@ -378,8 +438,6 @@ export function createGitBranchBar(doc: Document): RendererModule {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', '切换 Git 分支');
 
-    const title = node('strong', 'repo');
-    const meta = node('p', 'meta');
     const header = node('header', 'header');
     const error = createFieldError(doc);
     const refreshButton = createButton(doc, {
@@ -403,17 +461,20 @@ export function createGitBranchBar(doc: Document): RendererModule {
     const list = node('div', 'list');
     list.setAttribute('role', 'group');
     list.setAttribute('aria-label', '本地分支');
-    header.append(title, refreshButton.element);
-    root.append(header, meta, input.element, error.element, list);
+    header.append(input.element, refreshButton.element);
+    root.append(header, error.element, list);
 
-    let branches: GitBranchInfo[] = [];
+    let branches = branchCache.get(current.workspacePath) ?? [];
     let reading: Promise<void> | undefined;
     let loading = false;
+    let lockedAnchorLeft = 0;
+    let lockedAnchorTop = 0;
+    let lockedAnchorBottom = 0;
+    let openAbove = false;
     const rowTips: Tooltip[] = [];
     const buttons: {
-      name: string;
-      disabled: boolean;
-      check: HTMLElement;
+      branch: GitBranchInfo;
+      strip: ReturnType<typeof createChangeStrip>;
       button: ReturnType<typeof createButton>;
     }[] = [];
 
@@ -421,13 +482,18 @@ export function createGitBranchBar(doc: Document): RendererModule {
       input.setDisabled(!!current.switching);
       refreshButton.setDisabled(!!current.switching);
       refreshButton.setLoading(loading);
-      for (const { button, name, disabled, check } of buttons) {
-        const active = name === current.snapshot?.branch;
+      for (const { button, branch, strip } of buttons) {
+        const active = branch.name === current.snapshot?.branch;
         if (active) button.element.setAttribute('aria-current', 'true');
         else button.element.removeAttribute('aria-current');
-        setText(check, active ? '✓' : '');
-        button.setLoading(name === current.switching);
-        button.setDisabled(disabled || !!current.switching || loading);
+        strip.update(active ? (current.snapshot ?? branch) : branch, !branch.isOtherWorktree);
+        button.setLoading(branch.name === current.switching);
+        button.setDisabled(
+          branch.isOtherWorktree ||
+            !isSafeGitBranchName(branch.name) ||
+            !!current.switching ||
+            loading,
+        );
       }
     }
 
@@ -457,18 +523,25 @@ export function createGitBranchBar(doc: Document): RendererModule {
       }
     }
 
-    function render() {
+    function clearRows() {
       for (const tip of rowTips.splice(0)) tip.destroy();
+      for (const { strip } of buttons) strip.destroyTooltip();
       buttons.length = 0;
+    }
+
+    function render() {
+      clearRows();
       list.replaceChildren();
       const query = input.getValue().trim().toLowerCase();
       for (const branch of branches) {
         if (!branch.name.toLowerCase().includes(query)) continue;
         const content = node('span', 'row-content');
-        const check = node('span', 'check');
-        check.setAttribute('aria-hidden', 'true');
-        content.append(check, node('span', 'name', branch.name));
-        if (branch.isOtherWorktree) content.append(node('span', 'occupied-label', 'Worktree 占用'));
+        const rowLabel = node('span', 'row-label');
+        rowLabel.append(node('span', 'name', branch.name));
+        if (branch.isOtherWorktree)
+          rowLabel.append(node('span', 'occupied-label', 'Worktree 占用'));
+        const strip = createChangeStrip();
+        content.append(rowLabel, strip.element);
         const button = createButton(doc, {
           variant: 'ghost',
           size: 'sm',
@@ -478,12 +551,7 @@ export function createGitBranchBar(doc: Document): RendererModule {
           onClick: () => void switchBranch(branch.name),
         });
         button.element.setAttribute('data-aether-ui', 'git-branch-row');
-        buttons.push({
-          name: branch.name,
-          disabled: branch.isOtherWorktree || !isSafeGitBranchName(branch.name),
-          check,
-          button,
-        });
+        buttons.push({ branch, strip, button });
         if (branch.isOtherWorktree) {
           const wrapper = node('div', 'occupied');
           wrapper.tabIndex = 0;
@@ -503,18 +571,22 @@ export function createGitBranchBar(doc: Document): RendererModule {
           ),
         );
       updateLocks();
-      position();
     }
 
     function loadBranches() {
       reading ??= ctx.bridge
         .call('git:listBranches', { workspacePath: current.workspacePath })
         .then(({ branches: next }) => {
+          if (signal.aborted) return;
           branches = next;
+          branchCache.set(current.workspacePath, next);
         })
         .finally(() => {
           reading = undefined;
-          if (!signal.aborted) render();
+          if (signal.aborted) return;
+          const scrollTop = list.scrollTop;
+          render();
+          list.scrollTop = scrollTop;
         });
       return reading;
     }
@@ -534,24 +606,44 @@ export function createGitBranchBar(doc: Document): RendererModule {
       if (!signal.aborted) updateLocks();
     }
 
-    function position() {
+    function lockAnchor() {
       if (!win || !root.isConnected || !trigger) return;
-      const gap = 8;
       const anchor = trigger.element.getBoundingClientRect();
+      lockedAnchorLeft = anchor.left;
+      lockedAnchorTop = anchor.top;
+      lockedAnchorBottom = anchor.bottom;
+      // Measure the rendered content without the previous viewport's height constraint.
+      root.style.maxHeight = '';
+      const above = lockedAnchorTop - 2 * panelGap;
+      const below = win.innerHeight - lockedAnchorBottom - 2 * panelGap;
+      openAbove = root.scrollHeight <= above || above >= below;
+      position();
+    }
+
+    function position() {
+      if (!win) return;
+      const gap = panelGap;
       const width = root.getBoundingClientRect().width;
-      const above = anchor.top - 2 * gap;
-      const below = win.innerHeight - anchor.bottom - 2 * gap;
-      const openAbove = root.scrollHeight <= above || above >= below;
+      const above = lockedAnchorTop - 2 * gap;
+      const below = win.innerHeight - lockedAnchorBottom - 2 * gap;
       root.style.maxHeight = Math.max(0, openAbove ? above : below) + 'px';
-      root.style.left = Math.max(gap, Math.min(anchor.left, win.innerWidth - width - gap)) + 'px';
-      root.style.top = openAbove ? 'auto' : Math.max(gap, anchor.bottom + gap) + 'px';
+      root.style.left =
+        Math.max(gap, Math.min(lockedAnchorLeft, win.innerWidth - width - gap)) + 'px';
+      root.style.top = openAbove ? 'auto' : Math.max(gap, lockedAnchorBottom + gap) + 'px';
       root.style.bottom = openAbove
-        ? Math.max(gap, win.innerHeight - anchor.top + gap) + 'px'
+        ? Math.max(gap, win.innerHeight - lockedAnchorTop + gap) + 'px'
         : 'auto';
     }
 
-    win?.addEventListener('resize', position, { signal });
-    win?.addEventListener('scroll', position, { capture: true, passive: true, signal });
+    win?.addEventListener('resize', lockAnchor, { signal });
+    win?.addEventListener(
+      'scroll',
+      (event) => {
+        const target = event.target as Node | null;
+        if (event.target === win || target?.contains?.(trigger?.element ?? null)) lockAnchor();
+      },
+      { capture: true, passive: true, signal },
+    );
     doc.addEventListener(
       'pointerdown',
       (event) => {
@@ -572,26 +664,22 @@ export function createGitBranchBar(doc: Document): RendererModule {
 
     return {
       updateLocks,
-      updateStatus(status: GitStatusSnapshot) {
-        setText(title, status.repoName);
-        const comparison = '↑' + status.ahead + ' ↓' + status.behind;
-        setText(meta, `${changeSummary(status)} · 已暂存 ${status.staged} · ${comparison}`);
-        updateLocks();
-        position();
-      },
       reloadBranches() {
         void loadBranches().catch(report);
       },
       open() {
+        root.style.visibility = 'hidden';
         doc.body.append(root);
         void reload();
         render();
+        lockAnchor();
+        root.style.visibility = '';
         input.element.focus({ preventScroll: true });
       },
       destroy() {
         lifetime.abort();
         refreshTip.destroy();
-        for (const tip of rowTips.splice(0)) tip.destroy();
+        clearRows();
         root.remove();
       },
     };
@@ -603,9 +691,8 @@ export function createGitBranchBar(doc: Document): RendererModule {
       return;
     }
     if (!scope?.snapshot || !context || !doc.body || !trigger) return;
-    triggerTip?.hide();
+    triggerStatus.destroyTooltip();
     panel = createPanel(scope, context);
-    panel.updateStatus(scope.snapshot);
     panel.open();
     trigger.element.setAttribute('aria-expanded', 'true');
   }
@@ -696,6 +783,7 @@ export function createGitBranchBar(doc: Document): RendererModule {
   }
 
   function stop() {
+    branchCache.clear();
     scope = undefined;
     events?.abort();
     events = undefined;
@@ -743,7 +831,7 @@ export function createGitBranchBar(doc: Document): RendererModule {
     const chevron = icon('M5 9l7 7 7-7', 'chevron', '11');
     const divider = node('span', 'divider');
     divider.setAttribute('aria-hidden', 'true');
-    content.append(branchIcon, label, chevron, divider, statusView);
+    content.append(branchIcon, label, chevron, divider, triggerStatus.element);
     trigger = createButton(doc, {
       size: 'sm',
       icon: content,

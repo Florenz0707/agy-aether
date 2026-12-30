@@ -26,6 +26,9 @@ const lineBlock = 'p, li, pre, h1, h2, h3, h4, h5, h6, tr, blockquote';
 
 const css = `
   :host([data-search-open]) { z-index: 10000; }
+  [data-aether-ui="turn-outline-search"].aether-button[aria-expanded="true"] {
+    background: color-mix(in srgb, currentColor 8%, transparent);
+  }
   [data-aether-ui="turn-outline-search"] svg {
     display: block; inline-size: 13px; block-size: 13px;
   }
@@ -33,9 +36,28 @@ const css = `
     position: fixed; z-index: 10000; pointer-events: auto;
     display: grid; gap: 8px; inline-size: min(336px, calc(100vw - 16px));
     max-block-size: calc(100vh - 16px); overflow: auto;
+    box-sizing: border-box; scrollbar-gutter: stable;
     padding: 10px; border: 1px solid var(--aether-ui-border); border-radius: 12px;
     background: color-mix(in srgb, var(--aether-ui-popover) 91%, transparent);
     backdrop-filter: blur(14px); box-shadow: var(--aether-ui-shadow);
+  }
+  [data-aether-ui="turn-outline-search-panel"] .aether-segmented {
+    background: transparent; border-color: transparent; padding: 0;
+  }
+  [data-aether-ui="turn-outline-search-panel"] .aether-segmented-option[aria-checked="true"] {
+    background: color-mix(in srgb, var(--aether-ui-fg) 8%, transparent);
+    color: var(--aether-ui-fg); box-shadow: none;
+  }
+  [data-aether-ui="turn-outline-search-panel"] .aether-segmented-option[aria-checked="false"]:enabled:hover {
+    background: color-mix(in srgb, var(--aether-ui-fg) 4%, transparent);
+  }
+  [data-aether-ui="turn-outline-search-panel"] .aether-input {
+    border: 1px solid var(--aether-ui-border);
+  }
+  [data-aether-ui="turn-outline-search-panel"] .aether-input:is(:focus, :focus-visible) {
+    outline: none; box-shadow: none;
+    --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000;
+    border-color: var(--aether-ui-accent);
   }
   [data-aether-ui="turn-outline-search-input-row"] {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px;
@@ -46,6 +68,7 @@ const css = `
     display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
     align-content: start;
     gap: 4px; max-block-size: min(280px, 42vh); overflow-y: auto;
+    scrollbar-gutter: stable;
   }
   [data-aether-ui="turn-outline-search-results"][hidden] { display: none; }
   [data-aether-ui="turn-outline-search-result"].aether-button {
@@ -67,6 +90,12 @@ const css = `
     background: color-mix(in srgb, var(--aether-ui-accent) 25%, var(--aether-ui-card));
   }
   @media (forced-colors: active) {
+    [data-aether-ui="turn-outline-search-panel"] .aether-segmented-option[aria-checked="true"] {
+      forced-color-adjust: none; background: Highlight; color: HighlightText;
+    }
+    [data-aether-ui="turn-outline-search-panel"] .aether-input:is(:focus, :focus-visible) {
+      outline: 2px solid Highlight; outline-offset: 2px;
+    }
     [data-aether-ui="turn-outline-search-result"][aria-selected="true"] { border-color: Highlight; }
     [data-aether-ui="turn-outline-search-match"] { color: HighlightText; background: Highlight; }
   }
@@ -319,11 +348,11 @@ export function createTurnOutlineSearch(
   svg.setAttribute('data-aether-ui', 'turn-outline-search-icon');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('stroke-width', '1.6');
   path.setAttribute('data-aether-ui', '');
   path.setAttribute('d', 'M11 6.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Zm-.8 3.7L14 14');
   path.setAttribute('fill', 'none');
   path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '1.4');
   path.setAttribute('stroke-linecap', 'round');
   svg.append(path);
   const { element: trigger } = createButton(doc, {
@@ -352,6 +381,21 @@ export function createTurnOutlineSearch(
   panel.className = 'aether-ui';
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', searchLabel);
+
+  const scope = createSegmented(doc, {
+    options: [
+      { value: 'all', label: '全部' },
+      { value: 'user', label: '用户' },
+      { value: 'assistant', label: 'AI' },
+    ],
+    value: 'all',
+    ariaLabel: '搜索范围',
+    signal,
+    onChange() {
+      resetQuery();
+      render();
+    },
+  });
 
   const fields = node('div', 'input-row');
   const input = createInput(doc, {
@@ -387,37 +431,30 @@ export function createTurnOutlineSearch(
   clear.setAttribute('data-aether-ui', 'turn-outline-search-clear');
   clear.hidden = true;
   fields.append(input.element, clear);
-  const scope = createSegmented(doc, {
-    options: [
-      { value: 'all', label: '全部' },
-      { value: 'user', label: '用户' },
-      { value: 'assistant', label: 'AI' },
-    ],
-    value: 'all',
-    ariaLabel: '搜索范围',
-    signal,
-    onChange() {
-      resetQuery();
-      render();
-    },
-  });
   const count = node('div', 'count');
   count.setAttribute('role', 'status');
   const list = node('div', 'results');
   list.id = 'aether-turn-search-results';
   list.setAttribute('role', 'listbox');
   list.setAttribute('aria-label', '搜索结果');
-  panel.append(fields, scope.element, count, list);
+  panel.append(scope.element, fields, count, list);
 
   function position() {
     if (!openEvents || !win) return;
     const gap = 8;
     const button = trigger.getBoundingClientRect();
+    panel.style.maxHeight = '';
     const { width, height } = panel.getBoundingClientRect();
-    const preferred = button.right + gap;
-    const left = preferred + width <= win.innerWidth - gap ? preferred : button.left - width - gap;
+    const right = button.right + gap;
+    const left = right + width <= win.innerWidth - gap ? right : button.left - width - gap;
+    const reserved = Math.min(360, win.innerHeight - 2 * gap);
+    const lockedTop = Math.max(
+      gap,
+      Math.min(button.top, win.innerHeight - gap - Math.max(height, reserved)),
+    );
     panel.style.left = `${Math.max(gap, Math.min(left, win.innerWidth - gap - width))}px`;
-    panel.style.top = `${Math.max(gap, Math.min(button.top, win.innerHeight - gap - height))}px`;
+    panel.style.top = `${lockedTop}px`;
+    panel.style.maxHeight = `${Math.max(0, win.innerHeight - gap - lockedTop)}px`;
   }
 
   function clearPulse() {
@@ -687,13 +724,12 @@ export function createTurnOutlineSearch(
     count.textContent =
       locationMessage ||
       (!searchQuery()
-        ? '输入关键词搜索'
+        ? ''
         : pending
           ? '正在搜索历史消息…'
           : results.length
             ? `${results.length} 条匹配`
             : '未找到匹配内容');
-    position();
   }
 
   function render() {
@@ -825,6 +861,8 @@ export function createTurnOutlineSearch(
     root.host.setAttribute('data-search-open', '');
     root.append(panel);
     trigger.setAttribute('aria-expanded', 'true');
+    trigger.parentElement?.addEventListener('scroll', position, { passive: true, signal });
+    win?.addEventListener('resize', position, { passive: true, signal });
     doc.addEventListener(
       'pointerdown',
       (event) => {
@@ -850,6 +888,7 @@ export function createTurnOutlineSearch(
       { capture: true, signal },
     );
     render();
+    position();
     input.element.focus({ preventScroll: true });
   }
 
@@ -862,7 +901,6 @@ export function createTurnOutlineSearch(
   return {
     trigger,
     refresh,
-    position,
     reset,
     clearPulse,
     isLocating: () => !!location,

@@ -18,6 +18,9 @@ import {
   sidebarActionTriggers,
   sidebarConversationRows,
   sidebarDensityProjectRows,
+  sidebarLimitChange,
+  sidebarLimitHidden,
+  sidebarLimitToggle,
   sidebarMoreControls,
   sidebarProjectAttributes,
   sidebarProjectsHeading,
@@ -82,6 +85,8 @@ const MAX_EXPANDED_VIRTUAL_ROWS = 600;
 
 const sidebarProjectSurface = `${sidebarDensityProjectRows}, [data-testid='project-header-container']`;
 const sidebarHierarchyScope = `:where([${ordinaryAttribute}], [${flowAttribute}])`;
+const hiddenMember = `[${sidebarLimitHidden}], [hidden], [aria-hidden='true']`;
+const cardContent = `${sidebarConversationRows}, ${sidebarMoreControls}, ${sidebarLimitToggle}`;
 
 const css = `
 [data-aether-partition-hidden] { display: none !important; }
@@ -89,7 +94,7 @@ const css = `
   display: flex !important; flex-direction: column !important; row-gap: 0 !important;
   height: auto !important; min-height: 100%;
 }
-[data-aether-partition-flow] > [data-aether-flow-item] {
+[data-aether-partition-flow] > [data-aether-flow-item]:not(${sidebarLimitToggle}) {
   position: static !important; transform: none !important; inset: auto !important;
 }
 [data-aether-partition-flow] > [data-aether-ui] { flex: none; }
@@ -150,7 +155,7 @@ const css = `
 [data-aether-ui='partition-header'] .aether-partition-toggle:enabled:hover {
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
-[data-aether-partition-pos],
+[data-aether-partition-pos]:not([data-aether-partition-pos] *),
 [data-aether-partition-flow] > [data-aether-flow-item][data-aether-partition-pos] {
   box-sizing: border-box;
   inline-size: auto !important; width: auto !important;
@@ -165,11 +170,13 @@ const css = `
   border-start-start-radius: 9px; border-start-end-radius: 9px;
   border-block-start: 1px solid var(--aether-partition-edge);
 }
-[data-aether-partition-pos='single'], [data-aether-partition-pos='last'] {
+:is([data-aether-partition-pos='single'], [data-aether-partition-pos='last'],
+  [data-aether-partition-member][data-aether-partition-pos='middle']:has([data-aether-partition-pos='last'])):not([data-aether-partition-pos] *) {
   border-end-start-radius: 9px; border-end-end-radius: 9px;
   border-block-end: 1px solid var(--aether-partition-edge);
   margin-block-end: var(--aether-partition-card-gap, 7px);
 }
+[data-aether-partition-member]:not([data-aether-partition-pos]) { display: none !important; }
 ${sidebarHierarchyScope} :is(${sidebarProjectSurface}):not(:where(${sidebarMoreControls})) {
   font-size: 13px !important; font-weight: 500;
 }
@@ -203,25 +210,27 @@ ${sidebarHierarchyScope} :is(${sidebarConversationRows}) :is([data-testid*='conv
 [data-aether-partition-member][data-aether-partition-pos] :is(${sidebarConversationRows}) {
   position: relative; box-sizing: border-box;
   margin-inline-start: 16px; max-inline-size: calc(100% - 16px);
-  &::before {
-    content: ''; position: absolute; inset-block: 0; inset-inline-start: -8px;
-    border-inline-start: 1px solid color-mix(in srgb, var(--foreground, CanvasText) 12%, transparent);
-    pointer-events: none;
-  }
 }
 [data-aether-partition-member][data-aether-partition-pos]:is(${sidebarConversationRows}) {
   padding-inline-start: 16px;
-  &::before {
-    content: ''; position: absolute; inset-block: 0; inset-inline-start: 8px;
-    border-inline-start: 1px solid color-mix(in srgb, var(--foreground, CanvasText) 12%, transparent);
-    pointer-events: none;
-  }
+}
+[data-aether-ui='partition-guide'] {
+  position: absolute; z-index: 1; inline-size: 1px;
+  background: color-mix(in srgb, var(--foreground, CanvasText) 12%, transparent);
+  border-end-start-radius: 1px; border-end-end-radius: 1px; pointer-events: none;
 }
 [data-aether-partition-member][data-aether-partition-pos] ${sidebarMoreControls}:not(:where(:is(${sidebarConversationRows}) *)) {
   margin-inline-start: 16px;
 }
 [data-aether-partition-member][data-aether-partition-pos]${sidebarMoreControls} {
   padding-inline-start: 16px;
+}
+[data-aether-partition-member][data-aether-partition-pos] ${sidebarLimitToggle}.aether-button,
+[data-aether-partition-member][data-aether-partition-pos]${sidebarLimitToggle}.aether-button {
+  padding-block-end: 7px;
+}
+[data-aether-partition-member][data-aether-partition-pos]${sidebarLimitToggle}.aether-button {
+  margin-inline: 4px; border-inline-color: var(--aether-partition-edge);
 }
 [data-aether-partition-member][data-aether-partition-pos] :is(${sidebarConversationRows}),
 [data-aether-partition-member][data-aether-partition-pos]:is(${sidebarConversationRows}) {
@@ -588,6 +597,11 @@ export function createPartitionsUi(doc: Document): RendererModule {
       { order: string; priority: string; hadStyle: boolean }
     >();
     const conversationOwners = new Map<Element, Element>();
+    let nestedTails = new Set<Element>();
+    const guides = new Map<Element, HTMLDivElement>();
+    let guideRanges = new Map<Element, { first: Element; last: Element; inset: number }>();
+    const Resize = doc.defaultView?.ResizeObserver;
+    const guideResize = Resize && new Resize(positionGuides);
     const ordinaryValue = list.getAttribute(ordinaryAttribute);
     const listStyle = (list as HTMLElement).style;
     let originalMinBlockSize:
@@ -1511,16 +1525,99 @@ export function createPartitionsUi(doc: Document): RendererModule {
       setAttr(item, collapsedAttribute, partition?.collapsed ? '' : null);
     }
 
-    function markCard({ header, partition, items }: ProjectGroup) {
-      const expanded = !partition.collapsed && items.length > 0;
-      setAttr(header.root, positionAttribute, expanded ? 'first' : 'single');
-      items.forEach((item, index) =>
+    function markCard(
+      { header, partition, items }: ProjectGroup,
+      tails: Set<Element>,
+      ranges: typeof guideRanges,
+    ) {
+      const visibleItems = new Map<Element, Element[]>();
+      let project: Element | undefined;
+      for (const item of items) {
+        if (rows.has(item)) project = item;
+        if (partition.collapsed || item.closest(hiddenMember)) continue;
+        const descendants = [...item.querySelectorAll(cardContent)];
+        const content = (item.matches(cardContent) ? [item, ...descendants] : descendants).filter(
+          (child) => !child.closest(hiddenMember),
+        );
+        if (
+          !rows.has(item) &&
+          !content.length &&
+          (descendants.length || (!item.childElementCount && !item.textContent?.trim()))
+        )
+          continue;
+        visibleItems.set(item, content);
+        if (!project) continue;
+        for (const child of content) {
+          if (
+            !child.matches(sidebarConversationRows) ||
+            child.parentElement?.closest(sidebarConversationRows)
+          )
+            continue;
+          const range = ranges.get(project);
+          if (range) range.last = child;
+          else ranges.set(project, { first: child, last: child, inset: child === item ? 8 : -8 });
+        }
+      }
+      const lastItem = [...visibleItems.keys()].at(-1);
+      const tail = lastItem && (visibleItems.get(lastItem)?.at(-1) ?? lastItem);
+      setAttr(header.root, positionAttribute, lastItem ? 'first' : 'single');
+      for (const item of items) {
         markMember(
           item,
           partition,
-          expanded ? (index === items.length - 1 ? 'last' : 'middle') : undefined,
-        ),
-      );
+          visibleItems.has(item) ? (item === tail ? 'last' : 'middle') : undefined,
+        );
+      }
+      if (tail && tail !== lastItem) {
+        setAttr(tail, positionAttribute, 'last');
+        tails.add(tail);
+      }
+    }
+
+    function positionGuides() {
+      if (!guideRanges.size || !toolbar.isConnected) return;
+      // The toolbar scrolls with the rows, so a single guide spans their gaps.
+      const origin = toolbar.getBoundingClientRect();
+      const rtl = doc.defaultView?.getComputedStyle?.(toolbar).direction === 'rtl';
+      const positions = [...guideRanges].map(([project, { first, last, inset }]) => {
+        const start = first.getBoundingClientRect();
+        const end = last === first ? start : last.getBoundingClientRect();
+        return {
+          guide: guides.get(project),
+          left: `${(rtl ? start.right - inset - 1 : start.left + inset) - origin.left}px`,
+          top: `${start.top - origin.top}px`,
+          height: `${Math.max(0, end.top + end.height / 2 - start.top)}px`,
+        };
+      });
+      for (const { guide, left, top, height } of positions) {
+        if (!guide) continue;
+        if (guide.style.left !== left) guide.style.left = left;
+        if (guide.style.top !== top) guide.style.top = top;
+        if (guide.style.height !== height) guide.style.height = height;
+      }
+    }
+
+    function syncGuides(ranges: typeof guideRanges) {
+      guideResize?.disconnect();
+      guideRanges = ranges;
+      for (const [project, guide] of guides) {
+        if (ranges.has(project)) continue;
+        guide.remove();
+        guides.delete(project);
+      }
+      if (ranges.size) guideResize?.observe(list);
+      for (const [project, { first, last }] of ranges) {
+        if (!guides.has(project)) {
+          const guide = node('div');
+          guide.setAttribute('data-aether-ui', 'partition-guide');
+          guide.setAttribute('aria-hidden', 'true');
+          toolbar.append(guide);
+          guides.set(project, guide);
+        }
+        guideResize?.observe(first);
+        if (last !== first) guideResize?.observe(last);
+      }
+      positionGuides();
     }
 
     function flowControl(item: HTMLElement, order: number) {
@@ -1665,11 +1762,16 @@ export function createPartitionsUi(doc: Document): RendererModule {
       setAttr(list, flowAttribute, '');
       conversationOwners.clear();
       for (const item of flowItems.keys()) {
-        if (item.parentNode !== list || item.matches(own)) releaseFlowItem(item);
+        if (item.parentNode !== list || (item.matches(own) && !item.matches(sidebarLimitToggle)))
+          releaseFlowItem(item);
       }
       let previousIndex = Number.NEGATIVE_INFINITY;
       const children = [...list.childNodes]
-        .filter((item): item is Element => item.nodeType === 1 && !(item as Element).matches(own))
+        .filter(
+          (item): item is Element =>
+            item.nodeType === 1 &&
+            (!(item as Element).matches(own) || (item as Element).matches(sidebarLimitToggle)),
+        )
         .map((item) => {
           const rawIndex = item.getAttribute('data-index');
           const index = rawIndex?.trim() ? Number(rawIndex) : NaN;
@@ -1718,7 +1820,6 @@ export function createPartitionsUi(doc: Document): RendererModule {
       let order = 10;
       for (const group of groups.values()) {
         const { header, items } = group;
-        markCard(group);
         flowControl(header.root, order);
         items.forEach((item, offset) => flowItem(item, order + 1 + offset));
         order += stride;
@@ -1760,7 +1861,6 @@ export function createPartitionsUi(doc: Document): RendererModule {
       }
       const ordered: Element[] = [toolbar];
       for (const entry of groups.values()) {
-        markCard(entry);
         ordered.push(entry.header.root, ...entry.items);
       }
       if (groups.size) ordered.push(divider);
@@ -1827,6 +1927,15 @@ export function createPartitionsUi(doc: Document): RendererModule {
       }
       if (isVirtualized) renderFlow(groups, groupFor);
       else renderOrdinary(groups, groupFor);
+      const tails = new Set<Element>();
+      const ranges: typeof guideRanges = new Map();
+      for (const group of groups.values()) markCard(group, tails, ranges);
+      for (const tail of nestedTails) {
+        if (!tails.has(tail) && !flowItems.has(tail as HTMLElement) && !rows.has(tail))
+          setAttr(tail, positionAttribute, null);
+      }
+      nestedTails = tails;
+      syncGuides(ranges);
       const total = String(groups.size);
       if (count.textContent !== total) count.textContent = total;
       syncMenu(state);
@@ -1847,6 +1956,8 @@ export function createPartitionsUi(doc: Document): RendererModule {
       close() {
         if (partitionViews.get(doc) === controls) partitionViews.delete(doc);
         events.abort();
+        guideResize?.disconnect();
+        for (const tail of nestedTails) setAttr(tail, positionAttribute, null);
         modal?.close();
         confirmation?.close();
         create.tooltip.destroy();
@@ -1919,6 +2030,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
   }
 
   function stop() {
+    doc.removeEventListener(sidebarLimitChange, sync);
     observer?.disconnect();
     observer = undefined;
     clearTimeout(observerTimer);
@@ -1958,6 +2070,7 @@ export function createPartitionsUi(doc: Document): RendererModule {
       const styleParent = doc.head ?? doc.documentElement;
       if (!doc.querySelector(uiKitStyle)) kitStyle = ensureUiKitStyle(doc);
       styleParent.append(style);
+      doc.addEventListener(sidebarLimitChange, sync);
       const Observer = doc.defaultView?.MutationObserver;
       if (Observer) {
         observer = new Observer((changes) => {
@@ -1969,6 +2082,8 @@ export function createPartitionsUi(doc: Document): RendererModule {
               if (type === 'attributes') {
                 return (
                   (attributeName === 'style' && target === view?.list && view.isVirtualized) ||
+                  attributeName === 'hidden' ||
+                  attributeName === 'aria-hidden' ||
                   (attributeName !== null && sidebarProjectAttributes.includes(attributeName))
                 );
               }
